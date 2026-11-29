@@ -38,6 +38,7 @@ use Atom\Shrink\Shrink;
 use Atom\Support\CompositeRuntimeProbe;
 use Atom\Support\DataRegistry;
 use Atom\Support\RuntimeProbeInterface;
+use Atom\Uuid\UidFactory;
 use RuntimeException;
 use Throwable;
 
@@ -102,6 +103,7 @@ class Atom
     public Modul $modul;
     public DataRegistry $data;
     public Async $async;
+    public UidFactory $uid;
     public ?RuntimeProbeInterface $probe = null;
     public private(set) int $bootDurationNs = 0;
 
@@ -364,6 +366,9 @@ class Atom
 
         $asyncCfg = Config::isLoaded('async') ? $this->config->get('async') : [];
         $this->async = Async::fromConfig(\is_array($asyncCfg) ? $asyncCfg : []);
+
+        $uidCfg = Config::isLoaded('uid') ? $this->config->get('uid') : [];
+        $this->uid = UidFactory::fromConfig(\is_array($uidCfg) ? $uidCfg : []);
 
         $templateCfg = \is_array($appConfig['templateData'] ?? null) ? $appConfig['templateData'] : [];
         $this->data = new DataRegistry();

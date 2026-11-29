@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace Atom\Filter;
 
 use Atom\Atom;
-use Atom\Component\Uid\Ulid;
-use Atom\Component\Uid\Uuid;
+use Atom\Uuid\Contract\Binary128UidInterface;
+use Atom\Uuid\Ulid;
+use Atom\Uuid\Uuid;
 use Atom\Structure\Cast;
 use Atom\Types\Point;
 use BackedEnum;
@@ -407,6 +408,9 @@ final class TypeCaster
         if (str_starts_with($type, 'sql_')) {
             return match ($type) {
                 'sql_bin_to_uuid' => is_string($value) && strlen($value) === 16 ? self::binaryToUuid($value) : (string) $value,
+                'sql_bin_to_uuid_swap' => is_string($value) && strlen($value) === 16
+                    ? Uuid::fromMysqlBinary($value, true)->toRfc9562()
+                    : (string) $value,
                 default => $value,
             };
         }
@@ -459,6 +463,9 @@ final class TypeCaster
             'point', 'location', 'gps' => self::toPoint($value),
             'uuid' => is_string($value) ? self::unpackUuid($value) : $value,
             'uuid_bin', 'bin_uuid' => is_string($value) ? self::binaryToUuid($value) : $value,
+            'uuid_swap', 'bin_uuid_swap' => is_string($value) && strlen($value) === 16
+                ? Uuid::fromMysqlBinary($value, true)->toRfc9562()
+                : (is_string($value) ? self::binaryToUuid($value) : $value),
             'ulid' => is_string($value) ? (strlen($value) === 16 ? Ulid::fromBinary($value)->toBase32() : $value) : $value,
             'ulid_bin', 'bin_ulid' => is_string($value) && strlen($value) === 16 ? Ulid::fromBinary($value)->toBase32() : (string) $value,
             Uuid::class => $value instanceof Uuid ? $value : new Uuid(self::binaryToUuid((string) $value)),
@@ -478,7 +485,10 @@ final class TypeCaster
             return $value;
         }
 
-        if ($value instanceof \Symfony\Component\Uid\AbstractUid) {
+        if ($value instanceof Binary128UidInterface) {
+            if ($type === 'uuid_swap' || $type === 'bin_uuid_swap' || $type === 'sql_uuid_to_bin_swap') {
+                return Uuid::fromBinary($value->toBinary())->toMysqlBinary(true);
+            }
             if ($type === 'uuid_bin' || $type === 'bin_uuid' || $type === 'sql_uuid_to_bin' || $type === 'ulid_bin' || $type === 'bin_ulid') {
                 return $value->toBinary();
             }
@@ -563,6 +573,7 @@ final class TypeCaster
             'raw_point', 'raw_location', 'raw_gps' => (object) $value,
             'uuid' => is_string($value) ? str_replace('-', '', pack('H8a/H4b/H4c/H4d/H12e', $value)) : $value,
             'uuid_bin', 'bin_uuid' => is_string($value) ? self::uuidToBinary($value) : $value,
+            'uuid_swap', 'bin_uuid_swap' => is_string($value) ? Uuid::parse($value)->toMysqlBinary(true) : $value,
             'ulid' => is_string($value) ? (new Ulid($value))->toBase32() : $value,
             'ulid_bin', 'bin_ulid' => is_string($value) ? (new Ulid($value))->toBinary() : $value,
             default => self::castCustomToDatabase($value, $type),
@@ -670,6 +681,7 @@ final class TypeCaster
             'point',
             'uuid',
             'uuid_bin',
+            'uuid_swap',
             'ulid',
             'ulid_bin',
         ];

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\Atom\Generate\Uuids;
 
 use PHPUnit\Framework\TestCase;
-use Atom\Component\Uid\Ulid;
+use Atom\Uuid\Ulid;
 use Atom\Generate\Uuids;
 use Random\Randomizer;
 

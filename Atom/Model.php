@@ -40,6 +40,7 @@ class Model
     public const string RULE_IP = 'ip';
     public const string RULE_UUID = 'uuid';
     public const string RULE_ULID = 'ulid';
+    public const string RULE_TYPEID = 'typeid';
     public const string RULE_JSON = 'json';
     public const string RULE_MAC = 'mac';
     public const string RULE_HEX_COLOR = 'hex_color';
@@ -167,12 +168,16 @@ class Model
                     $this->addErrorByRule($attribute, self::RULE_MAC);
                 }
 
-                if ($ruleName === self::RULE_UUID && preg_match('/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/', $stringVal) !== 1) {
+                if ($ruleName === self::RULE_UUID && !\Atom\Uuid\Uuid::isValid($stringVal, checkVariant: true)) {
                     $this->addErrorByRule($attribute, self::RULE_UUID);
                 }
 
-                if ($ruleName === self::RULE_ULID && preg_match('/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/i', $stringVal) !== 1) {
+                if ($ruleName === self::RULE_ULID && !\Atom\Uuid\Ulid::isValid($stringVal)) {
                     $this->addErrorByRule($attribute, self::RULE_ULID);
+                }
+
+                if ($ruleName === self::RULE_TYPEID && !\Atom\Uuid\TypeId::isValid($stringVal)) {
+                    $this->addErrorByRule($attribute, self::RULE_TYPEID);
                 }
 
                 if ($ruleName === self::RULE_JSON && (!is_string($value) || !\json_validate($value))) {
@@ -278,6 +283,7 @@ class Model
             self::RULE_IP => 'This field must be a valid IP address',
             self::RULE_UUID => 'This field must be a valid UUID',
             self::RULE_ULID => 'This field must be a valid ULID',
+            self::RULE_TYPEID => 'This field must be a valid TypeID',
             self::RULE_JSON => 'This field must be valid JSON',
             self::RULE_MAC => 'This field must be a valid MAC address',
             self::RULE_HEX_COLOR => 'This field must be a valid hex color',

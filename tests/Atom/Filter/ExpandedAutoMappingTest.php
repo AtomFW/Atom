@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Atom\Filter;
 
-use Atom\Component\Uid\Ulid;
+use Atom\Uuid\Ulid;
 use Atom\DataBase\AutoMapped;
 use Atom\Filter\TypeCaster;
 use Atom\Model;

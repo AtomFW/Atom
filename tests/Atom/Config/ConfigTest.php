@@ -33,7 +33,7 @@ class ConfigTest extends TestCase
         if (!is_dir($configDir)) {
             mkdir($configDir, 0777, true);
         }
-        foreach (['app', 'database', 'cache', 'session', 'mail', 'auth', 'filesystem', 'modul', 'logger', 'cluster', 'oauth', 'exchange', 'mcp', 'profiler', 'inspector', 'async'] as $name) {
+        foreach (['app', 'database', 'cache', 'session', 'mail', 'auth', 'filesystem', 'modul', 'logger', 'cluster', 'oauth', 'exchange', 'mcp', 'profiler', 'inspector', 'async', 'uid'] as $name) {
             $file = $configDir . '/' . $name . '.php';
             if (!file_exists($file)) {
                 file_put_contents($file, '<?php return [];' );
@@ -76,7 +76,7 @@ class ConfigTest extends TestCase
         if (!is_dir($cacheDir)) {
             mkdir($cacheDir, 0777, true);
         }
-        foreach (['app', 'database', 'cache', 'session', 'mail', 'auth', 'filesystem', 'modul', 'logger', 'cluster', 'oauth', 'exchange', 'mcp', 'profiler', 'inspector', 'async'] as $name) {
+        foreach (['app', 'database', 'cache', 'session', 'mail', 'auth', 'filesystem', 'modul', 'logger', 'cluster', 'oauth', 'exchange', 'mcp', 'profiler', 'inspector', 'async', 'uid'] as $name) {
             file_put_contents($cacheDir . '/' . $name . '.php', '<?php return [];' );
         }
     }
@@ -229,6 +229,7 @@ class ConfigTest extends TestCase
             'profiler',
             'inspector',
             'async',
+            'uid',
         ];
         
         $this->assertEquals($expected, $result);

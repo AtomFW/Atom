@@ -40,6 +40,7 @@ final class Config extends EnvironmentVariables
         'profiler',
         'inspector',
         'async',
+        'uid',
     ];
 
     public function __construct(

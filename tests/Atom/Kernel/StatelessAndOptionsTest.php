@@ -196,6 +196,11 @@ final class StatelessAndOptionsTest extends TestCase
                 'default' => 'auto',
                 'choices' => ['auto' => ['driver' => 'auto']],
             ],
+            'uid' => [
+                'on' => true,
+                'default' => 'uuid7',
+                'choices' => ['uuid7' => ['driver' => 'uuid7', 'monotonic' => true]],
+            ],
         ];
 
         foreach ($configs as $name => $data) {

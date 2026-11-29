@@ -9,6 +9,7 @@ use Atom\Config\DotConfig;
 use Atom\Config\EnvironmentVariables;
 use Atom\Support\AtomDataSentinel;
 use Atom\Support\DataRegistry;
+use Atom\Uuid\UidFactory;
 
 if (!\function_exists('env')) {
     /**
@@ -159,6 +160,20 @@ if (!\function_exists('async_await')) {
     function async_await(Future $future, \Time\Duration|int|float|null $timeout = null): mixed
     {
         return atom_async()->await($future, $timeout);
+    }
+}
+
+if (!\function_exists('atom_uid')) {
+    /**
+     * Returns the active `Atom\Uuid\UidFactory` (UUID v1-v8 / ULID / TypeID / NanoID / KSUID / Snowflake).
+     */
+    function atom_uid(): UidFactory
+    {
+        if (isset(Atom::$app) && isset(Atom::$app->uid)) {
+            return Atom::$app->uid;
+        }
+
+        return new UidFactory();
     }
 }
 

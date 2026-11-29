@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Atom\Generate;
 
-use Atom\Component\Uid\Ulid;
-use Atom\Component\Uid\Uuid;
+use Atom\Uuid\Ulid;
+use Atom\Uuid\Uuid;
 use InvalidArgumentException;
 use Iterator;
 use Override;

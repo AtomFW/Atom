@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\Atom\Filter;
 
-use Atom\Component\Uid\Ulid;
-use Atom\Component\Uid\Uuid;
+use Atom\Uuid\Ulid;
+use Atom\Uuid\Uuid;
 use Atom\DataBase\DbModel;
 use Atom\Filter\InputFilter;
 use Atom\Filter\TypeCaster;

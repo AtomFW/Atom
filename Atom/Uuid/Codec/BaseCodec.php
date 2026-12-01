@@ -18,7 +18,7 @@ final readonly class BaseCodec
     public const string BASE62_ALPHANUM = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 
     /**
-     * @var array<string, int>
+     * @var array<int|string, int>
      */
     private const array CROCKFORD_STRICT_MAP = [
         '0' => 0, '1' => 1, '2' => 2, '3' => 3, '4' => 4, '5' => 5, '6' => 6, '7' => 7,

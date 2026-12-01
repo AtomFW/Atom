@@ -114,7 +114,7 @@ final class UidFactory
             UuidVersion::V7 => $this->v7(),
             UuidVersion::V8 => $this->v8Sharded(),
             UuidVersion::V3, UuidVersion::V5, UuidVersion::V2 => throw new InvalidUidException(
-                "UUID version {$version?->value} requires a namespace/name or is not supported for random generation.",
+                "UUID version {$version->value} requires a namespace/name or is not supported for random generation.",
             ),
         };
     }

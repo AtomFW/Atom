@@ -36,6 +36,7 @@ final class Async
     private int $maxNamedLocks;
 
     private FiberScheduler $scheduler;
+    private ?AsyncEventQueue $eventQueue = null;
 
     /** @var array<string, Semaphore> Bounded named mutex map */
     private array $namedLocks = [];
@@ -88,12 +89,20 @@ final class Async
     }
 
     /**
+     * Detects whether OpenSwoole coroutine runtime is installed in the current PHP process.
+     */
+    public static function isOpenSwooleAvailable(): bool
+    {
+        return \extension_loaded('openswoole') && \class_exists('OpenSwoole\\Coroutine');
+    }
+
+    /**
      * Detects whether Swoole or OpenSwoole coroutine runtime is installed in the current PHP process.
      */
     public static function isSwooleAvailable(): bool
     {
         return (\extension_loaded('swoole') && \class_exists('Swoole\\Coroutine'))
-            || (\extension_loaded('openswoole') && \class_exists('OpenSwoole\\Coroutine'));
+            || self::isOpenSwooleAvailable();
     }
 
     /**
@@ -131,7 +140,7 @@ final class Async
     }
 
     /**
-     * Resolves the effective runtime backend (`Swoole` when available and permitted, otherwise `Fiber`).
+     * Resolves the effective runtime backend (`OpenSwoole` / `Swoole` when available and permitted, otherwise `Fiber`).
      */
     public function activeDriver(): AsyncDriver
     {
@@ -139,10 +148,15 @@ final class Async
             return AsyncDriver::Fiber;
         }
 
-        if (self::isSwooleAvailable()) {
-            if (self::isInSwooleCoroutine() || $this->enableSwooleCliRun) {
+        if (self::isSwooleAvailable() && (self::isInSwooleCoroutine() || $this->enableSwooleCliRun)) {
+            if ($this->configuredDriver === AsyncDriver::OpenSwoole && self::isOpenSwooleAvailable()) {
+                return AsyncDriver::OpenSwoole;
+            }
+            if ($this->configuredDriver === AsyncDriver::Swoole && \extension_loaded('swoole')) {
                 return AsyncDriver::Swoole;
             }
+
+            return self::isOpenSwooleAvailable() ? AsyncDriver::OpenSwoole : AsyncDriver::Swoole;
         }
 
         return AsyncDriver::Fiber;
@@ -154,7 +168,63 @@ final class Async
     }
 
     /**
-     * Returns full diagnostic metadata about the active async backend, Swoole status, and `\Io\Poll` backend.
+     * Returns the coroutine-isolated `AsyncEventQueue` bound to this `Async` engine.
+     */
+    public function queue(): AsyncEventQueue
+    {
+        if ($this->eventQueue === null) {
+            $runtime = isset(Atom::$app) && isset(Atom::$app->runtime) ? Atom::$app->runtime : null;
+            $logger = isset(Atom::$app) && isset(Atom::$app->log) ? Atom::$app->log : null;
+            $this->eventQueue = new AsyncEventQueue($this, $runtime, $logger);
+        }
+
+        return $this->eventQueue;
+    }
+
+    public function setQueue(AsyncEventQueue $queue): self
+    {
+        $this->eventQueue = $queue;
+        return $this;
+    }
+
+    /**
+     * Enqueues an async task to run after `$delay` and resolve a `QueuedAsyncEvent` (`Future<T>`).
+     *
+     * @template T
+     * @param callable(): T $task
+     * @return QueuedAsyncEvent<T>
+     */
+    public function atTime(callable $task, Duration|int|float|null $delay = null, string $name = ''): QueuedAsyncEvent
+    {
+        return $this->queue()->atTime($task, $delay, $name);
+    }
+
+    /**
+     * Enqueues an async task to execute right BEFORE returning the response to the user.
+     *
+     * @template T
+     * @param callable(): T $task
+     * @return QueuedAsyncEvent<T>
+     */
+    public function beforeResponse(callable $task, Duration|int|float|null $delay = null, string $name = ''): QueuedAsyncEvent
+    {
+        return $this->queue()->beforeResponse($task, $delay, $name);
+    }
+
+    /**
+     * Enqueues an async task to execute immediately AFTER flushing the response to the user when PHP allows.
+     *
+     * @template T
+     * @param callable(): T $task
+     * @return QueuedAsyncEvent<T>
+     */
+    public function afterResponse(callable $task, Duration|int|float|null $delay = null, string $name = ''): QueuedAsyncEvent
+    {
+        return $this->queue()->afterResponse($task, $delay, $name);
+    }
+
+    /**
+     * Returns full diagnostic metadata about the active async backend, Swoole/OpenSwoole status, and `\Io\Poll` backend.
      *
      * @return array<string, mixed>
      */
@@ -165,11 +235,13 @@ final class Async
             'configuredDriver' => $this->configuredDriver->value,
             'effectiveDriver' => $this->activeDriver()->value,
             'swooleAvailable' => self::isSwooleAvailable(),
+            'openSwooleAvailable' => self::isOpenSwooleAvailable(),
             'inSwooleCoroutine' => self::isInSwooleCoroutine(),
             'insidePhpFiber' => self::isInsideFiber(),
             'ioPollBackend' => $this->scheduler->pollBackendName(),
             'activeFibers' => $this->scheduler->activeFiberCount(),
             'totalSpawnedFibers' => $this->scheduler->totalSpawnedFibers(),
+            'queuedEvents' => $this->eventQueue?->pendingCount() ?? 0,
             'defaultConcurrency' => $this->defaultConcurrency,
             'streamChunkBytes' => $this->streamChunkBytes,
         ];
@@ -189,7 +261,7 @@ final class Async
             return $entrypoint($this);
         }
 
-        if ($this->activeDriver() === AsyncDriver::Swoole) {
+        if ($this->activeDriver()->isSwooleFamily()) {
             if (self::isInSwooleCoroutine()) {
                 return $entrypoint($this);
             }
@@ -256,7 +328,7 @@ final class Async
             }
         }
 
-        if ($this->activeDriver() === AsyncDriver::Swoole && self::isInSwooleCoroutine()) {
+        if ($this->activeDriver()->isSwooleFamily() && self::isInSwooleCoroutine()) {
             return $this->spawnInSwooleCoroutine($wrapped);
         }
 
@@ -722,7 +794,7 @@ final class Async
     public function channel(int $capacity = 0): Channel
     {
         $cap = $capacity > 0 ? $capacity : $this->defaultChannelCapacity;
-        return new Channel($cap, $this->scheduler, $this->activeDriver() === AsyncDriver::Swoole);
+        return new Channel($cap, $this->scheduler, $this->activeDriver()->isSwooleFamily());
     }
 
     /**
@@ -730,7 +802,7 @@ final class Async
      */
     public function semaphore(int $permits = 1): Semaphore
     {
-        return new Semaphore($permits, $this->scheduler, $this->activeDriver() === AsyncDriver::Swoole);
+        return new Semaphore($permits, $this->scheduler, $this->activeDriver()->isSwooleFamily());
     }
 
     /**
@@ -1074,12 +1146,15 @@ final class Async
         };
 
         $swooleRunFn = \implode('\\', ['Swoole', 'Coroutine', 'run']);
+        $openSwooleCoreRunFn = \implode('\\', ['OpenSwoole', 'Core', 'Coroutine', 'run']);
         $openSwooleCoro = self::resolveSwooleCoroutineClass();
 
-        if (\function_exists($swooleRunFn)) {
-            $swooleRunFn($runner);
-        } elseif ($openSwooleCoro !== null && \method_exists($openSwooleCoro, 'run')) {
+        if ($openSwooleCoro !== null && \method_exists($openSwooleCoro, 'run')) {
             $openSwooleCoro::run($runner);
+        } elseif (\function_exists($openSwooleCoreRunFn)) {
+            $openSwooleCoreRunFn($runner);
+        } elseif (\function_exists($swooleRunFn)) {
+            $swooleRunFn($runner);
         } else {
             $rootFuture = $this->scheduler->spawn(fn(): mixed => $entrypoint($this));
             return $this->scheduler->awaitFuture($rootFuture);
@@ -1147,7 +1222,7 @@ final class Async
      */
     private function createBridgeFuture(): Future
     {
-        if ($this->activeDriver() === AsyncDriver::Swoole && self::isInSwooleCoroutine()) {
+        if ($this->activeDriver()->isSwooleFamily() && self::isInSwooleCoroutine()) {
             $chanCls = self::resolveSwooleChannelClass();
             if ($chanCls !== null) {
                 $signalChan = new $chanCls(1);

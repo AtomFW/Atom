@@ -4,16 +4,21 @@ declare(strict_types=1);
 
 namespace Atom\Log;
 
+use Atom\Log\Contract\LogTraceObserverInterface;
+use Closure;
 use ErrorException;
 use Override;
 use Psr\Log\LoggerInterface;
 use Stringable;
 use Throwable;
 use TypeError;
+use WeakMap;
+use WeakReference;
 
 /**
  * PSR-3 logger writing structured application & developer logs into `runtime/log`
- * with lazy placeholder interpolation and automatic secret redaction.
+ * with lazy placeholder interpolation, automatic secret redaction, global PHP/Throwable/Shutdown
+ * error capturing, and zero-RAM-leak (`O(1)` memory) trace event streaming for external tools.
  */
 class T4LOG implements LoggerInterface
 {
@@ -29,6 +34,16 @@ class T4LOG implements LoggerInterface
     public const int PRIORITY_INFO = 3;
     public const int PRIORITY_DEBUG = 40;
 
+    public const string EVENT_GLOBAL_ERROR = 't4log.global_error';
+    public const string EVENT_LOG_TRACE = 't4log.log_trace';
+
+    private const int FATAL_ERROR_MASK = \E_ERROR
+        | \E_PARSE
+        | \E_CORE_ERROR
+        | \E_CORE_WARNING
+        | \E_COMPILE_ERROR
+        | \E_COMPILE_WARNING;
+
     private const array SENSITIVE_TOKENS = [
         'password',
         'passwd',
@@ -38,6 +53,7 @@ class T4LOG implements LoggerInterface
         'apikey',
         'auth',
         'cookie',
+        'private_key',
     ];
 
     private string $datetime = \DATE_ATOM;
@@ -71,15 +87,75 @@ class T4LOG implements LoggerInterface
     private string $nameLogFileT4LOG;
     private bool|string $systemLog = false;
     private bool $systemLogOpened = false;
+    private string $driverMode = 'log';
 
     private string $currentLogPath;
     private string $currentDevLogPath;
+
+    private bool $traceEventsEnabled = true;
+    private int $maxTraceListeners = 32;
+    private int $maxTraceFrames = 12;
+    private int $maxTraceMessageBytes = 2048;
+
+    /**
+     * Bounded named global-error callbacks (`listenerId => static Closure`).
+     * Overwriting by key prevents duplicate registration leaks in long-running workers.
+     *
+     * @var array<string, Closure(GlobalErrorEvent): void>
+     */
+    private array $errorListeners = [];
+
+    /**
+     * Bounded named log-trace callbacks (`listenerId => static Closure`).
+     *
+     * @var array<string, Closure(LogTraceEvent): void>
+     */
+    private array $traceListeners = [];
+
+    /**
+     * Zero-leak WeakMap for object-owned observers (automatically freed by GC when owner dies).
+     *
+     * @var WeakMap<object, LogTraceObserverInterface|Closure>
+     */
+    private WeakMap $weakObservers;
+
+    private bool $dispatchingTrace = false;
+    private bool $errorHandlerInstalled = false;
+    private bool $exceptionHandlerInstalled = false;
+    private ?string $lastCapturedFatalHash = null;
+
+    private static bool $shutdownDispatcherInstalled = false;
+
+    /** @var WeakReference<self>|null */
+    private static ?WeakReference $activeFatalLoggerRef = null;
 
     /**
      * @param array<string, mixed> $params
      */
     public function __construct(array $params = [])
     {
+        $this->weakObservers = new WeakMap();
+
+        if (\array_key_exists('driver', $params) && \is_string($params['driver'])) {
+            $this->driverMode = \strtolower(\trim($params['driver']));
+        }
+
+        if (\array_key_exists('traceEventsEnabled', $params)) {
+            $this->traceEventsEnabled = (bool) $params['traceEventsEnabled'];
+        }
+
+        if (\array_key_exists('maxTraceListeners', $params)) {
+            $this->maxTraceListeners = \clamp((int) $params['maxTraceListeners'], 1, 256);
+        }
+
+        if (\array_key_exists('maxTraceFrames', $params)) {
+            $this->maxTraceFrames = \clamp((int) $params['maxTraceFrames'], 1, 64);
+        }
+
+        if (\array_key_exists('maxTraceMessageBytes', $params)) {
+            $this->maxTraceMessageBytes = \clamp((int) $params['maxTraceMessageBytes'], 128, 16_384);
+        }
+
         if (\array_key_exists('systemLog', $params)) {
             $this->systemLog = \is_string($params['systemLog']) ? $params['systemLog'] : (bool) $params['systemLog'];
             if ($this->systemLog !== false) {
@@ -91,8 +167,8 @@ class T4LOG implements LoggerInterface
             $this->priority = (int) $params['priority'];
         }
 
-        if (\array_key_exists('logRootDir', $params)) {
-            self::$LOG_ROOT_DIR = (string) $params['logRootDir'];
+        if (\array_key_exists('logRootDir', $params) && \is_string($params['logRootDir']) && $params['logRootDir'] !== '') {
+            self::$LOG_ROOT_DIR = $params['logRootDir'];
         }
 
         if (\array_key_exists('logRootDevDir', $params)) {
@@ -124,6 +200,372 @@ class T4LOG implements LoggerInterface
         }
 
         $this->saveLog(self::PRIORITY_INFO, '', [], $this->startScheme);
+
+        if (($params['captureGlobalErrors'] ?? false) === true) {
+            $this->registerGlobalErrorHandler(
+                captureExceptions: true,
+                capturePhpErrors: true,
+                captureFatalShutdown: (bool) ($params['captureFatalShutdown'] ?? true),
+                chainPrevious: true,
+            );
+        }
+    }
+
+    /**
+     * Installs memory-safe global PHP error, uncaught Throwable, and fatal shutdown handlers backed by `WeakReference`.
+     *
+     * Holding only `WeakReference::create($this)` inside global PHP handler closures ensures `T4LOG` instances
+     * are never pinned in RAM after destruction and never leak across worker reloads or test runs.
+     */
+    public function registerGlobalErrorHandler(
+        bool $captureExceptions = true,
+        bool $capturePhpErrors = true,
+        bool $captureFatalShutdown = true,
+        bool $chainPrevious = true,
+    ): self {
+        $weakSelf = WeakReference::create($this);
+
+        if ($capturePhpErrors && !$this->errorHandlerInstalled) {
+            $previousErrorHandler = null;
+            $previousErrorHandler = \set_error_handler(
+                static function (int $severity, string $errMessage, string $errFile = '', int $errLine = 0) use ($weakSelf, &$previousErrorHandler, $chainPrevious): bool {
+                    $logger = $weakSelf->get();
+                    if ($logger !== null) {
+                        $logger->capturePhpError($severity, $errMessage, $errFile, $errLine);
+                    }
+
+                    if ($chainPrevious && \is_callable($previousErrorHandler)) {
+                        return (bool) $previousErrorHandler($severity, $errMessage, $errFile, $errLine);
+                    }
+
+                    return false;
+                },
+            );
+            $this->errorHandlerInstalled = true;
+        }
+
+        if ($captureExceptions && !$this->exceptionHandlerInstalled) {
+            $previousExceptionHandler = null;
+            $previousExceptionHandler = \set_exception_handler(
+                static function (Throwable $throwable) use ($weakSelf, &$previousExceptionHandler, $chainPrevious): void {
+                    $logger = $weakSelf->get();
+                    if ($logger !== null) {
+                        $logger->captureThrowable($throwable, 'uncaught_exception');
+                    }
+
+                    if ($chainPrevious && \is_callable($previousExceptionHandler)) {
+                        $previousExceptionHandler($throwable);
+                    }
+                },
+            );
+            $this->exceptionHandlerInstalled = true;
+        }
+
+        if ($captureFatalShutdown) {
+            self::$activeFatalLoggerRef = $weakSelf;
+            if (!self::$shutdownDispatcherInstalled) {
+                self::$shutdownDispatcherInstalled = true;
+                \register_shutdown_function(static function (): void {
+                    $logger = self::$activeFatalLoggerRef?->get();
+                    if ($logger !== null) {
+                        $logger->captureFatalShutdown();
+                    }
+                });
+            }
+        }
+
+        return $this;
+    }
+
+    /**
+     * Restores PHP's previous error & exception handlers if registered by this `T4LOG` instance.
+     */
+    public function unregisterGlobalErrorHandler(): self
+    {
+        $this->releaseGlobalHandlersInternal();
+        return $this;
+    }
+
+    private function releaseGlobalHandlersInternal(): void
+    {
+        if ($this->errorHandlerInstalled) {
+            \restore_error_handler();
+            $this->errorHandlerInstalled = false;
+        }
+
+        if ($this->exceptionHandlerInstalled) {
+            \restore_exception_handler();
+            $this->exceptionHandlerInstalled = false;
+        }
+
+        if (self::$activeFatalLoggerRef !== null && self::$activeFatalLoggerRef->get() === $this) {
+            self::$activeFatalLoggerRef = null;
+        }
+    }
+
+    public function isGlobalErrorHandlerRegistered(): bool
+    {
+        return $this->errorHandlerInstalled || $this->exceptionHandlerInstalled;
+    }
+
+    /**
+     * Captures any `Throwable` (uncaught, HTTP kernel exception, async fiber/coroutine error, or cron job failure),
+     * persists it into `T4LOG`, and streams a memory-safe `GlobalErrorEvent` to subscribed tools.
+     *
+     * @param array<string, mixed> $context
+     */
+    public function captureThrowable(
+        Throwable $throwable,
+        string $source = 'uncaught',
+        array $context = [],
+    ): GlobalErrorEvent {
+        $priority = $throwable instanceof \Error ? self::PRIORITY_CRIT : self::PRIORITY_ERR;
+        $event = GlobalErrorEvent::fromThrowable(
+            throwable: $throwable,
+            priority: $priority,
+            source: $source,
+            context: $context,
+            maxFrames: $this->maxTraceFrames,
+            maxStringBytes: $this->maxTraceMessageBytes,
+        );
+
+        $formattedMessage = \sprintf(
+            '[GLOBAL_EXCEPTION:%s] %s: %s in %s:%d',
+            $source,
+            $event->exceptionClass,
+            $event->message,
+            $event->file,
+            $event->line,
+        );
+
+        $this->recordAndDispatchGlobalError($event, $formattedMessage);
+
+        return $event;
+    }
+
+    /**
+     * Captures a PHP runtime warning/notice/error/deprecation, persists it into `T4LOG`,
+     * and notifies subscribed trace tools without accumulating error history in RAM.
+     *
+     * @param array<string, mixed> $context
+     */
+    public function capturePhpError(
+        int $severity,
+        string $message,
+        string $file = '',
+        int $line = 0,
+        array $context = [],
+        bool $respectErrorReporting = true,
+    ): ?GlobalErrorEvent {
+        if ($respectErrorReporting && !(\error_reporting() & $severity) && !($severity & self::FATAL_ERROR_MASK)) {
+            return null;
+        }
+
+        $priority = self::mapPhpSeverityToPriority($severity);
+        $event = GlobalErrorEvent::fromPhpError(
+            severity: $severity,
+            message: $message,
+            file: $file,
+            line: $line,
+            priority: $priority,
+            kind: GlobalErrorEvent::KIND_PHP_ERROR,
+            source: 'php_error',
+            context: $context,
+            maxFrames: \min(8, $this->maxTraceFrames),
+            maxStringBytes: $this->maxTraceMessageBytes,
+        );
+
+        $formattedMessage = \sprintf(
+            '[GLOBAL_PHP_ERROR:%s] %s in %s:%d',
+            $event->exceptionClass,
+            $event->message,
+            $event->file,
+            $event->line,
+        );
+
+        $this->recordAndDispatchGlobalError($event, $formattedMessage);
+
+        return $event;
+    }
+
+    /**
+     * Inspects `error_get_last()` (or an explicitly supplied error record) during shutdown,
+     * deduplicating fatal errors so kernel shutdown + logger shutdown never double-write.
+     *
+     * @param array{type?: int, message?: string, file?: string, line?: int}|null $lastError
+     */
+    public function captureFatalShutdown(?array $lastError = null): ?GlobalErrorEvent
+    {
+        $error = $lastError ?? \error_get_last();
+        if (!\is_array($error) || !isset($error['type'])) {
+            return null;
+        }
+
+        $severity = (int) $error['type'];
+        if (!($severity & self::FATAL_ERROR_MASK)) {
+            return null;
+        }
+
+        $errMessage = (string) ($error['message'] ?? 'Fatal PHP shutdown error');
+        $errFile = (string) ($error['file'] ?? '[unknown]');
+        $errLine = (int) ($error['line'] ?? 0);
+
+        $signature = \hash('xxh3', "{$severity}|{$errFile}|{$errLine}|{$errMessage}");
+        if ($this->lastCapturedFatalHash === $signature) {
+            return null;
+        }
+        $this->lastCapturedFatalHash = $signature;
+
+        $event = GlobalErrorEvent::fromPhpError(
+            severity: $severity,
+            message: $errMessage,
+            file: $errFile,
+            line: $errLine,
+            priority: self::PRIORITY_EMERG,
+            kind: GlobalErrorEvent::KIND_FATAL_SHUTDOWN,
+            source: 'shutdown',
+            context: [],
+            maxFrames: 0,
+            maxStringBytes: $this->maxTraceMessageBytes,
+        );
+
+        $formattedMessage = \sprintf(
+            '[GLOBAL_FATAL_SHUTDOWN:%s] %s in %s:%d',
+            $event->exceptionClass,
+            $event->message,
+            $event->file,
+            $event->line,
+        );
+
+        $this->recordAndDispatchGlobalError($event, $formattedMessage);
+
+        return $event;
+    }
+
+    /**
+     * Attaches an external tool or request-scoped observer using a zero-leak `\WeakMap`.
+     *
+     * When `$owner` goes out of scope (e.g., at the end of a request or coroutine), PHP's GC
+     * automatically frees the entry with zero manual cleanup and zero memory growth.
+     *
+     * @param LogTraceObserverInterface|callable(LogTraceEvent): void $observer
+     */
+    public function attachTraceObserver(object $owner, LogTraceObserverInterface|callable $observer): self
+    {
+        $this->weakObservers[$owner] = $observer instanceof LogTraceObserverInterface
+            ? $observer
+            : Closure::fromCallable($observer);
+
+        return $this;
+    }
+
+    /**
+     * Explicitly detaches an object-owned observer from the `WeakMap`.
+     */
+    public function detachTraceObserver(object $owner): self
+    {
+        unset($this->weakObservers[$owner]);
+
+        return $this;
+    }
+
+    /**
+     * Subscribes a named callback to receive `GlobalErrorEvent` inline (`O(1)` memory, bounded listener slots).
+     *
+     * @param callable(GlobalErrorEvent): void $listener
+     */
+    public function onGlobalError(string $listenerId, callable $listener): self
+    {
+        $key = \trim($listenerId);
+        if ($key === '') {
+            return $this;
+        }
+
+        if (!isset($this->errorListeners[$key]) && \count($this->errorListeners) >= $this->maxTraceListeners) {
+            $firstKey = \array_key_first($this->errorListeners);
+            if ($firstKey !== null) {
+                unset($this->errorListeners[$firstKey]);
+            }
+        }
+
+        $this->errorListeners[$key] = Closure::fromCallable($listener);
+
+        return $this;
+    }
+
+    public function offGlobalError(string $listenerId): self
+    {
+        unset($this->errorListeners[\trim($listenerId)]);
+
+        return $this;
+    }
+
+    /**
+     * Subscribes a named callback to receive `LogTraceEvent` inline (`O(1)` memory, bounded listener slots).
+     *
+     * @param callable(LogTraceEvent): void $listener
+     */
+    public function onLogTrace(string $listenerId, callable $listener): self
+    {
+        $key = \trim($listenerId);
+        if ($key === '') {
+            return $this;
+        }
+
+        if (!isset($this->traceListeners[$key]) && \count($this->traceListeners) >= $this->maxTraceListeners) {
+            $firstKey = \array_key_first($this->traceListeners);
+            if ($firstKey !== null) {
+                unset($this->traceListeners[$firstKey]);
+            }
+        }
+
+        $this->traceListeners[$key] = Closure::fromCallable($listener);
+
+        return $this;
+    }
+
+    public function offLogTrace(string $listenerId): self
+    {
+        unset($this->traceListeners[\trim($listenerId)]);
+
+        return $this;
+    }
+
+    /**
+     * Clears all named global-error and log-trace listeners.
+     */
+    public function clearTraceListeners(): self
+    {
+        $this->errorListeners = [];
+        $this->traceListeners = [];
+        $this->weakObservers = new WeakMap();
+
+        return $this;
+    }
+
+    /**
+     * Returns current listener counts for diagnostics and memory leak verification.
+     *
+     * @return array{errorListeners: int, traceListeners: int, weakObservers: int}
+     */
+    public function activeListenerCounts(): array
+    {
+        return [
+            'errorListeners' => \count($this->errorListeners),
+            'traceListeners' => \count($this->traceListeners),
+            'weakObservers' => \count($this->weakObservers),
+        ];
+    }
+
+    public static function mapPhpSeverityToPriority(int $severity): int
+    {
+        return match (true) {
+            (bool) ($severity & self::FATAL_ERROR_MASK) => self::PRIORITY_CRIT,
+            (bool) ($severity & (\E_USER_ERROR | \E_RECOVERABLE_ERROR)) => self::PRIORITY_ERR,
+            (bool) ($severity & (\E_WARNING | \E_USER_WARNING)) => self::PRIORITY_WARNING,
+            (bool) ($severity & (\E_NOTICE | \E_USER_NOTICE | \E_DEPRECATED | \E_USER_DEPRECATED)) => self::PRIORITY_NOTICE,
+            default => self::PRIORITY_ERR,
+        };
     }
 
     public function logT(int $priority, string $message): self
@@ -137,7 +579,9 @@ class T4LOG implements LoggerInterface
      */
     public function on(int $priority, string|Stringable $message, array $context = []): void
     {
-        $this->saveLog($priority, (string) $message, $context);
+        $msg = (string) $message;
+        $this->saveLog($priority, $msg, $context);
+        $this->emitTraceIfSubscribed($priority, $msg, $context, null);
     }
 
     /**
@@ -278,6 +722,130 @@ class T4LOG implements LoggerInterface
         $this->on(self::PRIORITY_DEV, $message, $context);
     }
 
+    private function recordAndDispatchGlobalError(GlobalErrorEvent $event, string $formattedMessage): void
+    {
+        $this->saveLog($event->priority, $formattedMessage, $event->toArray());
+
+        if (!$this->traceEventsEnabled || $this->dispatchingTrace) {
+            return;
+        }
+
+        $hasErrorListeners = $this->errorListeners !== [];
+        $hasTraceListeners = $this->traceListeners !== [];
+        $hasWeakObservers = \count($this->weakObservers) > 0;
+
+        if (!$hasErrorListeners && !$hasTraceListeners && !$hasWeakObservers) {
+            return;
+        }
+
+        $this->dispatchingTrace = true;
+        try {
+            foreach ($this->errorListeners as $listener) {
+                try {
+                    $listener($event);
+                } catch (Throwable) {
+                    // Never allow an observer failure to cascade or crash error logging
+                }
+            }
+
+            $traceEvent = null;
+            if ($hasTraceListeners || $hasWeakObservers) {
+                $levelName = $this->validatePriority($event->priority) ? $this->priorityParse($event->priority) : 'ERR';
+                $traceEvent = new LogTraceEvent(
+                    priority: $event->priority,
+                    level: $levelName,
+                    message: $formattedMessage,
+                    occurredAt: $event->occurredAt,
+                    context: $event->context,
+                    error: $event,
+                );
+            }
+
+            if ($traceEvent !== null) {
+                foreach ($this->traceListeners as $listener) {
+                    try {
+                        $listener($traceEvent);
+                    } catch (Throwable) {
+                        // Isolated listener execution
+                    }
+                }
+
+                foreach ($this->weakObservers as $observer) {
+                    try {
+                        if ($observer instanceof LogTraceObserverInterface) {
+                            $observer->onGlobalError($event);
+                            $observer->onLogTrace($traceEvent);
+                        } else {
+                            $observer($traceEvent);
+                        }
+                    } catch (Throwable) {
+                        // Isolated weak observer execution
+                    }
+                }
+            }
+        } finally {
+            $this->dispatchingTrace = false;
+        }
+    }
+
+    /**
+     * Fast-path `O(1)` check: allocates a transient `LogTraceEvent` ONLY when at least one tool is listening!
+     *
+     * @param array<string, mixed> $context
+     */
+    private function emitTraceIfSubscribed(
+        int $priority,
+        string $message,
+        array $context,
+        ?GlobalErrorEvent $error,
+    ): void {
+        if (!$this->traceEventsEnabled || $this->dispatchingTrace) {
+            return;
+        }
+
+        $hasTraceListeners = $this->traceListeners !== [];
+        $hasWeakObservers = \count($this->weakObservers) > 0;
+
+        if (!$hasTraceListeners && !$hasWeakObservers) {
+            return;
+        }
+
+        $this->dispatchingTrace = true;
+        try {
+            $levelName = $this->validatePriority($priority) ? $this->priorityParse($priority) : 'INFO';
+            $traceEvent = new LogTraceEvent(
+                priority: $priority,
+                level: $levelName,
+                message: GlobalErrorEvent::truncate($message, $this->maxTraceMessageBytes),
+                occurredAt: \gmdate(\DATE_ATOM),
+                context: GlobalErrorEvent::sanitizeContext($context, $this->maxTraceMessageBytes),
+                error: $error,
+            );
+
+            foreach ($this->traceListeners as $listener) {
+                try {
+                    $listener($traceEvent);
+                } catch (Throwable) {
+                    // Isolated listener execution
+                }
+            }
+
+            foreach ($this->weakObservers as $observer) {
+                try {
+                    if ($observer instanceof LogTraceObserverInterface) {
+                        $observer->onLogTrace($traceEvent);
+                    } else {
+                        $observer($traceEvent);
+                    }
+                } catch (Throwable) {
+                    // Isolated weak observer execution
+                }
+            }
+        } finally {
+            $this->dispatchingTrace = false;
+        }
+    }
+
     /**
      * @param array<string, mixed> $context
      */
@@ -289,6 +857,10 @@ class T4LOG implements LoggerInterface
         ?bool $stering = null,
         bool $nativeSystemLog = false,
     ): bool {
+        if ($this->driverMode === 'null' && $priority !== self::PRIORITY_EMERG) {
+            return true;
+        }
+
         try {
             $template = $scheme ?? $this->logScheme;
             $rendered = $this->paramParse($template, $priority, $message);
@@ -298,10 +870,18 @@ class T4LOG implements LoggerInterface
             }
 
             $rendered = $this->contextParse($rendered, $context);
+
+            if ($this->driverMode === 'stdout') {
+                if (\defined('STDOUT') && \is_resource(\STDOUT)) {
+                    \fwrite(\STDOUT, $rendered . \PHP_EOL);
+                }
+                return true;
+            }
+
             $path = !\is_bool($stering) ? $this->currentLogPath : $this->currentDevLogPath;
             $path = $this->filterFillName($path);
 
-            if ($nativeSystemLog && \is_string($this->systemLog)) {
+            if (($nativeSystemLog && \is_string($this->systemLog)) || $this->driverMode === 'native') {
                 if (!$this->validatePriority($priority)) {
                     throw new TypeError('Priority type is not valid', 1);
                 }
@@ -445,7 +1025,7 @@ class T4LOG implements LoggerInterface
                     \DIRECTORY_SEPARATOR,
                     $this->datetimeFile,
                 ],
-                $log
+                $log,
             );
         } catch (Throwable) {
             return false;
@@ -486,9 +1066,15 @@ class T4LOG implements LoggerInterface
             $lowKey = \strtolower((string) $key);
             $isSensitive = \array_any(
                 self::SENSITIVE_TOKENS,
-                static fn(string $token): bool => \str_contains($lowKey, $token)
+                static fn(string $token): bool => \str_contains($lowKey, $token),
             );
-            $sanitized[$key] = $isSensitive ? '[REDACTED]' : (\is_array($val) ? self::redactMap($val) : $val);
+            $sanitized[$key] = $isSensitive
+                ? '[REDACTED]'
+                : (\is_array($val)
+                    ? self::redactMap($val)
+                    : ($val instanceof Throwable
+                        ? \sprintf('[%s] %s (%s:%d)', $val::class, $val->getMessage(), $val->getFile(), $val->getLine())
+                        : $val));
         }
 
         return $sanitized;
@@ -534,7 +1120,7 @@ class T4LOG implements LoggerInterface
         return \str_replace(
             ["\x22", "\x2A", "\x2F", "\x3A", "\x3C", "\x3E", "\x3F", "\x5C", "\x7C"],
             '-',
-            $raw
+            $raw,
         );
     }
 
@@ -551,6 +1137,9 @@ class T4LOG implements LoggerInterface
      */
     public function setParams(array $params): self
     {
+        if (\count($this->params) >= 64) {
+            \array_shift($this->params);
+        }
         $this->params[] = $params;
         return $this;
     }
@@ -607,12 +1196,13 @@ class T4LOG implements LoggerInterface
             \date(\DATE_ATOM) . " - APLICATION is [{$event}]",
             [],
             '{{message}} | {{php_version}}|{{os}}|{{os_family}}|::|{{system_user}}|{{pid}}|{{gid}}|{{uid}}|{{node}}',
-            true
+            true,
         );
     }
 
     public function __destruct()
     {
+        $this->releaseGlobalHandlersInternal();
         $this->saveLog(self::PRIORITY_INFO, '', [], $this->stopScheme);
         $this->t4LOGLooger('STOP');
 

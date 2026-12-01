@@ -11,5 +11,11 @@ enum AsyncDriver: string
 {
     case Auto = 'auto';
     case Swoole = 'swoole';
+    case OpenSwoole = 'openswoole';
     case Fiber = 'fiber';
+
+    public function isSwooleFamily(): bool
+    {
+        return $this === self::Swoole || $this === self::OpenSwoole;
+    }
 }

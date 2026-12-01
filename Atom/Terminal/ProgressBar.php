@@ -89,10 +89,8 @@ final class ProgressBar
     public function elapsedDuration(): Duration
     {
         $elapsedNs = clamp(hrtime(true) - $this->startedAtNs, 0, \PHP_INT_MAX);
-        $seconds = \intdiv($elapsedNs, 1_000_000_000);
-        $nanos = $elapsedNs % 1_000_000_000;
 
-        return new Duration($seconds, $nanos);
+        return Duration::fromNanoseconds($elapsedNs);
     }
 
     public function renderString(?int $current = null, string $label = ''): string

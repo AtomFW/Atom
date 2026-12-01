@@ -385,6 +385,7 @@ final class FiberScheduler
     public function cancelTimer(string $timerId): void
     {
         $this->cancelledTimers[$timerId] = true;
+        $this->pruneCancelledTimers();
         if (\count($this->cancelledTimers) > 4096) {
             $this->cancelledTimers = \array_slice($this->cancelledTimers, -2048, null, true);
         }
@@ -392,9 +393,46 @@ final class FiberScheduler
 
     private function hasPendingWork(): bool
     {
+        $this->pruneCancelledTimers();
+
         return !$this->readyQueue->isEmpty()
             || !$this->timers->isEmpty()
             || $this->streamWatchers !== [];
+    }
+
+    private function pruneCancelledTimers(): void
+    {
+        if ($this->cancelledTimers === [] || $this->timers->isEmpty()) {
+            return;
+        }
+
+        $this->timers->setExtractFlags(SplPriorityQueue::EXTR_BOTH);
+
+        while (!$this->timers->isEmpty()) {
+            /** @var array{data: array{id: string, callback: Closure(): void}, priority: int} $top */
+            $top = $this->timers->top();
+            $topId = $top['data']['id'];
+            if (!isset($this->cancelledTimers[$topId])) {
+                break;
+            }
+            $this->timers->extract();
+            unset($this->cancelledTimers[$topId]);
+        }
+
+        if (!$this->timers->isEmpty() && \count($this->cancelledTimers) >= $this->timers->count()) {
+            $rebuilt = new SplPriorityQueue();
+            while (!$this->timers->isEmpty()) {
+                /** @var array{data: array{id: string, callback: Closure(): void}, priority: int} $item */
+                $item = $this->timers->extract();
+                $itemId = $item['data']['id'];
+                if (isset($this->cancelledTimers[$itemId])) {
+                    unset($this->cancelledTimers[$itemId]);
+                    continue;
+                }
+                $rebuilt->insert($item['data'], $item['priority']);
+            }
+            $this->timers = $rebuilt;
+        }
     }
 
     private function tick(?int $externalCapDeadlineNs = null): void
@@ -478,6 +516,7 @@ final class FiberScheduler
 
     private function computeNextWaitDuration(?int $externalCapDeadlineNs = null): ?Duration
     {
+        $this->pruneCancelledTimers();
         $nowNs = \hrtime(true);
         $nextNs = $externalCapDeadlineNs;
 

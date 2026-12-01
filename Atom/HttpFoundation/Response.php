@@ -7,7 +7,7 @@ namespace Atom\HttpFoundation;
 use Atom\Atom;
 
 /**
- * HTTP response abstraction with CRLF header injection protection and Swoole/CLI compatibility.
+ * HTTP response abstraction with CRLF header injection protection and Swoole/OpenSwoole/CLI compatibility.
  */
 class Response
 {
@@ -15,9 +15,43 @@ class Response
     private string $statusReason = 'Default 200 OK';
     private ?string $statusOriginFile = null;
     private ?int $statusOriginLine = null;
+    private bool $emitNativeHeaders;
 
     /** @var array<string, string> */
     private array $headers = [];
+
+    /**
+     * @var list<array{
+     *     name: string,
+     *     value: string,
+     *     expires: int,
+     *     path: string,
+     *     domain: string,
+     *     secure: bool,
+     *     httpOnly: bool,
+     *     sameSite: string
+     * }>
+     */
+    private array $cookies = [];
+
+    public function __construct(bool $emitNativeHeaders = true)
+    {
+        $this->emitNativeHeaders = $emitNativeHeaders;
+    }
+
+    /**
+     * Creates an isolated response instance that buffers status, headers, and cookies in memory
+     * without invoking SAPI `header()` or `http_response_code()` (required for Swoole / OpenSwoole workers).
+     */
+    public static function createIsolated(): self
+    {
+        return new self(emitNativeHeaders: false);
+    }
+
+    public function emitsNativeHeaders(): bool
+    {
+        return $this->emitNativeHeaders;
+    }
 
     public function statusCode(int $code, string $reason = ''): void
     {
@@ -41,7 +75,7 @@ class Response
             $probe->onResponseStatusChanged($code, $this->statusReason, $this->statusOriginFile, $this->statusOriginLine, $fnName);
         }
 
-        if ($code >= 100 && $code <= 599 && !\headers_sent()) {
+        if ($this->emitNativeHeaders && $code >= 100 && $code <= 599 && !\headers_sent()) {
             \http_response_code($code);
         }
     }
@@ -80,9 +114,62 @@ class Response
         $safeValue = \str_replace(["\r", "\n", "\0"], '', $value);
         $this->headers[$safeName] = $safeValue;
 
-        if (!\headers_sent()) {
+        if ($this->emitNativeHeaders && !\headers_sent()) {
             \header("{$safeName}: {$safeValue}");
         }
+    }
+
+    public function setCookie(
+        string $name,
+        string $value = '',
+        int $expires = 0,
+        string $path = '/',
+        string $domain = '',
+        bool $secure = true,
+        bool $httpOnly = true,
+        string $sameSite = 'Lax',
+    ): void {
+        $safeName = \str_replace(["\r", "\n", "\0", '=', ';'], '', $name);
+        $safeValue = \str_replace(["\r", "\n", "\0"], '', $value);
+
+        $this->cookies[] = [
+            'name' => $safeName,
+            'value' => $safeValue,
+            'expires' => $expires,
+            'path' => $path,
+            'domain' => $domain,
+            'secure' => $secure,
+            'httpOnly' => $httpOnly,
+            'sameSite' => $sameSite,
+        ];
+
+        if ($this->emitNativeHeaders && !\headers_sent()) {
+            \setcookie($safeName, $safeValue, [
+                'expires' => $expires,
+                'path' => $path,
+                'domain' => $domain,
+                'secure' => $secure,
+                'httponly' => $httpOnly,
+                'samesite' => $sameSite,
+            ]);
+        }
+    }
+
+    /**
+     * @return list<array{
+     *     name: string,
+     *     value: string,
+     *     expires: int,
+     *     path: string,
+     *     domain: string,
+     *     secure: bool,
+     *     httpOnly: bool,
+     *     sameSite: string
+     * }>
+     */
+    public function getCookies(): array
+    {
+        return $this->cookies;
     }
 
     /**
@@ -108,7 +195,7 @@ class Response
             $probe->onResponseStatusChanged($statusCode, $this->statusReason, $this->statusOriginFile, $this->statusOriginLine, $fnName);
         }
 
-        if (!\headers_sent()) {
+        if ($this->emitNativeHeaders && !\headers_sent()) {
             \header("Location: {$safeUrl}", true, $statusCode);
         }
     }

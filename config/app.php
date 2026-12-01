@@ -645,11 +645,92 @@ return [
         'on' => (bool) env('APP_STATELESS', true),
 
         /**
-         * Runtime execution engine ('fpm', 'swoole', 'frankenphp', 'cli').
+         * Runtime execution engine ('fpm', 'openswoole', 'swoole', 'frankenphp', 'cli').
+         *
+         * Set `APP_RUNTIME_ENGINE=openswoole` (or `OPENSWOOLE_ON=true`) to switch the Atom core
+         * to OpenSwoole coroutine HTTP worker mode with post-response async offloading.
          *
          * @var string
          */
         'runtimeEngine' => env('APP_RUNTIME_ENGINE', 'fpm'),
+
+        /**
+         * Automatically start the OpenSwoole / Swoole HTTP server when `$app->run()` is invoked from CLI
+         * while Swoole / OpenSwoole mode is enabled.
+         *
+         * @var bool
+         */
+        'autoStartServerInCli' => (bool) env('APP_AUTO_START_SERVER_CLI', false),
+
+        /**
+         * OpenSwoole HTTP & coroutine worker settings (simplified turnkey deployment for Atom core).
+         *
+         * @var array<string, mixed>
+         */
+        'openswoole' => [
+            /**
+             * Enable OpenSwoole server mode configuration.
+             *
+             * @var bool
+             */
+            'on' => (bool) env('OPENSWOOLE_ON', false),
+
+            /**
+             * Bind host for the OpenSwoole HTTP server.
+             *
+             * @var string
+             */
+            'host' => (string) env('OPENSWOOLE_HOST', env('SWOOLE_HOST', '0.0.0.0')),
+
+            /**
+             * Bind port for the OpenSwoole HTTP server.
+             *
+             * @var int
+             */
+            'port' => (int) env('OPENSWOOLE_PORT', env('SWOOLE_PORT', 9501)),
+
+            /**
+             * Number of worker processes (0 = auto-detect CPU cores).
+             *
+             * @var int
+             */
+            'workerNum' => (int) env('OPENSWOOLE_WORKER_NUM', env('SWOOLE_WORKER_NUM', 0)),
+
+            /**
+             * Maximum requests handled by a worker before graceful restart to prevent memory leaks.
+             *
+             * @var int
+             */
+            'maxRequest' => (int) env('OPENSWOOLE_MAX_REQUEST', env('SWOOLE_MAX_REQUEST', 10000)),
+
+            /**
+             * Graceful worker reload wait time in seconds.
+             *
+             * @var int
+             */
+            'maxWaitTime' => (int) env('OPENSWOOLE_MAX_WAIT_TIME', env('SWOOLE_MAX_WAIT_TIME', 30)),
+
+            /**
+             * Enable preemptive OpenSwoole coroutine hooks for non-blocking I/O.
+             *
+             * @var bool
+             */
+            'enableCoroutine' => (bool) env('OPENSWOOLE_ENABLE_COROUTINE', true),
+
+            /**
+             * Maximum concurrent coroutines per worker.
+             *
+             * @var int
+             */
+            'maxCoroutine' => (int) env('OPENSWOOLE_MAX_COROUTINE', 100000),
+
+            /**
+             * PID file stored strictly inside the runtime directory.
+             *
+             * @var string
+             */
+            'pidFile' => (string) env('OPENSWOOLE_PID_FILE', __DIR__ . '/../runtime/temp/openswoole.pid'),
+        ],
 
         /**
          * Swoole / OpenSwoole HTTP & coroutine worker settings.

@@ -3,7 +3,10 @@
 declare(strict_types=1);
 
 use Atom\Async\Async;
+use Atom\Async\AsyncEventQueue;
 use Atom\Async\Future;
+use Atom\Async\QueuedAsyncEvent;
+use Atom\Async\RuntimeDetector;
 use Atom\Atom;
 use Atom\Config\DotConfig;
 use Atom\Config\EnvironmentVariables;
@@ -160,6 +163,62 @@ if (!\function_exists('async_await')) {
     function async_await(Future $future, \Time\Duration|int|float|null $timeout = null): mixed
     {
         return atom_async()->await($future, $timeout);
+    }
+}
+
+if (!\function_exists('atom_runtime')) {
+    /**
+     * Returns the detected `Atom\Async\RuntimeDetector` (FPM / FastCGI / Swoole / OpenSwoole / post-response capability).
+     */
+    function atom_runtime(): RuntimeDetector
+    {
+        if (isset(Atom::$app) && isset(Atom::$app->runtime)) {
+            return Atom::$app->runtime;
+        }
+
+        return RuntimeDetector::detect();
+    }
+}
+
+if (!\function_exists('atom_async_queue')) {
+    /**
+     * Returns the active coroutine-safe `Atom\Async\AsyncEventQueue`.
+     */
+    function atom_async_queue(): AsyncEventQueue
+    {
+        if (isset(Atom::$app) && isset(Atom::$app->asyncQueue)) {
+            return Atom::$app->asyncQueue;
+        }
+
+        return atom_async()->queue();
+    }
+}
+
+if (!\function_exists('async_before_response')) {
+    /**
+     * Enqueues an asynchronous task to execute right BEFORE returning the HTTP response to the user.
+     *
+     * @template TVal
+     * @param callable(): TVal $task
+     * @return QueuedAsyncEvent<TVal>
+     */
+    function async_before_response(callable $task, \Time\Duration|int|float|null $delay = null, string $name = ''): QueuedAsyncEvent
+    {
+        return atom_async_queue()->beforeResponse($task, $delay, $name);
+    }
+}
+
+if (!\function_exists('async_after_response')) {
+    /**
+     * Enqueues an asynchronous task to execute immediately AFTER sending the response to the user when PHP allows.
+     *
+     * @template TVal
+     * @param callable(): TVal $task
+     * @return QueuedAsyncEvent<TVal>
+     */
+    function async_after_response(callable $task, \Time\Duration|int|float|null $delay = null, string $name = ''): QueuedAsyncEvent
+    {
+        return atom_async_queue()->afterResponse($task, $delay, $name);
     }
 }
 

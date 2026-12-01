@@ -5,6 +5,10 @@ declare(strict_types=1);
 namespace Atom;
 
 use Atom\Async\Async;
+use Atom\Async\AsyncEventQueue;
+use Atom\Async\OpenSwooleServer;
+use Atom\Async\QueuedAsyncEvent;
+use Atom\Async\RuntimeDetector;
 use Atom\Cache\MemoryCacheManager;
 use Atom\Component\Cache\CacheWrapper;
 use Atom\Component\Scheme\SchemeGenerate;
@@ -41,14 +45,23 @@ use Atom\Support\RuntimeProbeInterface;
 use Atom\Uuid\UidFactory;
 use RuntimeException;
 use Throwable;
+use Time\Duration;
+use WeakReference;
 
 /**
- * Core application kernel for the Atom framework (PHP 8.6+ / Swoole & Microservice stateless ready).
+ * Core application kernel for the Atom framework (PHP 8.6+ / OpenSwoole, Swoole, FPM & Microservice stateless ready).
+ *
+ * Automatically detects runtime capabilities (`RuntimeDetector`), offloads non-critical I/O into
+ * `AsyncEventQueue` after the HTTP response is sent to minimize latency, installs a zero-leak
+ * `register_shutdown_function()` safety net, and supports one-line OpenSwoole/Swoole deployment.
  */
 class Atom
 {
     public const string EVENT_BEFORE_REQUEST = 'beforeRequest';
     public const string EVENT_AFTER_REQUEST = 'afterRequest';
+    public const string EVENT_BEFORE_RESPONSE = 'beforeResponse';
+    public const string EVENT_AFTER_RESPONSE = 'afterResponse';
+    public const string EVENT_SHUTDOWN = 'shutdown';
 
     /** @var array<string, list<callable>> */
     protected array $eventListeners = [];
@@ -59,6 +72,13 @@ class Atom
     public static Atom $app;
     public static string $ROOT_DIR = '';
     public static string $ROOT_URI = '';
+
+    private static bool $coreShutdownRegistered = false;
+
+    /** @var WeakReference<self>|null */
+    private static ?WeakReference $activeAppShutdownRef = null;
+
+    private bool $shutdownExecuted = false;
 
     public private(set) bool $isMicroservice = false;
     public private(set) bool $isNoDb = false;
@@ -102,12 +122,14 @@ class Atom
     public ?LogEvent $logEvent = null;
     public Modul $modul;
     public DataRegistry $data;
+    public RuntimeDetector $runtime;
     public Async $async;
+    public AsyncEventQueue $asyncQueue;
     public UidFactory $uid;
     public ?RuntimeProbeInterface $probe = null;
     public private(set) int $bootDurationNs = 0;
 
-    public function __construct(string $rootDir)
+    public function __construct(string $rootDir, ?RuntimeDetector $runtimeOverride = null)
     {
         $bootStartNs = \hrtime(true);
         $resolvedRoot = $rootDir !== '' ? \realpath($rootDir) : false;
@@ -127,6 +149,8 @@ class Atom
         $appConfig = $this->config->get('app');
         $loggerConfig = $this->config->get('logger');
         $cacheConfig = $this->config->get('cache');
+        $asyncCfgRaw = Config::isLoaded('async') ? $this->config->get('async') : [];
+        $asyncCfg = \is_array($asyncCfgRaw) ? $asyncCfgRaw : [];
 
         $this->isMicroservice = self::resolveMicroserviceMode($appConfig);
         $dbConfig = $this->isMicroservice || self::resolveFlag($appConfig['noDB'] ?? false)
@@ -136,14 +160,47 @@ class Atom
             || self::resolveFlag($appConfig['noDB'] ?? false)
             || self::resolveFlag($dbConfig['noDB'] ?? false);
 
-        $this->log = new T4LOG(['logRootDir' => $loggerConfig['driver']['path']]);
+        $globalErrCfg = \is_array($loggerConfig['globalErrors'] ?? null) ? $loggerConfig['globalErrors'] : [];
+        $traceCfg = \is_array($loggerConfig['traceEvents'] ?? null) ? $loggerConfig['traceEvents'] : [];
+
+        $this->log = new T4LOG([
+            'driver' => (string) ($loggerConfig['driver']['driver'] ?? 'log'),
+            'logRootDir' => (string) ($loggerConfig['driver']['path'] ?? (self::$ROOT_DIR . 'runtime/log/')),
+            'captureGlobalErrors' => (bool) ($globalErrCfg['on'] ?? false),
+            'captureFatalShutdown' => (bool) ($globalErrCfg['captureFatalShutdown'] ?? true),
+            'traceEventsEnabled' => (bool) ($traceCfg['on'] ?? true),
+            'maxTraceListeners' => (int) ($traceCfg['maxListeners'] ?? 32),
+            'maxTraceFrames' => (int) ($traceCfg['maxFrames'] ?? 12),
+            'maxTraceMessageBytes' => (int) ($traceCfg['maxMessageBytes'] ?? 2048),
+        ]);
+
         self::$ROOT_URI = (string) ($appConfig['uri'] ?? '');
+        self::$app = $this;
+
+        // Initialize RuntimeDetector, Async engine, AsyncEventQueue, and shutdown lifecycle upfront
+        // so the entire kernel boot and request pipeline can offload post-response tasks immediately!
+        $this->runtime = $runtimeOverride ?? RuntimeDetector::detect($appConfig, $asyncCfg);
+        $this->async = Async::fromConfig($asyncCfg);
+
+        $queueCfg = \is_array($asyncCfg['queue'] ?? null) ? $asyncCfg['queue'] : [];
+        $this->asyncQueue = new AsyncEventQueue(
+            async: $this->async,
+            runtime: $this->runtime,
+            logger: $this->log,
+            maxPendingEvents: (int) ($queueCfg['maxPendingEvents'] ?? 2048),
+            concurrency: (int) ($queueCfg['concurrency'] ?? 16),
+            deferImmediateFallbackToShutdown: (bool) ($queueCfg['deferImmediateFallbackToShutdown'] ?? false),
+        );
+        $this->async->setQueue($this->asyncQueue);
+        $this->registerShutdownLifecycle();
+
+        $canDeferPostResponse = $this->runtime->canReturnResponseAndContinue();
 
         $this->cacheAtom = new CacheWrapper();
         $this->cacheAtom->initFilesystemAdapter(
             ($cacheConfig['prefix'] ?? 'atom_') . 'atom',
             1000,
-            $cacheConfig['driver']['path'] ?? (self::$ROOT_DIR . 'runtime/cache')
+            $cacheConfig['driver']['path'] ?? (self::$ROOT_DIR . 'runtime/cache'),
         );
         $this->cacheAtom->setLogger($this->log);
         $this->ramCache = MemoryCacheManager::fromConfig($cacheConfig);
@@ -160,7 +217,6 @@ class Atom
         $this->datetime->setDefaultTimezone();
         $this->datetime::setMacro();
 
-        self::$app = $this;
         $this->user = null;
         $this->account = null;
 
@@ -185,11 +241,11 @@ class Atom
         }
 
         $this->request = new Request();
-        $this->response = new Response();
+        $this->response = $this->runtime->isSwooleMode() ? Response::createIsolated() : new Response();
         $this->router = new Router($this->request, $this->response);
         $this->modul = new Modul($this->config->get('modul'), $this->filesystem, $this->log);
 
-        $serverAddr = (string) ($_SERVER['SERVER_ADDR'] ?? '127.0.0.1');
+        $serverAddr = (string) ($this->request->getServerParams()['SERVER_ADDR'] ?? '127.0.0.1');
 
         if ($this->isDatabaseEnabled()) {
             $this->db = new Database($this->datetime, [...$dbConfig['driver'], 'uri' => self::$ROOT_URI]);
@@ -198,9 +254,18 @@ class Atom
                 $this->runAutomaticSqlMigrations($appConfig, $dbConfig);
             }
 
-            $this->serverDataVariable = new ServerDataVariable($this->db, $this->cacheAtom, $this->datetime);
-            $this->currentServerData = $this->serverDataVariable->get($serverAddr);
-            $this->serverDataVariable->touchLastActiveAt($serverAddr);
+            $serverDataVar = new ServerDataVariable($this->db, $this->cacheAtom, $this->datetime);
+            $this->serverDataVariable = $serverDataVar;
+            $this->currentServerData = $serverDataVar->get($serverAddr);
+
+            if ($canDeferPostResponse) {
+                $this->afterResponse(
+                    static fn(): mixed => $serverDataVar->touchLastActiveAt($serverAddr),
+                    name: 'kernel.touch_server_active_at',
+                );
+            } else {
+                $serverDataVar->touchLastActiveAt($serverAddr);
+            }
 
             $this->safetyDataStructureVariable = new SafetyDataStructureVariable($this->db, $this->cacheAtom, 3600);
 
@@ -209,20 +274,30 @@ class Atom
                 throw new RuntimeException('No data about the server.');
             }
 
+            $needsSyncConnectionId = !empty($appConfig['actionEventSaving']['on']);
+
             if (!empty($appConfig['connectionSaving']['on'])) {
                 ConnectionSaving::changeDatabase($this->db);
                 ConnectionSaving::changeDateTime($this->datetime);
                 ConnectionSaving::changeServerId((int) $this->currentServerData['id']);
-                $this->connectionIpId = ConnectionSaving::add(
-                    isset($this->browserDetector) ? $this->browserDetector->toArray() : [],
-                    isset($this->connectionInformation) ? $this->connectionInformation->toArray() : [],
-                    isset($this->botDetector) ? $this->botDetector->toArray() : [],
-                );
+
+                $browserArr = isset($this->browserDetector) ? $this->browserDetector->toArray() : [];
+                $connArr = isset($this->connectionInformation) ? $this->connectionInformation->toArray() : [];
+                $botArr = isset($this->botDetector) ? $this->botDetector->toArray() : [];
+
+                if ($canDeferPostResponse && !$needsSyncConnectionId) {
+                    $this->afterResponse(
+                        static fn(): int => ConnectionSaving::add($browserArr, $connArr, $botArr),
+                        name: 'kernel.connection_saving',
+                    );
+                } else {
+                    $this->connectionIpId = ConnectionSaving::add($browserArr, $connArr, $botArr);
+                }
             }
 
             $this->session = new Session(config: $this->config->get('session'));
 
-            if (!empty($appConfig['actionEventSaving']['on'])) {
+            if ($needsSyncConnectionId) {
                 if ($this->connectionIpId <= 0) {
                     $this->log->critical('connectionSaving must be enabled when actionEventSaving is active.');
                     throw new RuntimeException('connectionSaving must be on');
@@ -258,13 +333,22 @@ class Atom
 
             if (!empty($appConfig['connectionSaving']['on'])) {
                 ConnectionSaving::changeDatabase(null);
-                ConnectionSaving::logOnly(
-                    $this->log,
-                    isset($this->browserDetector) ? $this->browserDetector->toArray() : [],
-                    isset($this->connectionInformation) ? $this->connectionInformation->toArray() : [],
-                    isset($this->botDetector) ? $this->botDetector->toArray() : [],
-                    $this->datetime,
-                );
+                $logRef = $this->log;
+                $dtRef = $this->datetime;
+                $browserArr = isset($this->browserDetector) ? $this->browserDetector->toArray() : [];
+                $connArr = isset($this->connectionInformation) ? $this->connectionInformation->toArray() : [];
+                $botArr = isset($this->botDetector) ? $this->botDetector->toArray() : [];
+
+                if ($canDeferPostResponse) {
+                    $this->afterResponse(
+                        static function () use ($logRef, $browserArr, $connArr, $botArr, $dtRef): void {
+                            ConnectionSaving::logOnly($logRef, $browserArr, $connArr, $botArr, $dtRef);
+                        },
+                        name: 'kernel.stateless_connection_log',
+                    );
+                } else {
+                    ConnectionSaving::logOnly($logRef, $browserArr, $connArr, $botArr, $dtRef);
+                }
             }
 
             $this->session = new Session(config: $this->config->get('session'));
@@ -313,7 +397,7 @@ class Atom
         }
 
         if (!empty($appConfig['webManifest']['on'])) {
-            $this->webManifest = new WebAppManifest([
+            $manifest = new WebAppManifest([
                 'name' => $appConfig['name'],
                 'short_name' => $appConfig['name'],
                 'start_url' => $appConfig['uri'],
@@ -322,8 +406,18 @@ class Atom
                 'description' => $appConfig['head']['description'],
                 'lang' => $appConfig['locale'],
             ]);
+            $this->webManifest = $manifest;
+
             if (!$this->isMicroservice && !empty($appConfig['webManifest']['autoSave']) && !\file_exists($resPaths['webManifest'])) {
-                $this->webManifest->saveToFile($resPaths['webManifest']);
+                $manifestPath = $resPaths['webManifest'];
+                if ($canDeferPostResponse) {
+                    $this->afterResponse(
+                        static fn(): mixed => $manifest->saveToFile($manifestPath),
+                        name: 'kernel.save_web_manifest',
+                    );
+                } else {
+                    $manifest->saveToFile($manifestPath);
+                }
             }
         }
 
@@ -335,7 +429,7 @@ class Atom
                     'uri' => $appConfig['uri'],
                     'lang' => $appConfig['locale'],
                     'image' => $webResPaths['resources'],
-                ]
+                ],
             );
         }
 
@@ -355,7 +449,7 @@ class Atom
                         'script' => [
                             'scheme' => $this->scheme,
                         ],
-                    ]
+                    ],
                 );
             }
         }
@@ -363,9 +457,6 @@ class Atom
         if ($this->scheme !== '' && !empty($appConfig['scheme']['automaticallyFreeMemory'])) {
             $this->scheme = '';
         }
-
-        $asyncCfg = Config::isLoaded('async') ? $this->config->get('async') : [];
-        $this->async = Async::fromConfig(\is_array($asyncCfg) ? $asyncCfg : []);
 
         $uidCfg = Config::isLoaded('uid') ? $this->config->get('uid') : [];
         $this->uid = UidFactory::fromConfig(\is_array($uidCfg) ? $uidCfg : []);
@@ -422,7 +513,82 @@ class Atom
     }
 
     /**
-     * Stateless request handler returning the rendered response body (Swoole / FrankenPHP worker friendly).
+     * Enqueues an asynchronous task to execute after `$delay` and return a `QueuedAsyncEvent` (`Future<T>`).
+     *
+     * @template T
+     * @param callable(): T $task
+     * @return QueuedAsyncEvent<T>
+     */
+    public function scheduleAsync(callable $task, Duration|int|float|null $delay = null, string $name = ''): QueuedAsyncEvent
+    {
+        return $this->asyncQueue->atTime($task, $delay, $name);
+    }
+
+    /**
+     * Enqueues an asynchronous task to execute right BEFORE returning the HTTP response to the user.
+     *
+     * @template T
+     * @param callable(): T $task
+     * @return QueuedAsyncEvent<T>
+     */
+    public function beforeResponse(callable $task, Duration|int|float|null $delay = null, string $name = ''): QueuedAsyncEvent
+    {
+        return $this->asyncQueue->beforeResponse($task, $delay, $name);
+    }
+
+    /**
+     * Enqueues an asynchronous task to execute immediately AFTER sending the response to the user when PHP allows
+     * (`FPM` / `OpenSwoole` / `Swoole` / `FrankenPHP` / `LiteSpeed`).
+     *
+     * @template T
+     * @param callable(): T $task
+     * @return QueuedAsyncEvent<T>
+     */
+    public function afterResponse(callable $task, Duration|int|float|null $delay = null, string $name = ''): QueuedAsyncEvent
+    {
+        return $this->asyncQueue->afterResponse($task, $delay, $name);
+    }
+
+    /**
+     * Drains all post-response asynchronous tasks and fires `EVENT_AFTER_RESPONSE`.
+     *
+     * @return array<string, mixed>
+     */
+    public function flushAfterResponse(): array
+    {
+        $results = $this->asyncQueue->flushAfterResponse();
+        $this->triggerEvent(self::EVENT_AFTER_RESPONSE);
+
+        return $results;
+    }
+
+    /**
+     * Creates a configured `OpenSwooleServer` bridge ready to serve this `Atom` kernel on OpenSwoole or Swoole.
+     *
+     * @param array<string, mixed>|null $options
+     */
+    public function createOpenSwooleServer(?array $options = null): OpenSwooleServer
+    {
+        if ($options !== null) {
+            return new OpenSwooleServer($this, $options);
+        }
+
+        $appCfg = $this->config->get('app');
+        return OpenSwooleServer::fromConfig($this, \is_array($appCfg) ? $appCfg : null);
+    }
+
+    /**
+     * Turnkey helper starting the OpenSwoole / Swoole coroutine HTTP server for this `Atom` instance.
+     *
+     * @param (callable(object): void)|null $onStart
+     */
+    public function serve(?callable $onStart = null): void
+    {
+        $this->createOpenSwooleServer()->start($onStart);
+    }
+
+    /**
+     * Stateless request handler returning the rendered response body (OpenSwoole / Swoole / FrankenPHP / FPM ready).
      */
     public function handle(?Request $request = null, ?Response $response = null): string
     {
@@ -451,12 +617,17 @@ class Atom
         try {
             $output = $this->router->resolve($this->request, $this->response);
             $finalOutput = \is_string($output) ? $output : (string) ($output ?? '');
-            return $finalOutput;
         } catch (Throwable $e) {
             $caughtException = $e;
             $code = (int) $e->getCode();
             $resolvedStatus = ($code >= 400 && $code <= 599) ? $code : 500;
             $this->response->statusCode($resolvedStatus, $e::class . ': ' . $e->getMessage());
+
+            $this->log->captureThrowable($e, 'http_kernel', [
+                'status' => $resolvedStatus,
+                'method' => $this->request->getMethod(),
+                'url' => $this->request->getUrl(),
+            ]);
 
             if ($probe !== null) {
                 $probe->recordTraversedFile($e->getFile(), 'exception', $e->getLine());
@@ -475,29 +646,97 @@ class Atom
 
             if ($isDebug && $debugger instanceof ErrorDebugger) {
                 $finalOutput = $debugger->renderThrowable($e, $this->request);
-                return $finalOutput;
+            } else {
+                $finalOutput = $this->router->renderView('_error', [
+                    'exception' => $e,
+                ]);
             }
-
-            $finalOutput = $this->router->renderView('_error', [
-                'exception' => $e,
-            ]);
-            return $finalOutput;
         } finally {
             $this->controller = null;
+            $this->triggerEvent(self::EVENT_BEFORE_RESPONSE);
+            $this->asyncQueue->flushBeforeResponse();
             $this->triggerEvent(self::EVENT_AFTER_REQUEST);
 
             if ($probe !== null) {
                 if ($rootSpanId !== '') {
                     $probe->endSpan($rootSpanId, ['status' => $this->response->getStatusCode()], $caughtException);
                 }
-                $probe->onRequestEnd($this->request, $this->response, $finalOutput, $caughtException);
+
+                $reqSnapshot = $this->request;
+                $resSnapshot = $this->response;
+                $outSnapshot = $finalOutput;
+                $errSnapshot = $caughtException;
+
+                if ($this->runtime->canReturnResponseAndContinue()) {
+                    $this->afterResponse(
+                        static function () use ($probe, $reqSnapshot, $resSnapshot, $outSnapshot, $errSnapshot): void {
+                            $probe->onRequestEnd($reqSnapshot, $resSnapshot, $outSnapshot, $errSnapshot);
+                        },
+                        name: 'kernel.probe_request_end',
+                    );
+                } else {
+                    $probe->onRequestEnd($reqSnapshot, $resSnapshot, $outSnapshot, $errSnapshot);
+                }
             }
         }
+
+        return $finalOutput;
     }
 
+    /**
+     * Executes the HTTP lifecycle (or boots the OpenSwoole/Swoole server when `autoStartServerInCli` is active),
+     * flushes the HTTP response early to the client when PHP allows (`fastcgi_finish_request()` / FrankenPHP / LiteSpeed),
+     * and then executes all queued post-response tasks (`flushAfterResponse()`).
+     */
     public function run(): void
     {
-        echo $this->handle();
+        $appCfg = $this->config->get('app');
+        $autoServe = \is_array($appCfg['stateless'] ?? null) && !empty($appCfg['stateless']['autoStartServerInCli']);
+
+        if ($autoServe && \PHP_SAPI === 'cli' && $this->runtime->isSwooleMode()) {
+            $this->serve();
+            return;
+        }
+
+        $body = $this->handle();
+        echo $body;
+
+        if ($this->runtime->canReturnResponseAndContinue()) {
+            $this->flushOutputBuffersSafely();
+            $this->runtime->flushResponseToClient();
+        }
+
+        $this->flushAfterResponse();
+    }
+
+    /**
+     * Executes the Atom kernel shutdown sequence (invoked automatically via `register_shutdown_function()`).
+     *
+     * Captures fatal shutdown errors into `T4LOG`, flushes remaining client output if applicable,
+     * drains any unexecuted queued async events, and fires `EVENT_SHUTDOWN`.
+     */
+    public function executeShutdownHandler(): void
+    {
+        if ($this->shutdownExecuted) {
+            return;
+        }
+        $this->shutdownExecuted = true;
+
+        try {
+            $this->log->captureFatalShutdown();
+
+            if ($this->asyncQueue->pendingCount() > 0) {
+                if ($this->runtime->canReturnResponseAndContinue()) {
+                    $this->flushOutputBuffersSafely();
+                    $this->runtime->flushResponseToClient();
+                }
+                $this->asyncQueue->drainAll();
+            }
+
+            $this->triggerEvent(self::EVENT_SHUTDOWN);
+        } catch (Throwable $e) {
+            $this->log->captureThrowable($e, 'kernel_shutdown');
+        }
     }
 
     public function triggerEvent(string $eventName): void
@@ -559,6 +798,36 @@ class Atom
         }
 
         return false;
+    }
+
+    private function registerShutdownLifecycle(): void
+    {
+        self::$activeAppShutdownRef = WeakReference::create($this);
+
+        if (self::$coreShutdownRegistered || $this->runtime->inSwooleCoroutine) {
+            return;
+        }
+
+        self::$coreShutdownRegistered = true;
+        \register_shutdown_function(static function (): void {
+            $kernel = self::$activeAppShutdownRef?->get();
+            if ($kernel !== null) {
+                $kernel->executeShutdownHandler();
+            }
+        });
+    }
+
+    private function flushOutputBuffersSafely(): void
+    {
+        if (\PHP_SAPI === 'cli') {
+            return;
+        }
+
+        $status = \ob_get_status();
+        if (\is_array($status) && isset($status['flags']) && (((int) $status['flags']) & \PHP_OUTPUT_HANDLER_FLUSHABLE)) {
+            \ob_flush();
+        }
+        \flush();
     }
 
     /**

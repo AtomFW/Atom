@@ -1,0 +1,22 @@
+CREATE TABLE IF NOT EXISTS `{{prefix}}cron_tasks` (
+    `id` int UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    `name` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL COMMENT 'unique cron task identifier',
+    `handler` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL COMMENT 'target Class::method, invokable FQCN, or terminal command',
+    `payload` json DEFAULT NULL COMMENT 'optional JSON arguments passed to task handler',
+    `interval_seconds` int UNSIGNED NOT NULL COMMENT 'execution interval in seconds',
+    `enabled` tinyint UNSIGNED NOT NULL DEFAULT '1' COMMENT '1 = active, 0 = paused',
+    `run_async` tinyint UNSIGNED NOT NULL DEFAULT '1' COMMENT '1 = run concurrently via Atom Async, 0 = sequential',
+    `timeout_seconds` int UNSIGNED NOT NULL DEFAULT '120' COMMENT 'per-task timeout in seconds',
+    `last_run_at` bigint UNSIGNED NOT NULL DEFAULT '0' COMMENT 'Unix epoch seconds of last execution start/anchor',
+    `next_due_at` bigint UNSIGNED NOT NULL DEFAULT '0' COMMENT 'Unix epoch seconds of nominal next execution',
+    `last_duration_ms` int UNSIGNED NOT NULL DEFAULT '0' COMMENT 'execution time of last run in milliseconds',
+    `run_count` bigint UNSIGNED NOT NULL DEFAULT '0' COMMENT 'total number of completed executions',
+    `last_status` varchar(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'pending' COMMENT 'pending, ok, failed, running',
+    `last_error` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL COMMENT 'last failure message if any',
+    `locked_until` bigint UNSIGNED NOT NULL DEFAULT '0' COMMENT 'distributed lease expiration Unix epoch seconds',
+    `lock_owner` varchar(120) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL COMMENT 'worker/node holding active lease',
+    `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    UNIQUE KEY `uniq_cron_tasks_name` (`name`),
+    KEY `idx_cron_tasks_enabled_due` (`enabled`, `next_due_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin COMMENT='Scheduled cron tasks managed by Atom CronScheduler';

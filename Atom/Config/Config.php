@@ -41,6 +41,7 @@ final class Config extends EnvironmentVariables
         'inspector',
         'async',
         'uid',
+        'cron',
     ];
 
     public function __construct(

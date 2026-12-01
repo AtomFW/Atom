@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Atom\Terminal;
 
 use Atom\Async\Async;
+use Atom\Async\OpenSwooleServer;
+use Atom\Async\RuntimeDetector;
 use Atom\Cache\MemoryCacheManager;
 use Atom\Config\Config;
+use Atom\Cron\CronScheduler;
 use Atom\DataBase\Database;
 use Atom\DataBase\Migrations;
 use Atom\DateTime\DateTime;
@@ -442,7 +445,7 @@ final class Terminal
         }
 
         if ($cmd === 'config:show') {
-            $configs = ['app', 'async', 'auth', 'cache', 'cluster', 'database', 'exchange', 'filesystem', 'inspector', 'logger', 'mail', 'mcp', 'modul', 'oauth', 'profiler', 'session'];
+            $configs = ['app', 'async', 'auth', 'cache', 'cluster', 'cron', 'database', 'exchange', 'filesystem', 'inspector', 'logger', 'mail', 'mcp', 'modul', 'oauth', 'profiler', 'session', 'uid'];
             return array_values(array_filter(
                 $configs,
                 static fn(string $c): bool => $argPrefix === '' || str_starts_with($c, $argPrefix),
@@ -815,6 +818,131 @@ BASH,
             $this->lastReturnValue = $diag;
             return 0;
         }, 'Display Atom Async Fiber, Io\\Poll, and Swoole coroutine runtime diagnostics');
+
+        $this->bindCommand('runtime:status', function (): int {
+            try {
+                if (!Config::isLoaded('app') && is_file($this->projectRoot . \DIRECTORY_SEPARATOR . '.env')) {
+                    Config::autoLoad($this->projectRoot, true);
+                }
+            } catch (Throwable) {
+                // Inspect raw PHP SAPI when `.env` is not yet initialized
+            }
+
+            $rt = RuntimeDetector::detect();
+            $info = $rt->toArray();
+            $this->table(
+                ['Property', 'Value'],
+                [
+                    ['Engine', (string) $info['engine']],
+                    ['SAPI', (string) $info['sapi']],
+                    ['Execution Strategy', (string) $info['strategy']],
+                    ['Can Return & Continue', $info['canReturnResponseAndContinue'] ? 'YES (Post-response async enabled)' : 'NO (Immediate execution)'],
+                    ['FPM / FastCGI', ($info['isFpm'] ? 'FPM' : ($info['isFastCgi'] ? 'FastCGI' : 'no'))],
+                    ['OpenSwoole Mode', $info['isOpenSwooleMode'] ? 'ACTIVE / CONFIGURED' : 'no'],
+                    ['Swoole Mode', $info['isSwooleMode'] ? 'ACTIVE / CONFIGURED' : 'no'],
+                ],
+            );
+            $this->lastReturnValue = $info;
+            return 0;
+        }, 'Detect PHP SAPI, FPM/FastCGI finish capability, and Swoole/OpenSwoole configuration');
+
+        $this->bindCommand('cron:run', function (): int {
+            if ($this->customPdo !== null) {
+                $scheduler = CronScheduler::fromConfig(pdo: $this->customPdo, projectRoot: $this->projectRoot);
+                $report = $scheduler->runDue();
+            } else {
+                $report = CronScheduler::runFromEnvironment($this->projectRoot);
+            }
+
+            $arr = $report->toArray();
+            if (!$report->enabled) {
+                $this->warn('Cron scheduler is disabled via CRON_ON=false.');
+                $this->lastReturnValue = $arr;
+                return 0;
+            }
+
+            $this->success(sprintf(
+                'Cron tick finished (mode: %s, tick: %ds, evaluated: %d, executed: %d, failed: %d).',
+                $report->timingMode->value,
+                $report->effectiveTickSeconds,
+                $report->evaluatedCount,
+                count($report->executedTasks),
+                count($report->failedTasks),
+            ));
+            $this->lastReturnValue = $arr;
+            return $report->failedTasks === [] ? 0 : 1;
+        }, 'Execute due Cron tasks stored in DB/Redis/File with half-time rounding');
+
+        $this->bindCommand('cron:list', function (): int {
+            if ($this->customPdo === null && !Config::isLoaded('cron') && is_file($this->projectRoot . \DIRECTORY_SEPARATOR . '.env')) {
+                Config::autoLoad($this->projectRoot, true);
+            }
+
+            $scheduler = CronScheduler::fromConfig(pdo: $this->customPdo, projectRoot: $this->projectRoot);
+            $rows = [];
+            $records = [];
+            foreach ($scheduler->store()->listTasks() as $task) {
+                $records[] = $task->toArray();
+                $rows[] = [
+                    $task->name,
+                    $task->handler,
+                    $task->intervalSeconds . 's',
+                    $task->enabled ? 'ENABLED' : 'PAUSED',
+                    $task->lastRunAt > 0 ? \gmdate('Y-m-d H:i:s', $task->lastRunAt) : 'never',
+                    (string) $task->runCount,
+                    $task->lastStatus,
+                ];
+            }
+
+            if ($rows === []) {
+                $this->info('No scheduled Cron tasks registered.');
+            } else {
+                $this->table(['Task', 'Handler', 'Interval', 'State', 'Last Run (UTC)', 'Runs', 'Status'], $rows);
+            }
+
+            $this->lastReturnValue = $records;
+            return 0;
+        }, 'List all registered Cron tasks and their countdown metadata');
+
+        $this->bindCommand('openswoole:status', function (): int {
+            $serverCls = OpenSwooleServer::resolveServerClass(preferOpenSwoole: true);
+            $summary = [
+                'openSwooleLoaded' => extension_loaded('openswoole'),
+                'swooleLoaded' => extension_loaded('swoole'),
+                'resolvedServerClass' => $serverCls ?? 'none',
+            ];
+            $this->table(
+                ['Property', 'Value'],
+                [
+                    ['ext-openswoole', $summary['openSwooleLoaded'] ? 'INSTALLED' : 'not installed'],
+                    ['ext-swoole', $summary['swooleLoaded'] ? 'INSTALLED' : 'not installed'],
+                    ['Resolved Server Class', (string) $summary['resolvedServerClass']],
+                ],
+            );
+            $this->lastReturnValue = $summary;
+            return 0;
+        }, 'Inspect OpenSwoole / Swoole HTTP server extension readiness');
+
+        $this->bindCommand('serve', function (array $args): int {
+            $options = [];
+            foreach ($args as $arg) {
+                if (str_starts_with($arg, '--host=')) {
+                    $options['host'] = substr($arg, 7);
+                } elseif (str_starts_with($arg, '--port=')) {
+                    $options['port'] = (int) substr($arg, 7);
+                } elseif (str_starts_with($arg, '--workers=')) {
+                    $options['workerNum'] = (int) substr($arg, 10);
+                }
+            }
+
+            $app = new \Atom\Atom($this->projectRoot);
+            $server = $options !== [] ? $app->createOpenSwooleServer($options) : $app->createOpenSwooleServer();
+            $server->start();
+            return 0;
+        }, 'Start the turnkey Atom OpenSwoole / Swoole coroutine HTTP server (`serve [--host=0.0.0.0] [--port=9501]`)');
+
+        $this->bindCommand('openswoole:start', fn(array $args): int => ($this->commands['serve'])($args, $this), 'Alias for serve (OpenSwoole HTTP worker)');
+        $this->bindCommand('swoole:start', fn(array $args): int => ($this->commands['serve'])($args, $this), 'Alias for serve (Swoole HTTP worker)');
 
         $this->bindCommand('call', fn(array $args): int => $this->handleCallCommand($args), 'Invoke any Atom\* class method (`call Class::method [arg1] [arg2] [--ctor=json]`)');
         $this->bindCommand('classes', fn(array $args): int => $this->handleClassesCommand($args), 'List discoverable Atom\* classes or inspect public methods of a class');

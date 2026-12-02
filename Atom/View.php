@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom;
 
+use Atom\HttpFoundation\ResponseFormat;
 use Atom\Support\DataRegistry;
 use Atom\Support\TemplateInterpolator;
 use InvalidArgumentException;
@@ -72,6 +73,7 @@ class View
      */
     public function renderView(string $view, array $params = []): string
     {
+        $this->assertHtmlViewRenderingAllowed($view);
         $controller = Atom::$app->controller;
         $layoutName = $controller !== null ? $controller->layout : Atom::$app->layout;
         $safeLayout = $this->sanitizeViewName($layoutName);
@@ -106,6 +108,7 @@ class View
      */
     public function renderViewOnly(string $view, array $params = []): string
     {
+        $this->assertHtmlViewRenderingAllowed($view);
         $safeView = $this->sanitizeViewName($view);
         $viewFile = \rtrim(Atom::$ROOT_DIR, '/\\') . '/resources/Views/' . $safeView . '.php';
         $probe = isset(Atom::$app) ? Atom::$app->probe : null;
@@ -127,6 +130,13 @@ class View
         return $this->shouldInterpolate()
             ? $this->interpolateHtml($rendered, $params)
             : $rendered;
+    }
+
+    private function assertHtmlViewRenderingAllowed(string $view): void
+    {
+        if (isset(Atom::$app) && isset(Atom::$app->response)) {
+            Atom::$app->response->assertFormatAllowed(ResponseFormat::Html, "View::renderView('{$view}')");
+        }
     }
 
     private function shouldInterpolate(): bool

@@ -255,7 +255,28 @@ final class OpenSwooleServer
             }
         }
 
-        if (\method_exists($rawResponse, 'end')) {
+        if ($atomResponse->hasStream()) {
+            $stream = $atomResponse->consumeStream();
+            $streamedChunks = '';
+            if ($stream !== null) {
+                foreach ($stream as $chunk) {
+                    $frame = (string) $chunk;
+                    if (\method_exists($rawResponse, 'write')) {
+                        $written = $rawResponse->write($frame);
+                        if ($written === false) {
+                            break;
+                        }
+                    } else {
+                        $streamedChunks .= $frame;
+                    }
+                }
+            }
+
+            if (\method_exists($rawResponse, 'end')) {
+                $rawResponse->end($streamedChunks);
+            }
+            $body = $streamedChunks;
+        } elseif (\method_exists($rawResponse, 'end')) {
             $rawResponse->end($body);
         }
 

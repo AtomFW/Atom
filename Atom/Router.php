@@ -7,6 +7,9 @@ namespace Atom;
 use Atom\Exception\NotFoundException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
+use Atom\HttpFoundation\ResponseFormat;
+use Atom\LiveData\LiveData;
+use Time\Duration;
 
 class Router
 {
@@ -53,6 +56,30 @@ class Router
         foreach (['get', 'post', 'put', 'patch', 'delete', 'options', 'head'] as $method) {
             $this->routeMap[$method][$url] = $callback;
         }
+    }
+
+    /**
+     * Registers a Server-Sent Events (`EventSource` / LiveData) `GET` route returning `text/event-stream`.
+     *
+     * @param callable(Request, Response, LiveData): (iterable<mixed>|string) $producer
+     */
+    public function sse(string $url, callable $producer, int|Duration|null $retry = null): void
+    {
+        $this->routeMap['get'][$url] = static function (Request $req, Response $res) use ($producer, $retry): string {
+            $res->lockFormat(ResponseFormat::EventStream, strict: true);
+            $engine = isset(Atom::$app) && isset(Atom::$app->liveData) ? Atom::$app->liveData : new LiveData();
+            $out = $producer($req, $res, $engine);
+
+            if ($res->hasStream()) {
+                return \is_string($out) ? $out : '';
+            }
+
+            if (\is_iterable($out)) {
+                return $engine->stream($res, $out, $retry);
+            }
+
+            return (string) $out;
+        };
     }
 
     /**

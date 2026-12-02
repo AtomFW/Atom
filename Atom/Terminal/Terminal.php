@@ -445,7 +445,7 @@ final class Terminal
         }
 
         if ($cmd === 'config:show') {
-            $configs = ['app', 'async', 'auth', 'cache', 'cluster', 'cron', 'database', 'exchange', 'filesystem', 'inspector', 'logger', 'mail', 'mcp', 'modul', 'oauth', 'profiler', 'session', 'uid'];
+            $configs = ['app', 'async', 'atpi', 'auth', 'cache', 'cluster', 'cron', 'database', 'exchange', 'filesystem', 'inspector', 'logger', 'mail', 'mcp', 'modul', 'oauth', 'profiler', 'session', 'uid'];
             return array_values(array_filter(
                 $configs,
                 static fn(string $c): bool => $argPrefix === '' || str_starts_with($c, $argPrefix),

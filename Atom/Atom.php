@@ -9,6 +9,7 @@ use Atom\Async\AsyncEventQueue;
 use Atom\Async\OpenSwooleServer;
 use Atom\Async\QueuedAsyncEvent;
 use Atom\Async\RuntimeDetector;
+use Atom\Atpi\Atpi;
 use Atom\Cache\MemoryCacheManager;
 use Atom\Component\Cache\CacheWrapper;
 use Atom\Component\Scheme\SchemeGenerate;
@@ -18,6 +19,7 @@ use Atom\DataBase\Database;
 use Atom\DateTime\DateTime;
 use Atom\Detect\BotDetector;
 use Atom\Dom\Dom;
+use Atom\Exception\TooManyRequestsException;
 use Atom\FileSytem\FileSystem;
 use Atom\FileSytem\ResourcesPath;
 use Atom\FileSytem\WebResourcesPath;
@@ -26,8 +28,12 @@ use Atom\Head\Head;
 use Atom\Head\HeadGenerate;
 use Atom\HttpFoundation\BrowserDetector;
 use Atom\HttpFoundation\ConnectionInformation;
+use Atom\HttpFoundation\Exception\ResponseFormatViolationException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
+use Atom\HttpFoundation\ResponseFormat;
+use Atom\LiveData\LiveData;
+use Atom\LiveData\SseEvent;
 use Atom\Log\LogEvent;
 use Atom\Log\T4LOG;
 use Atom\Modules\ErrorDebugger\ErrorDebugger;
@@ -35,6 +41,7 @@ use Atom\Modules\Modul;
 use Atom\Modules\UserAuth\Account;
 use Atom\Modules\UserAuth\UserModel;
 use Atom\Security\ConnectionSaving;
+use Atom\Security\RateLimiter;
 use Atom\Security\SafetyDataStructureVariable;
 use Atom\Security\ServerDataVariable;
 use Atom\Session\Session;
@@ -43,17 +50,21 @@ use Atom\Support\CompositeRuntimeProbe;
 use Atom\Support\DataRegistry;
 use Atom\Support\RuntimeProbeInterface;
 use Atom\Uuid\UidFactory;
+use JsonSerializable;
 use RuntimeException;
 use Throwable;
 use Time\Duration;
 use WeakReference;
 
 /**
- * Core application kernel for the Atom framework (PHP 8.6+ / OpenSwoole, Swoole, FPM & Microservice stateless ready).
+ * Core application kernel for the Atom framework (PHP 8.6+ / Website, ATPI API, LiveData SSE, OpenSwoole & Microservice ready).
  *
- * Automatically detects runtime capabilities (`RuntimeDetector`), offloads non-critical I/O into
- * `AsyncEventQueue` after the HTTP response is sent to minimize latency, installs a zero-leak
- * `register_shutdown_function()` safety net, and supports one-line OpenSwoole/Swoole deployment.
+ * Features:
+ * - Earliest-stage `RateLimiter` & payload-size gate blocking abusive traffic before DB/Session/Controller work.
+ * - Native `ATPI` (`atomRole = 'atpi'`) and `LiveData` (`atomRole = 'livedata'` / `EventSource` SSE) pure-data modes
+ *   skipping HTML website boot overhead and strictly forbidding accidental HTML rendering.
+ * - Runtime-aware `AsyncEventQueue` post-response offloading + `register_shutdown_function()` safety net.
+ * - Turnkey `OpenSwooleServer` bridge for one-line OpenSwoole/Swoole coroutine HTTP & SSE serving.
  */
 class Atom
 {
@@ -82,6 +93,8 @@ class Atom
 
     public private(set) bool $isMicroservice = false;
     public private(set) bool $isNoDb = false;
+    public private(set) bool $isAtpi = false;
+    public private(set) bool $isLiveData = false;
 
     /** @var class-string<UserModel>|string */
     public string $userClass = '';
@@ -125,6 +138,9 @@ class Atom
     public RuntimeDetector $runtime;
     public Async $async;
     public AsyncEventQueue $asyncQueue;
+    public RateLimiter $rateLimiter;
+    public LiveData $liveData;
+    public Atpi $atpi;
     public UidFactory $uid;
     public ?RuntimeProbeInterface $probe = null;
     public private(set) int $bootDurationNs = 0;
@@ -151,8 +167,14 @@ class Atom
         $cacheConfig = $this->config->get('cache');
         $asyncCfgRaw = Config::isLoaded('async') ? $this->config->get('async') : [];
         $asyncCfg = \is_array($asyncCfgRaw) ? $asyncCfgRaw : [];
+        $atpiCfgRaw = Config::isLoaded('atpi') ? $this->config->get('atpi') : [];
+        $atpiCfg = \is_array($atpiCfgRaw) ? $atpiCfgRaw : [];
 
         $this->isMicroservice = self::resolveMicroserviceMode($appConfig);
+        $this->isAtpi = self::resolveAtpiMode($appConfig);
+        $this->isLiveData = self::resolveLiveDataMode($appConfig);
+        $isPureDataRole = $this->isAtpi || $this->isLiveData || $this->isMicroservice;
+
         $dbConfig = $this->isMicroservice || self::resolveFlag($appConfig['noDB'] ?? false)
             ? []
             : $this->config->get('database');
@@ -177,8 +199,7 @@ class Atom
         self::$ROOT_URI = (string) ($appConfig['uri'] ?? '');
         self::$app = $this;
 
-        // Initialize RuntimeDetector, Async engine, AsyncEventQueue, and shutdown lifecycle upfront
-        // so the entire kernel boot and request pipeline can offload post-response tasks immediately!
+        // 1. Earliest-stage runtime, async, RAM cache, Request/Response, and RateLimiter initialization
         $this->runtime = $runtimeOverride ?? RuntimeDetector::detect($appConfig, $asyncCfg);
         $this->async = Async::fromConfig($asyncCfg);
 
@@ -194,6 +215,27 @@ class Atom
         $this->async->setQueue($this->asyncQueue);
         $this->registerShutdownLifecycle();
 
+        $this->ramCache = MemoryCacheManager::fromConfig($cacheConfig);
+        $this->rateLimiter = RateLimiter::fromConfig($appConfig, $cacheConfig, $this->ramCache);
+
+        $this->request = new Request();
+        $this->response = $this->runtime->isSwooleMode() ? Response::createIsolated() : new Response();
+        if ($this->isAtpi) {
+            $this->response->lockFormat(
+                (string) ($atpiCfg['defaultFormat'] ?? 'json'),
+                (bool) ($atpiCfg['strictFormat'] ?? true),
+            );
+        } elseif ($this->isLiveData) {
+            $this->response->lockFormat(ResponseFormat::EventStream, strict: true);
+        }
+
+        $this->router = new Router($this->request, $this->response);
+
+        $uidCfg = Config::isLoaded('uid') ? $this->config->get('uid') : [];
+        $this->uid = UidFactory::fromConfig(\is_array($uidCfg) ? $uidCfg : []);
+        $this->liveData = LiveData::fromConfig($appConfig, $this->async, $this->ramCache);
+        $this->atpi = new Atpi($this->router, $this->rateLimiter, $this->uid, $this->liveData, $atpiCfg);
+
         $canDeferPostResponse = $this->runtime->canReturnResponseAndContinue();
 
         $this->cacheAtom = new CacheWrapper();
@@ -203,7 +245,6 @@ class Atom
             $cacheConfig['driver']['path'] ?? (self::$ROOT_DIR . 'runtime/cache'),
         );
         $this->cacheAtom->setLogger($this->log);
-        $this->ramCache = MemoryCacheManager::fromConfig($cacheConfig);
 
         $this->datetime = new DateTime();
         $this->datetime::setGlobalDefine((object) [
@@ -220,7 +261,7 @@ class Atom
         $this->user = null;
         $this->account = null;
 
-        if (!empty($appConfig['browserDetector'])) {
+        if (!$isPureDataRole && !empty($appConfig['browserDetector'])) {
             $this->browserDetector = new BrowserDetector();
         }
 
@@ -240,9 +281,6 @@ class Atom
             );
         }
 
-        $this->request = new Request();
-        $this->response = $this->runtime->isSwooleMode() ? Response::createIsolated() : new Response();
-        $this->router = new Router($this->request, $this->response);
         $this->modul = new Modul($this->config->get('modul'), $this->filesystem, $this->log);
 
         $serverAddr = (string) ($this->request->getServerParams()['SERVER_ADDR'] ?? '127.0.0.1');
@@ -316,11 +354,17 @@ class Atom
                 );
             }
         } else {
-            // Stateless microservice / noDB mode: zero database connections, log connections & events via T4LOG
             $this->db = null;
             $microserviceCfg = \is_array($appConfig['stateless']['microservice'] ?? null)
                 ? $appConfig['stateless']['microservice']
                 : [];
+
+            $resolvedMode = match (true) {
+                $this->isMicroservice => 'microservice',
+                $this->isAtpi => 'atpi',
+                $this->isLiveData => 'livedata',
+                default => 'noDB',
+            };
 
             $this->currentServerData = [
                 'id' => 0,
@@ -328,7 +372,7 @@ class Atom
                 'hostname' => (string) (\gethostname() ?: 'localhost'),
                 'serviceName' => (string) ($microserviceCfg['serviceName'] ?? ($appConfig['name'] ?? 'Atom')),
                 'instanceId' => (string) ($microserviceCfg['instanceId'] ?? 'stateless'),
-                'mode' => $this->isMicroservice ? 'microservice' : 'noDB',
+                'mode' => $resolvedMode,
             ];
 
             if (!empty($appConfig['connectionSaving']['on'])) {
@@ -369,120 +413,113 @@ class Atom
             }
         }
 
-        if (!empty($appConfig['dom']['on'])) {
-            $this->dom = new Dom();
-        }
-
         $shrinkConfig = \is_array($appConfig['shrink'] ?? null) ? $appConfig['shrink'] : [];
         $this->resourcesPath = new ResourcesPath(self::$ROOT_DIR, $shrinkConfig);
         $this->webResourcesPath = new WebResourcesPath($appConfig['uri'], $shrinkConfig);
-        $resPaths = $this->resourcesPath->all();
-        $webResPaths = $this->webResourcesPath->all();
 
-        $autoMinify = self::resolveFlag($shrinkConfig['autoMinify'] ?? false);
-        if (!empty($shrinkConfig['on']) || $autoMinify) {
-            $shrinkOptions = [
-                ...$resPaths,
-                ...$shrinkConfig,
-            ];
-
-            $this->shrink = new Shrink($this->log, $shrinkOptions);
-
-            // Automatic CSS/JS minification runs ONLY when `shrink.autoMinify` is explicitly enabled (disabled by default)
-            if ($autoMinify) {
-                $this->shrink->autoScanCssDir($resPaths['resourcesCssDirPath']);
-                $this->shrink->autoScanJsDir($resPaths['resourcesJsDirPath']);
-                $this->shrink->save();
+        // Skip HTML DOM, CSS/JS minification, WebManifest, JSON-LD Scheme, and HTML <head> generation in ATPI & LiveData modes!
+        if (!$this->isAtpi && !$this->isLiveData) {
+            if (!empty($appConfig['dom']['on'])) {
+                $this->dom = new Dom();
             }
-        }
 
-        if (!empty($appConfig['webManifest']['on'])) {
-            $manifest = new WebAppManifest([
-                'name' => $appConfig['name'],
-                'short_name' => $appConfig['name'],
-                'start_url' => $appConfig['uri'],
-                'theme_color' => $appConfig['webManifest']['colorTheme'],
-                'background_color' => $appConfig['webManifest']['backgroundColor'],
-                'description' => $appConfig['head']['description'],
-                'lang' => $appConfig['locale'],
-            ]);
-            $this->webManifest = $manifest;
+            $resPaths = $this->resourcesPath->all();
+            $webResPaths = $this->webResourcesPath->all();
 
-            if (!$this->isMicroservice && !empty($appConfig['webManifest']['autoSave']) && !\file_exists($resPaths['webManifest'])) {
-                $manifestPath = $resPaths['webManifest'];
-                if ($canDeferPostResponse) {
-                    $this->afterResponse(
-                        static fn(): mixed => $manifest->saveToFile($manifestPath),
-                        name: 'kernel.save_web_manifest',
-                    );
-                } else {
-                    $manifest->saveToFile($manifestPath);
+            $autoMinify = self::resolveFlag($shrinkConfig['autoMinify'] ?? false);
+            if (!empty($shrinkConfig['on']) || $autoMinify) {
+                $shrinkOptions = [
+                    ...$resPaths,
+                    ...$shrinkConfig,
+                ];
+
+                $this->shrink = new Shrink($this->log, $shrinkOptions);
+
+                if ($autoMinify) {
+                    $this->shrink->autoScanCssDir($resPaths['resourcesCssDirPath']);
+                    $this->shrink->autoScanJsDir($resPaths['resourcesJsDirPath']);
+                    $this->shrink->save();
                 }
             }
-        }
 
-        if (!empty($appConfig['scheme']['on'])) {
-            $this->scheme = SchemeGenerate::autoGenerate(
-                $appConfig['scheme'],
-                (object) [
-                    'title' => $appConfig['name'],
-                    'uri' => $appConfig['uri'],
+            if (!empty($appConfig['webManifest']['on'])) {
+                $manifest = new WebAppManifest([
+                    'name' => $appConfig['name'],
+                    'short_name' => $appConfig['name'],
+                    'start_url' => $appConfig['uri'],
+                    'theme_color' => $appConfig['webManifest']['colorTheme'],
+                    'background_color' => $appConfig['webManifest']['backgroundColor'],
+                    'description' => $appConfig['head']['description'],
                     'lang' => $appConfig['locale'],
-                    'image' => $webResPaths['resources'],
-                ],
-            );
-        }
+                ]);
+                $this->webManifest = $manifest;
 
-        if (!empty($appConfig['head']['on'])) {
-            $this->head = new Head();
-            if (!empty($appConfig['head']['autoGenerate'])) {
-                $this->headTag = HeadGenerate::autoGenerate(
-                    $this->head,
-                    $appConfig['head'],
+                if (!$this->isMicroservice && !empty($appConfig['webManifest']['autoSave']) && !\file_exists($resPaths['webManifest'])) {
+                    $manifestPath = $resPaths['webManifest'];
+                    if ($canDeferPostResponse) {
+                        $this->afterResponse(
+                            static fn(): mixed => $manifest->saveToFile($manifestPath),
+                            name: 'kernel.save_web_manifest',
+                        );
+                    } else {
+                        $manifest->saveToFile($manifestPath);
+                    }
+                }
+            }
+
+            if (!empty($appConfig['scheme']['on'])) {
+                $this->scheme = SchemeGenerate::autoGenerate(
+                    $appConfig['scheme'],
                     (object) [
                         'title' => $appConfig['name'],
-                        'description' => $appConfig['head']['description'],
                         'uri' => $appConfig['uri'],
-                        'canonical' => $this->request->getUrl(),
+                        'lang' => $appConfig['locale'],
                         'image' => $webResPaths['resources'],
-                        'manifest' => $webResPaths['webManifest'],
-                        'script' => [
-                            'scheme' => $this->scheme,
-                        ],
                     ],
                 );
             }
-        }
 
-        if ($this->scheme !== '' && !empty($appConfig['scheme']['automaticallyFreeMemory'])) {
-            $this->scheme = '';
-        }
+            if (!empty($appConfig['head']['on'])) {
+                $this->head = new Head();
+                if (!empty($appConfig['head']['autoGenerate'])) {
+                    $this->headTag = HeadGenerate::autoGenerate(
+                        $this->head,
+                        $appConfig['head'],
+                        (object) [
+                            'title' => $appConfig['name'],
+                            'description' => $appConfig['head']['description'],
+                            'uri' => $appConfig['uri'],
+                            'canonical' => $this->request->getUrl(),
+                            'image' => $webResPaths['resources'],
+                            'manifest' => $webResPaths['webManifest'],
+                            'script' => [
+                                'scheme' => $this->scheme,
+                            ],
+                        ],
+                    );
+                }
+            }
 
-        $uidCfg = Config::isLoaded('uid') ? $this->config->get('uid') : [];
-        $this->uid = UidFactory::fromConfig(\is_array($uidCfg) ? $uidCfg : []);
+            if ($this->scheme !== '' && !empty($appConfig['scheme']['automaticallyFreeMemory'])) {
+                $this->scheme = '';
+            }
+        }
 
         $templateCfg = \is_array($appConfig['templateData'] ?? null) ? $appConfig['templateData'] : [];
         $this->data = new DataRegistry();
         $this->view = new View(
-            autoInterpolate: (bool) ($templateCfg['on'] ?? true),
+            autoInterpolate: !$this->isAtpi && !$this->isLiveData && (bool) ($templateCfg['on'] ?? true),
             escapeInterpolatedHtml: (bool) ($templateCfg['escapeHtml'] ?? true),
         );
         $this->modul->boot($this);
         $this->bootDurationNs = \hrtime(true) - $bootStartNs;
     }
 
-    /**
-     * Attaches a diagnostic probe (`PerformanceProfiler`, `TrafficInspector`, or custom probe).
-     * When no probes are attached (`$this->probe === null`), production incurs zero overhead.
-     */
     public function attachProbe(RuntimeProbeInterface $probe): void
     {
         $this->probe = CompositeRuntimeProbe::attach($this->probe, $probe);
     }
 
-    /**
-     * Developer-friendly dot-notation configuration shortcut on the Atom instance (`$app->dotConfig('atom.core.version')`).
-     */
     public function dotConfig(string $path, mixed $default = null): mixed
     {
         return DotConfig::get($path, $default);
@@ -491,6 +528,16 @@ class Atom
     public function isMicroserviceMode(): bool
     {
         return $this->isMicroservice;
+    }
+
+    public function isAtpiMode(): bool
+    {
+        return $this->isAtpi;
+    }
+
+    public function isLiveDataMode(): bool
+    {
+        return $this->isLiveData;
     }
 
     public function isNoDbMode(): bool
@@ -513,8 +560,6 @@ class Atom
     }
 
     /**
-     * Enqueues an asynchronous task to execute after `$delay` and return a `QueuedAsyncEvent` (`Future<T>`).
-     *
      * @template T
      * @param callable(): T $task
      * @return QueuedAsyncEvent<T>
@@ -525,8 +570,6 @@ class Atom
     }
 
     /**
-     * Enqueues an asynchronous task to execute right BEFORE returning the HTTP response to the user.
-     *
      * @template T
      * @param callable(): T $task
      * @return QueuedAsyncEvent<T>
@@ -537,9 +580,6 @@ class Atom
     }
 
     /**
-     * Enqueues an asynchronous task to execute immediately AFTER sending the response to the user when PHP allows
-     * (`FPM` / `OpenSwoole` / `Swoole` / `FrankenPHP` / `LiteSpeed`).
-     *
      * @template T
      * @param callable(): T $task
      * @return QueuedAsyncEvent<T>
@@ -550,8 +590,6 @@ class Atom
     }
 
     /**
-     * Drains all post-response asynchronous tasks and fires `EVENT_AFTER_RESPONSE`.
-     *
      * @return array<string, mixed>
      */
     public function flushAfterResponse(): array
@@ -563,8 +601,6 @@ class Atom
     }
 
     /**
-     * Creates a configured `OpenSwooleServer` bridge ready to serve this `Atom` kernel on OpenSwoole or Swoole.
-     *
      * @param array<string, mixed>|null $options
      */
     public function createOpenSwooleServer(?array $options = null): OpenSwooleServer
@@ -578,8 +614,6 @@ class Atom
     }
 
     /**
-     * Turnkey helper starting the OpenSwoole / Swoole coroutine HTTP server for this `Atom` instance.
-     *
      * @param (callable(object): void)|null $onStart
      */
     public function serve(?callable $onStart = null): void
@@ -588,7 +622,7 @@ class Atom
     }
 
     /**
-     * Stateless request handler returning the rendered response body (OpenSwoole / Swoole / FrankenPHP / FPM ready).
+     * Stateless request handler supporting Website HTML, ATPI JSON/NDJSON/Problem+JSON, and LiveData SSE (`EventSource`).
      */
     public function handle(?Request $request = null, ?Response $response = null): string
     {
@@ -598,6 +632,17 @@ class Atom
         if ($response !== null) {
             $this->response = $response;
         }
+
+        $requestStartedNs = \hrtime(true);
+
+        if ($this->isAtpi) {
+            $this->response->lockFormat($this->atpi->defaultFormat(), $this->atpi->isStrictFormat());
+        } elseif ($this->isLiveData) {
+            $this->response->lockFormat(ResponseFormat::EventStream, strict: true);
+        }
+
+        $enforceAtpi = $this->atpi->shouldEnforceForRequest($this->request, $this->isAtpi);
+        $isSseRequest = $this->isLiveData || $this->request->wantsEventStream();
 
         $probe = $this->probe;
         $rootSpanId = '';
@@ -613,15 +658,42 @@ class Atom
             ]);
         }
 
-        $this->triggerEvent(self::EVENT_BEFORE_REQUEST);
         try {
-            $output = $this->router->resolve($this->request, $this->response);
-            $finalOutput = \is_string($output) ? $output : (string) ($output ?? '');
+            // Earliest-stage kernel gate: block rate-limited IPs/tokens (`429`) and oversized payloads (`413`) immediately!
+            $this->rateLimiter->enforceRequest($this->request, $this->response, 'global');
+
+            $this->triggerEvent(self::EVENT_BEFORE_REQUEST);
+
+            if ($enforceAtpi) {
+                $preflight = $this->atpi->prepareRequest($this->request, $this->response, enforceRateLimit: true);
+                if ($preflight !== null) {
+                    $finalOutput = $preflight;
+                } else {
+                    $rawResult = $this->router->resolve($this->request, $this->response);
+                    $durationMs = \round((\hrtime(true) - $requestStartedNs) / 1_000_000, 3);
+                    $finalOutput = $this->atpi->normalizeReturnValue($rawResult, $this->request, $this->response, $durationMs);
+                }
+            } else {
+                $output = $this->router->resolve($this->request, $this->response);
+                if (\is_string($output)) {
+                    $finalOutput = $output;
+                } elseif (\is_array($output) || $output instanceof JsonSerializable) {
+                    $finalOutput = $this->response->json($output, $this->response->getStatusCode());
+                } else {
+                    $finalOutput = (string) ($output ?? '');
+                }
+
+                $this->response->assertPayloadConformsToFormat($finalOutput);
+            }
         } catch (Throwable $e) {
             $caughtException = $e;
             $code = (int) $e->getCode();
             $resolvedStatus = ($code >= 400 && $code <= 599) ? $code : 500;
             $this->response->statusCode($resolvedStatus, $e::class . ': ' . $e->getMessage());
+
+            if ($e instanceof TooManyRequestsException) {
+                $this->response->setHeader('Retry-After', (string) $e->retryAfterSeconds());
+            }
 
             $this->log->captureThrowable($e, 'http_kernel', [
                 'status' => $resolvedStatus,
@@ -642,14 +714,38 @@ class Atom
 
             $appCfg = $this->config->get('app');
             $isDebug = \is_array($appCfg) && !empty($appCfg['debug']);
-            $debugger = $this->modul->get('ErrorDebugger');
+            $durationMs = \round((\hrtime(true) - $requestStartedNs) / 1_000_000, 3);
 
-            if ($isDebug && $debugger instanceof ErrorDebugger) {
-                $finalOutput = $debugger->renderThrowable($e, $this->request);
+            $enforcedFmt = $this->response->getEnforcedFormat();
+
+            if ($isSseRequest || $enforcedFmt === ResponseFormat::EventStream) {
+                $this->response->unlockFormat();
+                $this->response->lockFormat(ResponseFormat::EventStream, strict: true);
+                $this->response->prepareEventStreamHeaders();
+                $finalOutput = SseEvent::error(
+                    message: ($isDebug || $resolvedStatus < 500) ? $e->getMessage() : 'Internal stream error.',
+                    code: $e instanceof ResponseFormatViolationException ? 'format_violation' : 'stream_error',
+                    extra: ['status' => $resolvedStatus],
+                )->toFrame();
+            } elseif ($enforceAtpi || $this->request->wantsJson() || $enforcedFmt === ResponseFormat::Json || $e instanceof ResponseFormatViolationException) {
+                $finalOutput = $this->atpi->renderThrowable($e, $this->request, $this->response, $isDebug, $durationMs);
             } else {
-                $finalOutput = $this->router->renderView('_error', [
-                    'exception' => $e,
-                ]);
+                $debugger = $this->modul->get('ErrorDebugger');
+                if ($isDebug && $debugger instanceof ErrorDebugger) {
+                    $finalOutput = $debugger->renderThrowable($e, $this->request);
+                } else {
+                    $errorViewFile = \rtrim(self::$ROOT_DIR, '/\\') . '/resources/Views/_error.php';
+                    if (\is_file($errorViewFile)) {
+                        $finalOutput = $this->router->renderView('_error', ['exception' => $e]);
+                    } else {
+                        $safeMsg = \htmlspecialchars(
+                            $resolvedStatus < 500 ? $e->getMessage() : 'Internal Server Error',
+                            \ENT_QUOTES | \ENT_SUBSTITUTE,
+                            'UTF-8',
+                        );
+                        $finalOutput = "<!doctype html><html><body><h1>HTTP {$resolvedStatus}</h1><p>{$safeMsg}</p></body></html>";
+                    }
+                }
             }
         } finally {
             $this->controller = null;
@@ -684,9 +780,9 @@ class Atom
     }
 
     /**
-     * Executes the HTTP lifecycle (or boots the OpenSwoole/Swoole server when `autoStartServerInCli` is active),
-     * flushes the HTTP response early to the client when PHP allows (`fastcgi_finish_request()` / FrankenPHP / LiteSpeed),
-     * and then executes all queued post-response tasks (`flushAfterResponse()`).
+     * Executes the HTTP / ATPI / LiveData SSE lifecycle, streaming `text/event-stream` chunks incrementally
+     * when `$this->response->hasStream()` is active, detaching client I/O early when PHP allows,
+     * and draining `AfterResponse` async tasks afterwards.
      */
     public function run(): void
     {
@@ -699,7 +795,21 @@ class Atom
         }
 
         $body = $this->handle();
-        echo $body;
+
+        if ($this->response->hasStream()) {
+            $stream = $this->response->consumeStream();
+            if ($stream !== null) {
+                foreach ($stream as $chunk) {
+                    if (\connection_aborted() === 1) {
+                        break;
+                    }
+                    echo (string) $chunk;
+                    $this->flushOutputBuffersSafely();
+                }
+            }
+        } else {
+            echo $body;
+        }
 
         if ($this->runtime->canReturnResponseAndContinue()) {
             $this->flushOutputBuffersSafely();
@@ -709,12 +819,6 @@ class Atom
         $this->flushAfterResponse();
     }
 
-    /**
-     * Executes the Atom kernel shutdown sequence (invoked automatically via `register_shutdown_function()`).
-     *
-     * Captures fatal shutdown errors into `T4LOG`, flushes remaining client output if applicable,
-     * drains any unexecuted queued async events, and fires `EVENT_SHUTDOWN`.
-     */
     public function executeShutdownHandler(): void
     {
         if ($this->shutdownExecuted) {
@@ -757,7 +861,7 @@ class Atom
      */
     public static function resolveMicroserviceMode(array $appConfig): bool
     {
-        if (($appConfig['atomRole'] ?? '') === 'microservice') {
+        if (\strtolower((string) ($appConfig['atomRole'] ?? '')) === 'microservice') {
             return true;
         }
 
@@ -768,6 +872,22 @@ class Atom
         }
 
         return self::resolveFlag($appConfig['microservice'] ?? false);
+    }
+
+    /**
+     * @param array<string, mixed> $appConfig
+     */
+    public static function resolveAtpiMode(array $appConfig): bool
+    {
+        return \strtolower(\trim((string) ($appConfig['atomRole'] ?? ''))) === 'atpi';
+    }
+
+    /**
+     * @param array<string, mixed> $appConfig
+     */
+    public static function resolveLiveDataMode(array $appConfig): bool
+    {
+        return \strtolower(\trim((string) ($appConfig['atomRole'] ?? ''))) === 'livedata';
     }
 
     public static function resolveFlag(mixed $raw): bool
@@ -831,8 +951,6 @@ class Atom
     }
 
     /**
-     * Executes pending core, enabled-module, and application SQL migrations when `autoMigrate` is enabled.
-     *
      * @param array<string, mixed> $appConfig
      * @param array<string, mixed> $dbConfig
      */

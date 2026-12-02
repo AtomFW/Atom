@@ -148,6 +148,7 @@ final class CoreAsyncLifecycleAndShutdownTest extends TestCase
             'async' => ['on' => true, 'default' => 'openswoole', 'choices' => ['openswoole' => ['driver' => 'openswoole']]],
             'uid' => ['on' => true, 'default' => 'uuid7', 'choices' => ['uuid7' => ['driver' => 'uuid7']]],
             'cron' => ['on' => true, 'default' => 'memory', 'choices' => ['memory' => ['driver' => 'memory']]],
+            'atpi' => ['on' => true, 'prefix' => '/atpi', 'strictFormat' => true],
         ];
 
         foreach ($configs as $name => $data) {

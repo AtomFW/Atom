@@ -7,9 +7,13 @@ use Atom\Async\AsyncEventQueue;
 use Atom\Async\Future;
 use Atom\Async\QueuedAsyncEvent;
 use Atom\Async\RuntimeDetector;
+use Atom\Atpi\Atpi;
 use Atom\Atom;
 use Atom\Config\DotConfig;
 use Atom\Config\EnvironmentVariables;
+use Atom\LiveData\LiveData;
+use Atom\Router;
+use Atom\Security\RateLimiter;
 use Atom\Support\AtomDataSentinel;
 use Atom\Support\DataRegistry;
 use Atom\Uuid\UidFactory;
@@ -233,6 +237,48 @@ if (!\function_exists('atom_uid')) {
         }
 
         return new UidFactory();
+    }
+}
+
+if (!\function_exists('atom_atpi')) {
+    /**
+     * Returns the active `Atom\Atpi\Atpi` API subsystem instance.
+     */
+    function atom_atpi(): Atpi
+    {
+        if (isset(Atom::$app) && isset(Atom::$app->atpi)) {
+            return Atom::$app->atpi;
+        }
+
+        return new Atpi(new Router(new \Atom\HttpFoundation\Request(), new \Atom\HttpFoundation\Response()));
+    }
+}
+
+if (!\function_exists('atom_livedata')) {
+    /**
+     * Returns the active `Atom\LiveData\LiveData` SSE (`EventSource`) subsystem instance.
+     */
+    function atom_livedata(): LiveData
+    {
+        if (isset(Atom::$app) && isset(Atom::$app->liveData)) {
+            return Atom::$app->liveData;
+        }
+
+        return new LiveData();
+    }
+}
+
+if (!\function_exists('atom_ratelimiter')) {
+    /**
+     * Returns the active `Atom\Security\RateLimiter` instance.
+     */
+    function atom_ratelimiter(): RateLimiter
+    {
+        if (isset(Atom::$app) && isset(Atom::$app->rateLimiter)) {
+            return Atom::$app->rateLimiter;
+        }
+
+        return new RateLimiter();
     }
 }
 

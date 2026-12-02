@@ -206,6 +206,11 @@ final class StatelessAndOptionsTest extends TestCase
                 'default' => 'memory',
                 'choices' => ['memory' => ['driver' => 'memory']],
             ],
+            'atpi' => [
+                'on' => true,
+                'prefix' => '/atpi',
+                'strictFormat' => true,
+            ],
         ];
 
         foreach ($configs as $name => $data) {

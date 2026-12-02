@@ -126,16 +126,16 @@ return [
     /**
     * The role of the application.
     *
-    * website   - the application is a website that serves content to users
-    * atpi      - the application is an API that serves data to other atom applications
-    * storage   - the application is a storage that serves files to other atom applications
-    * database  - the application is a database that serves data to other atom applications
-    * livedata  - the application is a livedata that serves real-time data to other atom applications
-    * core      - the application is a core that serves as the main application for other applications and controles to ather atom applications
-    * node      - the application is a node that serves as a part of a distributed system and can be used for various purposes such as processing data,
-    * serving content, update from core to oter atom applications and etc.
+    * website      - full website serving HTML views, assets, and optional API/SSE routes
+    * atpi         - pure API server returning structured data (JSON/NDJSON/Problem+JSON) with zero HTML view overhead
+    * livedata     - real-time Server-Sent Events (`EventSource` / `text/event-stream`) server with zero HTML overhead
+    * microservice - stateless DB-free microservice node
+    * storage      - storage node serving files to other Atom applications
+    * database     - data node serving structured queries to other Atom applications
+    * core         - control-plane application managing child Atom nodes
+    * node         - distributed worker/replica node
     *
-    * supported: website
+    * supported: website, atpi, livedata, microservice
     *
     * @var string
     */
@@ -593,11 +593,18 @@ return [
          */
         'rateLimiter' => [
             /**
-             * Enable request rate limiting.
+             * Enable early kernel request rate limiting.
              *
              * @var bool
              */
             'on' => (bool) env('APP_RATE_LIMITER', true),
+
+            /**
+             * Backing counter store ('redis' for multi-node clusters or 'memory' for local APCu/SysV/RAM).
+             *
+             * @var string
+             */
+            'driver' => (string) env('APP_RATE_LIMITER_DRIVER', 'memory'),
 
             /**
              * Maximum allowed requests within the window.
@@ -612,6 +619,20 @@ return [
              * @var int
              */
             'decaySeconds' => (int) env('APP_RATE_LIMITER_DECAY_SECONDS', 60),
+
+            /**
+             * Comma-separated list of trusted/internal IPs exempt from rate limiting.
+             *
+             * @var string
+             */
+            'exemptIps' => (string) env('APP_RATE_LIMITER_EXEMPT_IPS', ''),
+
+            /**
+             * Enforce HTTP rate limiting even when invoked from PHP CLI SAPI (used in test harnesses).
+             *
+             * @var bool
+             */
+            'enforceInCli' => (bool) env('APP_RATE_LIMITER_ENFORCE_CLI', false),
         ],
 
         /**
@@ -862,6 +883,55 @@ return [
              */
             'correlationHeader' => env('SERVICE_CORRELATION_HEADER', 'X-Correlation-ID'),
         ],
+    ],
+
+    /**
+     * LiveData (`EventSource` / Server-Sent Events SSE) real-time streaming settings.
+     *
+     * @var array<string, mixed>
+     */
+    'liveData' => [
+        /**
+         * Enable LiveData SSE subsystem (`Atom\LiveData\LiveData`).
+         *
+         * @var bool
+         */
+        'on' => (bool) env('APP_LIVEDATA_ON', true),
+
+        /**
+         * Client `EventSource` reconnection delay hint (`retry:`) in milliseconds.
+         *
+         * @var int
+         */
+        'retryMs' => (int) env('APP_LIVEDATA_RETRY_MS', 3000),
+
+        /**
+         * Keep-alive `: heartbeat` interval in seconds during idle SSE streams.
+         *
+         * @var int
+         */
+        'heartbeatSeconds' => (int) env('APP_LIVEDATA_HEARTBEAT_SECONDS', 15),
+
+        /**
+         * Maximum duration of a single SSE stream cycle in seconds before graceful client auto-reconnect.
+         *
+         * @var int
+         */
+        'maxStreamSeconds' => (int) env('APP_LIVEDATA_MAX_STREAM_SECONDS', 25),
+
+        /**
+         * Bounded ring-buffer size per channel for `Last-Event-ID` catch-up replay (`O(1)` memory).
+         *
+         * @var int
+         */
+        'maxChannelBuffer' => (int) env('APP_LIVEDATA_MAX_CHANNEL_BUFFER', 128),
+
+        /**
+         * Channel replay buffer TTL in seconds.
+         *
+         * @var int
+         */
+        'channelTtlSeconds' => (int) env('APP_LIVEDATA_CHANNEL_TTL_SECONDS', 3600),
     ],
 
     /**

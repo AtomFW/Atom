@@ -104,6 +104,24 @@ return [
         'TrafficInspector' => [
             'on' => (bool) env('MODULE_TRAFFIC_INSPECTOR', (bool) env('TRAFFIC_INSPECTOR_ON', false)),
         ],
+
+        /**
+         * Strictly read-only cryptographic log & telemetry streaming module (`Atom/Modules/LogStream`).
+         *
+         * @var array{on: bool}
+         */
+        'LogStream' => [
+            'on' => (bool) env('MODULE_LOG_STREAM', (bool) env('LOG_STREAM_ON', false)),
+        ],
+
+        /**
+         * Early-kernel IP, CIDR, client fingerprint, country, ASN & threat blocking module (`Atom/Modules/AccessGuard`).
+         *
+         * @var array{on: bool}
+         */
+        'AccessGuard' => [
+            'on' => (bool) env('MODULE_ACCESS_GUARD', (bool) env('SECURITY_BLOCKER_ON', true)),
+        ],
     ],
 
     /**

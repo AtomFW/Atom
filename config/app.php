@@ -636,6 +636,148 @@ return [
         ],
 
         /**
+         * Early-kernel IP, CIDR, client fingerprint, ISO country, ASN, and threat blocker (`Atom\Modules\AccessGuard`).
+         *
+         * Every rule below is directly controllable via `.env` variables without code changes.
+         *
+         * @var array<string, mixed>
+         */
+        'blocker' => [
+            /**
+             * Master switch enabling early-kernel traffic & connection blocking.
+             *
+             * @var bool
+             */
+            'on' => (bool) env('SECURITY_BLOCKER_ON', true),
+
+            /**
+             * Backing dynamic ban cache driver (`'memory'` or `'redis'`).
+             *
+             * @var string
+             */
+            'driver' => (string) env('SECURITY_BLOCKER_DRIVER', 'memory'),
+
+            /**
+             * HTTP status code returned for blocked requests (defaults to `403`).
+             *
+             * @var int
+             */
+            'statusCode' => (int) env('SECURITY_BLOCKER_STATUS_CODE', 403),
+
+            /**
+             * Comma-separated allowlisted IPs or IPv4/IPv6 CIDR subnets bypassing all blocks.
+             *
+             * @var string
+             */
+            'allowedIps' => (string) env('SECURITY_ALLOWED_IPS', ''),
+
+            /**
+             * Comma-separated blocked IPs or IPv4/IPv6 CIDR subnets (`e.g. 192.0.2.0/24,2001:db8::/32`).
+             *
+             * @var string
+             */
+            'blockedIps' => (string) env('SECURITY_BLOCKED_IPS', ''),
+
+            /**
+             * Comma-separated blocked client/TLS/HTTP fingerprint hashes (`X-Client-Fingerprint` or computed 32-hex).
+             *
+             * @var string
+             */
+            'blockedFingerprints' => (string) env('SECURITY_BLOCKED_FINGERPRINTS', ''),
+
+            /**
+             * Secret HMAC salt used when computing stateless HTTP client fingerprints.
+             *
+             * @var string
+             */
+            'fingerprintSalt' => (string) env('SECURITY_FINGERPRINT_SALT', 'atom-access-guard-fp-v1'),
+
+            /**
+             * Comma-separated blocked ISO-3166-1 alpha-2 country codes (`e.g. KP,IR`).
+             *
+             * @var string
+             */
+            'blockedCountries' => (string) env('SECURITY_BLOCKED_COUNTRIES', ''),
+
+            /**
+             * Optional strict country allowlist (`e.g. PL,DE,CZ`). When non-empty, all other countries are blocked.
+             *
+             * @var string
+             */
+            'allowedCountries' => (string) env('SECURITY_ALLOWED_COUNTRIES', ''),
+
+            /**
+             * Comma-separated blocked Autonomous System Numbers (`e.g. AS64496,AS64500`).
+             *
+             * @var string
+             */
+            'blockedAsns' => (string) env('SECURITY_BLOCKED_ASNS', ''),
+
+            /**
+             * Comma-separated case-insensitive User-Agent substrings to block (`e.g. sqlmap,nikto,masscan`).
+             *
+             * @var string
+             */
+            'blockedUserAgents' => (string) env('SECURITY_BLOCKED_USER_AGENTS', 'sqlmap,nikto,masscan,acunetix,nessus'),
+
+            /**
+             * Block requests carrying an empty `User-Agent` header.
+             *
+             * @var bool
+             */
+            'blockEmptyUserAgent' => (bool) env('SECURITY_BLOCK_EMPTY_UA', false),
+
+            /**
+             * Block Tor exit nodes (`CF-IPCountry: T1` or `X-Tor-Exit: 1`).
+             *
+             * @var bool
+             */
+            'blockTorExit' => (bool) env('SECURITY_BLOCK_TOR_EXIT', false),
+
+            /**
+             * Block anonymous proxy headers (`X-Anonymous-Proxy: 1`).
+             *
+             * @var bool
+             */
+            'blockAnonymousProxy' => (bool) env('SECURITY_BLOCK_ANONYMOUS_PROXY', false),
+
+            /**
+             * Comma-separated URL path prefixes blocked immediately (`/.env`, `/.git`, etc.).
+             *
+             * @var string
+             */
+            'blockedPaths' => (string) env('SECURITY_BLOCKED_PATHS', '/.env,/.git'),
+
+            /**
+             * Comma-separated HTTP methods rejected immediately (`TRACE,TRACK`).
+             *
+             * @var string
+             */
+            'blockedMethods' => (string) env('SECURITY_BLOCKED_METHODS', 'TRACE,TRACK'),
+
+            /**
+             * Also query SQL tables (`connections_banned` & `access_guard_rules`) with RAM caching when DB is active.
+             *
+             * @var bool
+             */
+            'checkDatabaseBans' => (bool) env('SECURITY_CHECK_DB_BANS', false),
+
+            /**
+             * RAM cache TTL in seconds for SQL ban lookups.
+             *
+             * @var int
+             */
+            'dbCacheTtlSeconds' => (int) env('SECURITY_DB_BANS_CACHE_TTL', 60),
+
+            /**
+             * Enforce blocking rules even when invoked in bare PHP CLI SAPI.
+             *
+             * @var bool
+             */
+            'enforceInCli' => (bool) env('SECURITY_BLOCKER_ENFORCE_CLI', false),
+        ],
+
+        /**
          * Trusted reverse proxy / load balancer CIDR ranges (for Swoole / Kubernetes / Nginx ingress).
          *
          * @var string

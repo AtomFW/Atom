@@ -120,27 +120,97 @@ return [
          * @var int
          */
         'maxReplayNonces' => (int) env('EXCHANGE_MAX_REPLAY_NONCES', 4096),
+
+        /**
+         * Optional Ed25519 node signing secret key (hex, 128 hex chars) for asymmetric sender authenticity.
+         *
+         * @var string
+         */
+        'signingSecretKey' => (string) env('EXCHANGE_SIGNING_SECRET_KEY', ''),
+
+        /**
+         * Require every incoming frame to carry a valid Ed25519 detached signature from a trusted peer.
+         *
+         * @var bool
+         */
+        'requireSignature' => (bool) env('EXCHANGE_REQUIRE_SIGNATURE', false),
     ],
 
     /**
-     * Wire framing, compression, and size limits.
+     * Zero-trust peer & channel authorization ACL settings.
+     *
+     * @var array<string, mixed>
+     */
+    'authorization' => [
+        /**
+         * Reject frames from peers not explicitly registered in `peers` or via `authorizePeer()`.
+         *
+         * @var bool
+         */
+        'strict' => (bool) env('EXCHANGE_AUTHZ_STRICT', false),
+
+        /**
+         * Enforce that incoming packet `recipientNodeId` matches this node's `nodeId` (or `'*'`).
+         *
+         * @var bool
+         */
+        'enforceRecipientMatch' => (bool) env('EXCHANGE_ENFORCE_RECIPIENT', false),
+
+        /**
+         * Static peer authorization table (`nodeId => ['channels' => ['*'], 'scopes' => ['*'], 'publicKey' => '...']`).
+         *
+         * @var array<string, array<string, mixed>>
+         */
+        'peers' => [],
+    ],
+
+    /**
+     * Wire framing, on-the-fly compression, and checksum integrity validation limits.
      *
      * @var array<string, mixed>
      */
     'framing' => [
         /**
-         * Automatically compress payloads exceeding `compressThresholdBytes` using raw DEFLATE.
+         * Automatically compress payloads exceeding `compressThresholdBytes` on the fly.
          *
          * @var bool
          */
         'compress' => (bool) env('EXCHANGE_COMPRESS', true),
 
         /**
-         * Minimum payload size in bytes before compression is applied.
+         * On-the-fly compression codec: `'deflate'`, `'gzip'`, `'zlib'`, or `'none'`.
+         *
+         * @var string
+         */
+        'compressionCodec' => (string) env('EXCHANGE_COMPRESS_CODEC', 'deflate'),
+
+        /**
+         * Compression level (`1` fastest .. `9` smallest).
+         *
+         * @var int
+         */
+        'compressionLevel' => (int) env('EXCHANGE_COMPRESS_LEVEL', 3),
+
+        /**
+         * Minimum payload size in bytes before automatic compression is applied.
          *
          * @var int
          */
         'compressThresholdBytes' => (int) env('EXCHANGE_COMPRESS_THRESHOLD', 1024),
+
+        /**
+         * Checksum algorithm validated on both wire frames and inner payloads (`'sha256'`, `'xxh128'`, `'crc32c'`).
+         *
+         * @var string
+         */
+        'checksumAlgo' => (string) env('EXCHANGE_CHECKSUM_ALGO', 'sha256'),
+
+        /**
+         * Maximum decompression expansion ratio allowed before aborting (anti-zip-bomb guard).
+         *
+         * @var int
+         */
+        'maxExpansionRatio' => (int) env('EXCHANGE_MAX_EXPANSION_RATIO', 64),
 
         /**
          * Maximum allowed frame size in bytes (defaults to 4 MiB).

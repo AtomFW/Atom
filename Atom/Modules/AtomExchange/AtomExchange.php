@@ -8,10 +8,12 @@ use Atom\Atom;
 use Atom\Cache\Contract\RedisAdapterInterface;
 use Atom\Cache\InMemoryRedisAdapter;
 use Atom\Cache\RespRedisAdapter;
+use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Terminal\Terminal;
+use Generator;
 use Io\Poll\Context as PollContext;
 use Io\Poll\Event as PollEvent;
 use Override;
@@ -22,15 +24,21 @@ use SensitiveParameter;
 use StreamPollHandle;
 use Throwable;
 use Time\Duration;
+use Uri\Rfc3986\Uri;
 
 /**
  * Official `AtomExchange` module (`Atom\Modules\AtomExchange`) enabling ultra-fast,
- * AEAD-encrypted data exchange between Atom servers over Redis, multiplexed non-blocking
+ * AEAD-encrypted, Ed25519-authenticated, ACL-authorized, checksum-validated, and
+ * on-the-fly compressed data exchange between Atom nodes over Redis, multiplexed
  * PHP 8.6 `\Io\Poll\Context` streams, or stateless HTTP endpoints.
  */
 final class AtomExchange implements AtomModuleInterface
 {
-    public const string VERSION = '1.0.0';
+    public const string VERSION = '1.1.0';
+
+    public const string HEADER_CHECKSUM = 'X-Atom-Exchange-Checksum';
+    public const string HEADER_NODE_ID = 'X-Atom-Node-Id';
+    public const string HEADER_AUTH_TOKEN = 'X-Atom-Exchange-Token';
 
     /** @var array<string, mixed> */
     private array $options;
@@ -38,6 +46,15 @@ final class AtomExchange implements AtomModuleInterface
     private string $localNodeId;
     private ExchangeCipher $cipher;
     private ?RedisAdapterInterface $redisAdapter = null;
+    private bool $strictAuthorization = false;
+    private bool $enforceRecipientMatch = false;
+
+    /**
+     * Bounded peer ACL authorization registry (`nodeId => ExchangePeerRule`).
+     *
+     * @var array<string, ExchangePeerRule>
+     */
+    private array $peerRules = [];
 
     /**
      * Bounded channel handler registry (`channel => callable(ExchangePacket): mixed`).
@@ -57,26 +74,23 @@ final class AtomExchange implements AtomModuleInterface
         $this->options = $options;
         $this->localNodeId = (string) ($options['nodeId'] ?? 'atom-node-local');
 
-        $encCfg = \is_array($options['encryption'] ?? null) ? $options['encryption'] : [];
-        $frameCfg = \is_array($options['framing'] ?? null) ? $options['framing'] : [];
+        $authCfg = \is_array($options['authorization'] ?? null) ? $options['authorization'] : [];
+        $this->strictAuthorization = (bool) ($authCfg['strict'] ?? false);
+        $this->enforceRecipientMatch = (bool) ($authCfg['enforceRecipientMatch'] ?? false);
 
-        $secret = (string) ($encCfg['sharedSecret'] ?? '');
-        if ($secret === '') {
-            $secret = \bin2hex((new Randomizer(new Secure()))->getBytes(32));
-        }
-
-        $this->cipher = new ExchangeCipher(
-            sharedSecret: $secret,
-            keyId: (string) ($encCfg['keyId'] ?? 'atmx-k1'),
-            encryptEnabled: (bool) ($encCfg['on'] ?? true),
-            compressEnabled: (bool) ($frameCfg['compress'] ?? true),
-            compressThresholdBytes: (int) ($frameCfg['compressThresholdBytes'] ?? 1024),
-            maxFrameBytes: (int) ($frameCfg['maxFrameBytes'] ?? 4_194_304),
-            replayWindow: Duration::fromSeconds(\clamp((int) ($encCfg['replayWindowSeconds'] ?? 30), 1, 3600)),
-            maxReplayNonces: (int) ($encCfg['maxReplayNonces'] ?? 4096),
-        );
-
+        $this->cipher = $this->buildCipherFromOptions($options);
         $this->redisAdapter = $redisAdapter;
+
+        if (\is_array($authCfg['peers'] ?? null)) {
+            foreach ($authCfg['peers'] as $peerNode => $ruleDef) {
+                if (\is_string($peerNode) && \is_array($ruleDef)) {
+                    $channels = \is_array($ruleDef['channels'] ?? null) ? \array_values($ruleDef['channels']) : ['*'];
+                    $scopes = \is_array($ruleDef['scopes'] ?? null) ? \array_values($ruleDef['scopes']) : ['*'];
+                    $pubKey = \is_string($ruleDef['publicKey'] ?? null) && $ruleDef['publicKey'] !== '' ? $ruleDef['publicKey'] : null;
+                    $this->authorizePeer($peerNode, $channels, $pubKey, $scopes);
+                }
+            }
+        }
     }
 
     #[Override]
@@ -119,12 +133,167 @@ final class AtomExchange implements AtomModuleInterface
 
         $clone = new self($nextOpts, $this->redisAdapter);
         $clone->channelHandlers = $this->channelHandlers;
+        $clone->peerRules = $this->peerRules;
+        $clone->strictAuthorization = $this->strictAuthorization;
+        $clone->enforceRecipientMatch = $this->enforceRecipientMatch;
+
         return $clone;
     }
 
     public function setRedisAdapter(?RedisAdapterInterface $adapter): void
     {
         $this->redisAdapter = $adapter;
+    }
+
+    /**
+     * Enables or disables strict zero-trust peer ACL enforcement (when `true`, unknown peers are rejected).
+     */
+    public function setStrictAuthorization(bool $strict = true, bool $enforceRecipientMatch = false): self
+    {
+        $this->strictAuthorization = $strict;
+        $this->enforceRecipientMatch = $enforceRecipientMatch;
+        return $this;
+    }
+
+    /**
+     * Authorizes a remote Atom node for specific channels & capability scopes, optionally pinning its Ed25519 public key.
+     *
+     * @param list<string> $allowedChannels
+     * @param list<string> $scopes
+     */
+    public function authorizePeer(
+        string $nodeId,
+        array $allowedChannels = ['*'],
+        ?string $signingPublicKeyHex = null,
+        array $scopes = ['*'],
+    ): self {
+        $cleanNode = \trim($nodeId);
+        if ($cleanNode === '') {
+            return $this;
+        }
+
+        if (\count($this->peerRules) >= 1024 && !isset($this->peerRules[$cleanNode])) {
+            $oldest = \array_key_first($this->peerRules);
+            if (\is_string($oldest)) {
+                unset($this->peerRules[$oldest]);
+            }
+        }
+
+        $this->peerRules[$cleanNode] = new ExchangePeerRule(
+            nodeId: $cleanNode,
+            allowedChannels: $allowedChannels !== [] ? \array_values($allowedChannels) : ['*'],
+            signingPublicKeyHex: $signingPublicKeyHex,
+            scopes: $scopes !== [] ? \array_values($scopes) : ['*'],
+        );
+
+        if ($signingPublicKeyHex !== null && \trim($signingPublicKeyHex) !== '') {
+            $this->cipher->registerPeerPublicKey($cleanNode, $signingPublicKeyHex);
+        }
+
+        return $this;
+    }
+
+    public function revokePeer(string $nodeId): self
+    {
+        unset($this->peerRules[\trim($nodeId)]);
+        return $this;
+    }
+
+    public function isPeerAuthorized(string $nodeId, string $channel, ?string $requiredScope = null): bool
+    {
+        $rule = $this->peerRules[$nodeId] ?? null;
+        if ($rule === null) {
+            return !$this->strictAuthorization;
+        }
+
+        if (!$rule->allowsChannel($channel)) {
+            return false;
+        }
+
+        if ($requiredScope !== null && $requiredScope !== '' && !$rule->hasScope($requiredScope)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Computes a deterministic checksum (`sha256`, `xxh128`, `crc32c`, `xxh3`).
+     */
+    public function computeChecksum(string $data, string $algo = 'sha256'): string
+    {
+        return ExchangeCipher::computeChecksum($data, $algo);
+    }
+
+    /**
+     * Constant-time checksum verification (`\hash_equals()`).
+     */
+    public function verifyChecksum(string $data, string $expectedChecksum, string $algo = 'sha256'): bool
+    {
+        return ExchangeCipher::verifyChecksum($data, $expectedChecksum, $algo);
+    }
+
+    /**
+     * Compresses raw data on the fly (`deflate`, `gzip`, `zlib`).
+     */
+    public function compressOnTheFly(string $raw, string $codec = 'deflate', int $level = 3): string
+    {
+        return ExchangeCipher::compressData($raw, $codec, $level);
+    }
+
+    /**
+     * Decompresses on-the-fly compressed data with expansion-ratio bomb protection.
+     */
+    public function decompressOnTheFly(string $compressed, string $codec = 'deflate', int $maxBytes = 4_194_304): string
+    {
+        return ExchangeCipher::decompressData($compressed, $codec, $maxBytes);
+    }
+
+    /**
+     * Streams on-the-fly chunk compression (`O(1)` memory `Generator`).
+     *
+     * @param iterable<int, string> $chunks
+     * @return Generator<int, string>
+     */
+    public function streamCompress(iterable $chunks, string $codec = 'deflate', int $level = 3): Generator
+    {
+        yield from ExchangeCipher::streamCompress($chunks, $codec, $level);
+    }
+
+    /**
+     * Streams on-the-fly chunk decompression (`O(1)` memory `Generator`).
+     *
+     * @param iterable<int, string> $chunks
+     * @return Generator<int, string>
+     */
+    public function streamDecompress(iterable $chunks, string $codec = 'deflate', int $maxOutputBytes = 16_777_216): Generator
+    {
+        yield from ExchangeCipher::streamDecompress($chunks, $codec, $maxOutputBytes);
+    }
+
+    /**
+     * Issues a signed, time-bounded authorization token for peer-to-peer HTTP/SSE/ATPI requests.
+     *
+     * @param list<string> $scopes
+     */
+    public function createPeerAuthToken(
+        string $targetNodeId = '*',
+        array $scopes = ['*'],
+        ?Duration $ttl = null,
+    ): string {
+        return $this->cipher->issueAuthToken($this->localNodeId, $targetNodeId, $scopes, $ttl);
+    }
+
+    /**
+     * Verifies a peer authorization token against this node's cryptographic key and required scope.
+     *
+     * @return array<string, mixed>
+     */
+    public function verifyPeerAuthToken(
+        string $token,
+        ?string $requiredScope = null,
+    ): array {
+        return $this->cipher->verifyAuthToken($token, $this->localNodeId, $requiredScope);
     }
 
     #[Override]
@@ -135,21 +304,15 @@ final class AtomExchange implements AtomModuleInterface
             return;
         }
 
-        $enc = \is_array($cfg['encryption'] ?? null) ? $cfg['encryption'] : [];
-        $configuredSecret = (string) ($enc['sharedSecret'] ?? '');
-        if ($configuredSecret !== '') {
-            $frameCfg = \is_array($cfg['framing'] ?? null) ? $cfg['framing'] : [];
-            $this->cipher = new ExchangeCipher(
-                sharedSecret: $configuredSecret,
-                keyId: (string) ($enc['keyId'] ?? 'atmx-k1'),
-                encryptEnabled: (bool) ($enc['on'] ?? true),
-                compressEnabled: (bool) ($frameCfg['compress'] ?? true),
-                compressThresholdBytes: (int) ($frameCfg['compressThresholdBytes'] ?? 1024),
-                maxFrameBytes: (int) ($frameCfg['maxFrameBytes'] ?? 4_194_304),
-                replayWindow: Duration::fromSeconds(\clamp((int) ($enc['replayWindowSeconds'] ?? 30), 1, 3600)),
-                maxReplayNonces: (int) ($enc['maxReplayNonces'] ?? 4096),
-            );
+        $merged = \array_replace_recursive($cfg, $this->options);
+        $enc = \is_array($merged['encryption'] ?? null) ? $merged['encryption'] : [];
+        if ((string) ($enc['sharedSecret'] ?? '') !== '') {
+            $this->cipher = $this->buildCipherFromOptions($merged);
         }
+
+        $authCfg = \is_array($merged['authorization'] ?? null) ? $merged['authorization'] : [];
+        $this->strictAuthorization = (bool) ($authCfg['strict'] ?? $this->strictAuthorization);
+        $this->enforceRecipientMatch = (bool) ($authCfg['enforceRecipientMatch'] ?? $this->enforceRecipientMatch);
 
         $driverBlock = \is_array($cfg['driver'] ?? null) ? $cfg['driver'] : [];
         $driverName = (string) ($driverBlock['driver'] ?? '');
@@ -165,8 +328,22 @@ final class AtomExchange implements AtomModuleInterface
             $app->router->post($path, function (Request $req, Response $res): string {
                 $res->setHeader('Content-Type', 'application/octet-stream');
                 try {
-                    $replyFrame = $this->handleWireRequest($req->getRawBody());
+                    $rawBody = \trim($req->getRawBody());
+                    $wireChecksum = $req->getHeader(self::HEADER_CHECKSUM);
+                    if (\is_string($wireChecksum) && \trim($wireChecksum) !== '') {
+                        if (!ExchangeCipher::verifyChecksum($rawBody, $wireChecksum, 'sha256')) {
+                            $res->statusCode(400);
+                            return 'Wire frame SHA-256 checksum mismatch.';
+                        }
+                    }
+
+                    $replyFrame = $this->handleWireRequest($rawBody);
+                    $res->setHeader(self::HEADER_CHECKSUM, ExchangeCipher::computeChecksum($replyFrame, 'sha256'));
+                    $res->setHeader(self::HEADER_NODE_ID, $this->localNodeId);
                     return $replyFrame;
+                } catch (ForbiddenException $e) {
+                    $res->statusCode(403);
+                    return $e->getMessage();
                 } catch (Throwable $e) {
                     $res->statusCode(400);
                     return $e->getMessage();
@@ -192,13 +369,18 @@ final class AtomExchange implements AtomModuleInterface
     }
 
     /**
-     * Seals a payload for `$recipientNodeId` into an encrypted wire frame.
+     * Seals a payload for `$recipientNodeId` into an encrypted, checksummed, optionally compressed wire frame.
+     *
+     * @param list<string> $scopes
      */
     public function sealFrame(
         string $recipientNodeId,
         string $channel,
         mixed $payload,
         bool $binaryOutput = false,
+        ?bool $forceCompress = null,
+        ?string $codecOverride = null,
+        array $scopes = [],
     ): string {
         return $this->cipher->seal(
             senderNodeId: $this->localNodeId,
@@ -206,24 +388,33 @@ final class AtomExchange implements AtomModuleInterface
             channel: $channel,
             payload: $payload,
             binaryOutput: $binaryOutput,
+            forceCompress: $forceCompress,
+            codecOverride: $codecOverride,
+            scopes: $scopes,
         );
     }
 
     /**
-     * Opens and verifies an encrypted wire frame into an `ExchangePacket`.
+     * Opens, verifies AEAD/Ed25519 authenticity & dual checksums, and enforces peer/channel ACL authorization.
      */
-    public function openFrame(string $wireFrame, bool $isBinaryInput = false): ExchangePacket
-    {
-        return $this->cipher->open($wireFrame, $isBinaryInput);
+    public function openFrame(
+        string $wireFrame,
+        bool $isBinaryInput = false,
+        ?string $requiredScope = null,
+    ): ExchangePacket {
+        $packet = $this->cipher->open($wireFrame, $isBinaryInput);
+        $this->assertPacketAuthorized($packet, $requiredScope);
+
+        return $packet;
     }
 
     /**
-     * Processes an incoming encrypted wire frame, invokes the registered channel callback,
-     * and returns an encrypted reply wire frame back to the sender.
+     * Processes an incoming encrypted wire frame, enforces peer authorization, invokes the registered channel callback,
+     * and returns an encrypted, checksummed reply wire frame back to the sender.
      */
-    public function handleWireRequest(string $wireFrame): string
+    public function handleWireRequest(string $wireFrame, ?string $requiredScope = null): string
     {
-        $packet = $this->openFrame(\trim($wireFrame), false);
+        $packet = $this->openFrame(\trim($wireFrame), false, $requiredScope);
         $handler = $this->channelHandlers[$packet->channel] ?? null;
 
         $responsePayload = $handler !== null
@@ -247,12 +438,13 @@ final class AtomExchange implements AtomModuleInterface
         string $channel,
         mixed $payload,
         int $maxInboxSize = 2048,
+        ?bool $forceCompress = null,
     ): string {
         if ($this->redisAdapter === null || !$this->redisAdapter->isAvailable()) {
             throw new RuntimeException('Redis adapter is not available for AtomExchange.');
         }
 
-        $frame = $this->sealFrame($recipientNodeId, $channel, $payload, false);
+        $frame = $this->sealFrame($recipientNodeId, $channel, $payload, false, $forceCompress);
         $inboxKey = 'inbox:' . $recipientNodeId;
         $this->redisAdapter->rPush($inboxKey, $frame, \clamp($maxInboxSize, 16, 100_000));
         $this->redisAdapter->publish('pub:' . $recipientNodeId . ':' . $channel, $frame);
@@ -261,7 +453,31 @@ final class AtomExchange implements AtomModuleInterface
     }
 
     /**
-     * Drains up to `$limit` encrypted packets from this node's Redis inbox and decrypts them.
+     * Broadcasts an encrypted payload across multiple Atom nodes via Redis in one call.
+     *
+     * @param list<string> $recipientNodeIds
+     * @return array<string, string> Map of `recipientNodeId => wireFrame`
+     */
+    public function broadcastViaRedis(
+        array $recipientNodeIds,
+        string $channel,
+        mixed $payload,
+        int $maxInboxSize = 2048,
+    ): array {
+        $frames = [];
+        foreach ($recipientNodeIds as $peerId) {
+            $clean = \trim($peerId);
+            if ($clean === '' || $clean === $this->localNodeId) {
+                continue;
+            }
+            $frames[$clean] = $this->sendViaRedis($clean, $channel, $payload, $maxInboxSize);
+        }
+
+        return $frames;
+    }
+
+    /**
+     * Drains up to `$limit` encrypted packets from this node's Redis inbox and decrypts + authorizes them.
      *
      * @return list<ExchangePacket>
      */
@@ -285,6 +501,66 @@ final class AtomExchange implements AtomModuleInterface
         }
 
         return $packets;
+    }
+
+    /**
+     * Sends an encrypted, checksummed request frame to a remote Atom HTTP endpoint (`/_atom/exchange`)
+     * using RFC 3986 URI validation and strict `\Time\Duration` timeout, then opens & verifies the encrypted reply.
+     */
+    public function sendViaHttp(
+        string $endpointUrl,
+        string $recipientNodeId,
+        string $channel,
+        mixed $payload,
+        ?Duration $timeout = null,
+        ?bool $forceCompress = null,
+    ): ExchangePacket {
+        $parsedUri = Uri::parse(\trim($endpointUrl));
+        $scheme = $parsedUri !== null ? \strtolower((string) $parsedUri->getScheme()) : '';
+        if ($parsedUri === null || ($scheme !== 'http' && $scheme !== 'https')) {
+            throw new RuntimeException('Invalid HTTP/HTTPS endpoint URL supplied to AtomExchange::sendViaHttp().');
+        }
+
+        $wireFrame = $this->sealFrame($recipientNodeId, $channel, $payload, false, $forceCompress);
+        $wireChecksum = ExchangeCipher::computeChecksum($wireFrame, 'sha256');
+        $authToken = $this->createPeerAuthToken($recipientNodeId, ['exchange.send']);
+        $timeoutSec = \max(0.2, ($timeout ?? Duration::fromMilliseconds(1500))->seconds + (($timeout?->nanoseconds ?? 0) / 1_000_000_000));
+
+        $context = \stream_context_create([
+            'http' => [
+                'method' => 'POST',
+                'header' => \implode("\r\n", [
+                    'Content-Type: application/octet-stream',
+                    self::HEADER_NODE_ID . ': ' . $this->localNodeId,
+                    self::HEADER_CHECKSUM . ': ' . $wireChecksum,
+                    self::HEADER_AUTH_TOKEN . ': ' . $authToken,
+                ]),
+                'content' => $wireFrame,
+                'timeout' => $timeoutSec,
+                'ignore_errors' => true,
+            ],
+            'ssl' => [
+                'verify_peer' => true,
+                'verify_peer_name' => true,
+            ],
+        ]);
+
+        $fh = \fopen($endpointUrl, 'rb', false, $context);
+        if ($fh === false) {
+            throw new RuntimeException("Failed to connect to remote AtomExchange HTTP endpoint '{$endpointUrl}'.");
+        }
+
+        try {
+            $replyRaw = \stream_get_contents($fh);
+        } finally {
+            \fclose($fh);
+        }
+
+        if (!\is_string($replyRaw) || \trim($replyRaw) === '') {
+            throw new RuntimeException('Empty reply received from remote AtomExchange HTTP endpoint.');
+        }
+
+        return $this->openFrame(\trim($replyRaw), false);
     }
 
     /**
@@ -408,24 +684,85 @@ final class AtomExchange implements AtomModuleInterface
                             ['Module', $this->getName() . ' v' . $this->getVersion()],
                             ['Local Node ID', $this->localNodeId],
                             ['AEAD Cipher', \function_exists('sodium_crypto_aead_xchacha20poly1305_ietf_encrypt') ? 'XChaCha20-Poly1305 IETF (libsodium)' : 'AES-256-GCM (OpenSSL)'],
+                            ['Strict Peer ACL', $this->strictAuthorization ? 'enabled' : 'permissive'],
+                            ['Authorized Peers', (string) \count($this->peerRules)],
                             ['Redis Transport', $redisState],
                             ['SQL Migrations', 'ae0001 (Atom/Modules/AtomExchange/migration)'],
                         ],
                     );
                     return 0;
                 },
-                'Display AtomExchange cryptographic cipher and transport status',
+                'Display AtomExchange cryptographic cipher, peer ACL, checksum, and transport status',
             )
             ->withCommand(
                 'exchange:keygen',
                 static function (array $args, Terminal $term): int {
-                    $pair = ExchangeCipher::generateKeyPair();
-                    $term->info('Generated X25519 peer keypair:');
-                    $term->writeln('  PUBLIC_KEY=' . $pair['publicKey']);
-                    $term->writeln('  SECRET_KEY=' . $pair['secretKey']);
+                    $xPair = ExchangeCipher::generateKeyPair();
+                    $edPair = ExchangeCipher::generateSigningKeyPair();
+                    $term->info('Generated X25519 ECDH keypair + Ed25519 node authenticity signing keypair:');
+                    $term->writeln('  EXCHANGE_X25519_PUBLIC_KEY=' . $xPair['publicKey']);
+                    $term->writeln('  EXCHANGE_X25519_SECRET_KEY=' . $xPair['secretKey']);
+                    $term->writeln('  EXCHANGE_SIGNING_PUBLIC_KEY=' . $edPair['publicKey']);
+                    $term->writeln('  EXCHANGE_SIGNING_SECRET_KEY=' . $edPair['secretKey']);
                     return 0;
                 },
-                'Generate a new X25519 keypair for zero-trust Atom peer exchange',
+                'Generate X25519 ECDH and Ed25519 signing keypairs for zero-trust Atom peer exchange',
             );
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    private function buildCipherFromOptions(#[SensitiveParameter] array $options): ExchangeCipher
+    {
+        $encCfg = \is_array($options['encryption'] ?? null) ? $options['encryption'] : [];
+        $frameCfg = \is_array($options['framing'] ?? null) ? $options['framing'] : [];
+
+        $secret = (string) ($encCfg['sharedSecret'] ?? '');
+        if ($secret === '') {
+            $secret = \bin2hex((new Randomizer(new Secure()))->getBytes(32));
+        }
+
+        return new ExchangeCipher(
+            sharedSecret: $secret,
+            keyId: (string) ($encCfg['keyId'] ?? 'atmx-k1'),
+            encryptEnabled: (bool) ($encCfg['on'] ?? true),
+            compressEnabled: (bool) ($frameCfg['compress'] ?? true),
+            compressThresholdBytes: (int) ($frameCfg['compressThresholdBytes'] ?? 1024),
+            maxFrameBytes: (int) ($frameCfg['maxFrameBytes'] ?? 4_194_304),
+            replayWindow: Duration::fromSeconds(\clamp((int) ($encCfg['replayWindowSeconds'] ?? 30), 1, 3600)),
+            maxReplayNonces: (int) ($encCfg['maxReplayNonces'] ?? 4096),
+            compressionCodec: (string) ($frameCfg['compressionCodec'] ?? 'deflate'),
+            compressionLevel: (int) ($frameCfg['compressionLevel'] ?? 3),
+            checksumAlgo: (string) ($frameCfg['checksumAlgo'] ?? 'sha256'),
+            signingSecretKeyHex: (string) ($encCfg['signingSecretKey'] ?? ''),
+            requireSignature: (bool) ($encCfg['requireSignature'] ?? false),
+            maxExpansionRatio: (int) ($frameCfg['maxExpansionRatio'] ?? 64),
+        );
+    }
+
+    private function assertPacketAuthorized(ExchangePacket $packet, ?string $requiredScope): void
+    {
+        if (
+            $this->enforceRecipientMatch
+            && $packet->recipientNodeId !== '*'
+            && !\hash_equals($this->localNodeId, $packet->recipientNodeId)
+        ) {
+            throw new ForbiddenException("AtomExchange packet recipient mismatch (expected '{$this->localNodeId}', got '{$packet->recipientNodeId}').");
+        }
+
+        if (!$this->isPeerAuthorized($packet->senderNodeId, $packet->channel, $requiredScope)) {
+            throw new ForbiddenException("AtomExchange peer '{$packet->senderNodeId}' is not authorized for channel '{$packet->channel}'.");
+        }
+
+        if ($requiredScope !== null && $requiredScope !== '' && $packet->scopes !== []) {
+            $packetHasScope = \array_any(
+                $packet->scopes,
+                static fn(string $s): bool => $s === '*' || $s === $requiredScope,
+            );
+            if (!$packetHasScope) {
+                throw new ForbiddenException("AtomExchange packet lacks required scope '{$requiredScope}'.");
+            }
+        }
     }
 }

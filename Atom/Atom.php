@@ -36,6 +36,7 @@ use Atom\LiveData\LiveData;
 use Atom\LiveData\SseEvent;
 use Atom\Log\LogEvent;
 use Atom\Log\T4LOG;
+use Atom\Modules\AccessGuard\AccessGuard;
 use Atom\Modules\ErrorDebugger\ErrorDebugger;
 use Atom\Modules\Modul;
 use Atom\Modules\UserAuth\Account;
@@ -139,6 +140,7 @@ class Atom
     public Async $async;
     public AsyncEventQueue $asyncQueue;
     public RateLimiter $rateLimiter;
+    public AccessGuard $accessGuard;
     public LiveData $liveData;
     public Atpi $atpi;
     public UidFactory $uid;
@@ -184,6 +186,7 @@ class Atom
 
         $globalErrCfg = \is_array($loggerConfig['globalErrors'] ?? null) ? $loggerConfig['globalErrors'] : [];
         $traceCfg = \is_array($loggerConfig['traceEvents'] ?? null) ? $loggerConfig['traceEvents'] : [];
+        $agentLogCfg = \is_array($loggerConfig['agentLog'] ?? null) ? $loggerConfig['agentLog'] : [];
 
         $this->log = new T4LOG([
             'driver' => (string) ($loggerConfig['driver']['driver'] ?? 'log'),
@@ -194,6 +197,8 @@ class Atom
             'maxTraceListeners' => (int) ($traceCfg['maxListeners'] ?? 32),
             'maxTraceFrames' => (int) ($traceCfg['maxFrames'] ?? 12),
             'maxTraceMessageBytes' => (int) ($traceCfg['maxMessageBytes'] ?? 2048),
+            'projectRoot' => self::$ROOT_DIR,
+            'agentLog' => $agentLogCfg,
         ]);
 
         self::$ROOT_URI = (string) ($appConfig['uri'] ?? '');
@@ -216,6 +221,7 @@ class Atom
         $this->registerShutdownLifecycle();
 
         $this->ramCache = MemoryCacheManager::fromConfig($cacheConfig);
+        $this->accessGuard = AccessGuard::fromConfig($appConfig, $cacheConfig, $this->ramCache);
         $this->rateLimiter = RateLimiter::fromConfig($appConfig, $cacheConfig, $this->ramCache);
 
         $this->request = new Request();
@@ -287,6 +293,7 @@ class Atom
 
         if ($this->isDatabaseEnabled()) {
             $this->db = new Database($this->datetime, [...$dbConfig['driver'], 'uri' => self::$ROOT_URI]);
+            $this->accessGuard->setDatabase($this->db);
 
             if (self::shouldAutoMigrate($appConfig, $dbConfig)) {
                 $this->runAutomaticSqlMigrations($appConfig, $dbConfig);
@@ -635,13 +642,13 @@ class Atom
 
         $requestStartedNs = \hrtime(true);
 
-        if ($this->isAtpi) {
+        if ($this->isAtpi && isset($this->atpi)) {
             $this->response->lockFormat($this->atpi->defaultFormat(), $this->atpi->isStrictFormat());
         } elseif ($this->isLiveData) {
             $this->response->lockFormat(ResponseFormat::EventStream, strict: true);
         }
 
-        $enforceAtpi = $this->atpi->shouldEnforceForRequest($this->request, $this->isAtpi);
+        $enforceAtpi = isset($this->atpi) && $this->atpi->shouldEnforceForRequest($this->request, $this->isAtpi);
         $isSseRequest = $this->isLiveData || $this->request->wantsEventStream();
 
         $probe = $this->probe;
@@ -659,12 +666,18 @@ class Atom
         }
 
         try {
-            // Earliest-stage kernel gate: block rate-limited IPs/tokens (`429`) and oversized payloads (`413`) immediately!
-            $this->rateLimiter->enforceRequest($this->request, $this->response, 'global');
+            // Earliest-stage kernel gates: block banned IPs/CIDRs/Fingerprints/Countries (`403`)
+            // and rate-limited IPs/tokens (`429`) / oversized payloads (`413`) before any DB/Session/Controller work!
+            if (isset($this->accessGuard)) {
+                $this->accessGuard->enforceRequest($this->request, $this->response);
+            }
+            if (isset($this->rateLimiter)) {
+                $this->rateLimiter->enforceRequest($this->request, $this->response, 'global');
+            }
 
             $this->triggerEvent(self::EVENT_BEFORE_REQUEST);
 
-            if ($enforceAtpi) {
+            if ($enforceAtpi && isset($this->atpi)) {
                 $preflight = $this->atpi->prepareRequest($this->request, $this->response, enforceRateLimit: true);
                 if ($preflight !== null) {
                     $finalOutput = $preflight;
@@ -695,11 +708,13 @@ class Atom
                 $this->response->setHeader('Retry-After', (string) $e->retryAfterSeconds());
             }
 
-            $this->log->captureThrowable($e, 'http_kernel', [
-                'status' => $resolvedStatus,
-                'method' => $this->request->getMethod(),
-                'url' => $this->request->getUrl(),
-            ]);
+            if (isset($this->log)) {
+                $this->log->captureThrowable($e, 'http_kernel', [
+                    'status' => $resolvedStatus,
+                    'method' => $this->request->getMethod(),
+                    'url' => $this->request->getUrl(),
+                ]);
+            }
 
             if ($probe !== null) {
                 $probe->recordTraversedFile($e->getFile(), 'exception', $e->getLine());
@@ -712,7 +727,7 @@ class Atom
                 );
             }
 
-            $appCfg = $this->config->get('app');
+            $appCfg = isset($this->config) ? $this->config->get('app') : [];
             $isDebug = \is_array($appCfg) && !empty($appCfg['debug']);
             $durationMs = \round((\hrtime(true) - $requestStartedNs) / 1_000_000, 3);
 
@@ -727,10 +742,10 @@ class Atom
                     code: $e instanceof ResponseFormatViolationException ? 'format_violation' : 'stream_error',
                     extra: ['status' => $resolvedStatus],
                 )->toFrame();
-            } elseif ($enforceAtpi || $this->request->wantsJson() || $enforcedFmt === ResponseFormat::Json || $e instanceof ResponseFormatViolationException) {
+            } elseif (isset($this->atpi) && ($enforceAtpi || $this->request->wantsJson() || $enforcedFmt === ResponseFormat::Json || $e instanceof ResponseFormatViolationException)) {
                 $finalOutput = $this->atpi->renderThrowable($e, $this->request, $this->response, $isDebug, $durationMs);
             } else {
-                $debugger = $this->modul->get('ErrorDebugger');
+                $debugger = isset($this->modul) ? $this->modul->get('ErrorDebugger') : null;
                 if ($isDebug && $debugger instanceof ErrorDebugger) {
                     $finalOutput = $debugger->renderThrowable($e, $this->request);
                 } else {
@@ -750,7 +765,9 @@ class Atom
         } finally {
             $this->controller = null;
             $this->triggerEvent(self::EVENT_BEFORE_RESPONSE);
-            $this->asyncQueue->flushBeforeResponse();
+            if (isset($this->asyncQueue)) {
+                $this->asyncQueue->flushBeforeResponse();
+            }
             $this->triggerEvent(self::EVENT_AFTER_REQUEST);
 
             if ($probe !== null) {
@@ -763,7 +780,7 @@ class Atom
                 $outSnapshot = $finalOutput;
                 $errSnapshot = $caughtException;
 
-                if ($this->runtime->canReturnResponseAndContinue()) {
+                if (isset($this->runtime) && $this->runtime->canReturnResponseAndContinue()) {
                     $this->afterResponse(
                         static function () use ($probe, $reqSnapshot, $resSnapshot, $outSnapshot, $errSnapshot): void {
                             $probe->onRequestEnd($reqSnapshot, $resSnapshot, $outSnapshot, $errSnapshot);

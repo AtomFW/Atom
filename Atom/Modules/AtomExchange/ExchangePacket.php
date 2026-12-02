@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace Atom\Modules\AtomExchange;
 
 /**
- * Immutable DTO representing an authenticated inter-Atom data exchange message.
+ * Immutable DTO representing an authenticated, checksum-verified inter-Atom data exchange message.
  */
 final readonly class ExchangePacket
 {
+    /**
+     * @param list<string> $scopes
+     */
     public function __construct(
         public string $packetId,
         public string $senderNodeId,
@@ -19,7 +22,28 @@ final readonly class ExchangePacket
         public string $keyId = 'atmx-k1',
         public bool $encrypted = true,
         public bool $compressed = false,
+        public string $checksum = '',
+        public string $checksumAlgo = 'sha256',
+        public string $compressionCodec = 'none',
+        public bool $signatureVerified = false,
+        public array $scopes = [],
     ) {}
+
+    /**
+     * Deterministically verifies the payload checksum (or compares against an explicit `$expectedChecksum`).
+     */
+    public function verifyPayloadChecksum(?string $expectedChecksum = null): bool
+    {
+        $serialized = \json_encode($this->payload, \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES);
+        if (!\is_string($serialized)) {
+            return false;
+        }
+
+        $computed = ExchangeCipher::computeChecksum($serialized, $this->checksumAlgo);
+        $target = $expectedChecksum ?? $this->checksum;
+
+        return $target !== '' && \hash_equals($target, $computed);
+    }
 
     /**
      * @return array<string, mixed>
@@ -36,6 +60,11 @@ final readonly class ExchangePacket
             'keyId' => $this->keyId,
             'encrypted' => $this->encrypted,
             'compressed' => $this->compressed,
+            'checksum' => $this->checksum,
+            'checksumAlgo' => $this->checksumAlgo,
+            'compressionCodec' => $this->compressionCodec,
+            'signatureVerified' => $this->signatureVerified,
+            'scopes' => $this->scopes,
         ];
     }
 }

@@ -60,6 +60,48 @@ class Request
         return new self($query, $post, $server, $cookies, $rawBody, files: $files);
     }
 
+    /**
+     * Ergonomic factory building an isolated `Request` from HTTP method, URI, query, body, headers, and server params.
+     *
+     * @param array<string, mixed> $query
+     * @param array<string, mixed> $post
+     * @param array<string, string> $headers
+     * @param array<string, mixed> $serverParams
+     * @param array<string, mixed> $cookies
+     */
+    public static function fromRequest(
+        string $method = 'GET',
+        string $uri = '/',
+        array $query = [],
+        array $post = [],
+        array $headers = [],
+        array $serverParams = [],
+        ?string $rawBody = null,
+        array $cookies = [],
+    ): self {
+        $server = $serverParams;
+        $server['REQUEST_METHOD'] = \strtoupper(\trim($method)) ?: 'GET';
+        $server['REQUEST_URI'] = $uri !== '' ? $uri : '/';
+
+        if (!isset($server['QUERY_STRING']) && $query !== []) {
+            $server['QUERY_STRING'] = \http_build_query($query, '', '&', \PHP_QUERY_RFC3986);
+        }
+
+        foreach ($headers as $name => $value) {
+            $norm = \strtoupper(\str_replace('-', '_', \trim((string) $name)));
+            if ($norm === '') {
+                continue;
+            }
+            if ($norm === 'CONTENT_TYPE' || $norm === 'CONTENT_LENGTH') {
+                $server[$norm] = (string) $value;
+            } else {
+                $server['HTTP_' . $norm] = (string) $value;
+            }
+        }
+
+        return new self($query, $post, $server, $cookies, $rawBody);
+    }
+
     public function getMethod(): string
     {
         $server = $this->server ?? $_SERVER;
@@ -401,6 +443,23 @@ class Request
     {
         $source = $this->query ?? $_GET;
         return InputFilter::cleanArray($source, false, $this->rawFields);
+    }
+
+    /**
+     * Reads a single cleaned query (`GET`) parameter or returns `$default`.
+     */
+    public function query(string $key, mixed $default = null): mixed
+    {
+        $params = $this->getQueryParams();
+        return \array_key_exists($key, $params) ? $params[$key] : $default;
+    }
+
+    /**
+     * Returns the client `User-Agent` header value from isolated request context.
+     */
+    public function getUserAgent(string $default = ''): string
+    {
+        return $this->getHeader('User-Agent', $default) ?? $default;
     }
 
     /**

@@ -7,6 +7,7 @@ namespace Atom\DataBase;
 use Atom\Atom;
 use Atom\Filter\TypeCaster;
 use Atom\Model;
+use Generator;
 use PDOStatement;
 use RuntimeException;
 use SortDirection;
@@ -51,6 +52,130 @@ abstract class DbModel extends Model
     public static function primaryKey(): string
     {
         return 'id';
+    }
+
+    /**
+     * Returns the configured database table prefix on the active connection.
+     */
+    public static function tablePrefix(): string
+    {
+        return self::requireDatabase()->getPrefix();
+    }
+
+    /**
+     * Returns the full prefixed database table name for this model (`prefix` + `tableName()`).
+     */
+    public static function prefixedTableName(): string
+    {
+        return self::requireDatabase()->table(static::tableName());
+    }
+
+    /**
+     * Fast `SELECT 1 ... LIMIT 1` existence check for records matching `$where`.
+     *
+     * @param array<string, mixed> $where
+     */
+    public static function exists(array $where = []): bool
+    {
+        $db = self::requireDatabase();
+        return $db->exists(static::tableName(), self::mapCriteriaColumns($db, $where));
+    }
+
+    /**
+     * Counts records matching `$where` via parameterized `SELECT COUNT(*)`.
+     *
+     * @param array<string, mixed> $where
+     */
+    public static function count(array $where = []): int
+    {
+        $db = self::requireDatabase();
+        return $db->countRows(static::tableName(), self::mapCriteriaColumns($db, $where));
+    }
+
+    /**
+     * Streams hydrated model instances in `O(1)` memory using a PHP `Generator`.
+     *
+     * @param array<string, mixed> $where
+     * @return Generator<int, static>
+     */
+    public static function streamAll(
+        array $where = [],
+        ?string $orderBy = null,
+        SortDirection $direction = SortDirection::Ascending,
+        int $limit = 0,
+    ): Generator {
+        $db = self::requireDatabase();
+        $rawTypes = static::attributesTypes();
+        $readTypes = $db::prioritizeTheMoppingArrayOfTypes($rawTypes, false);
+        $mappedCriteria = self::mapCriteriaColumns($db, $where);
+        $mappedOrder = $orderBy !== null && $orderBy !== ''
+            ? (string) ($db->propertyToColumnName([$orderBy => $orderBy])[$orderBy] ?? $orderBy)
+            : null;
+
+        foreach ($db->streamTable(static::tableName(), $mappedCriteria, ['*'], $mappedOrder, $direction, $limit) as $index => $row) {
+            $normalizedData = $db->columnNameToProperty($row);
+            /** @var static $hydrated */
+            $hydrated = TypeCaster::hydrateFromDatabase(static::class, $normalizedData, $readTypes);
+            yield $index => $hydrated;
+        }
+    }
+
+    /**
+     * High-speed batch insert into the model's table.
+     *
+     * @param list<array<string, mixed>> $rows
+     */
+    public static function insertBatch(array $rows, int $chunkSize = 500): int
+    {
+        return self::requireDatabase()->insertBatch(static::tableName(), $rows, $chunkSize);
+    }
+
+    /**
+     * Parameterized bulk update matching `$where`.
+     *
+     * @param array<string, mixed> $data
+     * @param array<string, mixed> $where
+     */
+    public static function updateWhere(array $data, array $where): int
+    {
+        $db = self::requireDatabase();
+        return $db->updateRows(
+            static::tableName(),
+            self::mapCriteriaColumns($db, $data),
+            self::mapCriteriaColumns($db, $where),
+        );
+    }
+
+    /**
+     * Parameterized bulk delete matching `$where`.
+     *
+     * @param array<string, mixed> $where
+     */
+    public static function deleteWhere(array $where): int
+    {
+        $db = self::requireDatabase();
+        return $db->deleteRows(static::tableName(), self::mapCriteriaColumns($db, $where));
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    private static function mapCriteriaColumns(Database $db, array $input): array
+    {
+        if ($input === []) {
+            return [];
+        }
+
+        $keys = $db->resolveKeys(array_keys($input));
+        $colMap = $db->propertyToColumnName($keys);
+        $mapped = [];
+        foreach ($input as $prop => $val) {
+            $colName = (string) ($colMap[$prop] ?? $prop);
+            $mapped[$colName] = $val;
+        }
+
+        return $mapped;
     }
 
     /**

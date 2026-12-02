@@ -68,12 +68,13 @@ final class MigrationsTest extends TestCase
         self::assertDirectoryExists($coreDir);
         $discovered = $migrations->discoverMigrationsInDirectory($coreDir);
 
-        self::assertCount(15, $discovered);
+        self::assertCount(16, $discovered);
         self::assertArrayHasKey('at0001_create_servers', $discovered);
         self::assertArrayHasKey('at0002_create_allowed_values', $discovered);
         self::assertArrayHasKey('at0003_create_connections', $discovered);
         self::assertArrayHasKey('at0005_create_system_events', $discovered);
         self::assertArrayHasKey('at0015_constraint_system_events', $discovered);
+        self::assertArrayHasKey('at0016_create_cron_tasks', $discovered);
         self::assertArrayNotHasKey('ua0001_create_users', $discovered);
     }
 

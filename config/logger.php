@@ -136,6 +136,178 @@ return [
     ],
 
     /**
+     * Separate AI-agent-ready anonymized log files (`runtime/log/agent/`) with project-relative paths.
+     *
+     * Quickly toggleable via `LOG_AGENT_ON=true` in `.env` without modifying standard operational logs.
+     *
+     * @var array<string, mixed>
+     */
+    'agentLog' => [
+        /**
+         * Master switch writing anonymized, relative-path logs into separate agent files.
+         *
+         * @var bool
+         */
+        'on' => (bool) env('LOG_AGENT_ON', false),
+
+        /**
+         * Subdirectory inside `runtime/log/` dedicated to anonymized agent logs.
+         *
+         * @var string
+         */
+        'subDir' => (string) env('LOG_AGENT_DIR', 'agent'),
+
+        /**
+         * Output format for agent logs (`'jsonl'` structured JSON Lines or `'text'`).
+         *
+         * @var string
+         */
+        'format' => (string) env('LOG_AGENT_FORMAT', 'jsonl'),
+
+        /**
+         * File naming template inside the `agent/` subdirectory.
+         *
+         * @var string
+         */
+        'fileScheme' => (string) env('LOG_AGENT_FILE_SCHEME', '{{date_file}}_agent.jsonl'),
+
+        /**
+         * Rewrite absolute filesystem paths to paths relative to the project root (`Atom/...`, `app/...`).
+         *
+         * @var bool
+         */
+        'relativePaths' => (bool) env('LOG_AGENT_RELATIVE_PATHS', true),
+
+        /**
+         * Anonymize IP addresses, emails, usernames, hostnames, DSNs, and tokens in agent logs.
+         *
+         * @var bool
+         */
+        'anonymizeSensitive' => (bool) env('LOG_AGENT_ANONYMIZE', true),
+
+        /**
+         * Include `START`/`STOP` lifecycle records in agent log files.
+         *
+         * @var bool
+         */
+        'includeLifecycle' => (bool) env('LOG_AGENT_INCLUDE_LIFECYCLE', false),
+
+        /**
+         * Secret salt used for deterministic HMAC pseudonymization (`ip#...`, `user#...`) across log lines.
+         *
+         * @var string
+         */
+        'salt' => (string) env('LOG_AGENT_SALT', 'atom-agent-telemetry'),
+
+        /**
+         * Project root directory used to compute relative file paths.
+         *
+         * @var string
+         */
+        'projectRoot' => \realpath((string) env('LOG_AGENT_PROJECT_ROOT', __DIR__ . '/..')) ?: (__DIR__ . '/..'),
+    ],
+
+    /**
+     * Read-only cryptographic log & telemetry streaming settings (`Atom\Modules\LogStream`).
+     *
+     * Exposes strictly read-only log/telemetry streams authorized by cryptographic key/signature,
+     * serving ONLY the scopes explicitly enabled below.
+     *
+     * @var array<string, mixed>
+     */
+    'logStream' => [
+        /**
+         * Enable read-only cryptographic log streaming module & endpoint.
+         *
+         * @var bool
+         */
+        'on' => (bool) env('LOG_STREAM_ON', false),
+
+        /**
+         * Read-only HTTP endpoint path registered when `endpointOn` is true.
+         *
+         * @var string
+         */
+        'path' => (string) env('LOG_STREAM_PATH', '/_atom/logs/stream'),
+
+        /**
+         * Register the read-only HTTP GET endpoint automatically on boot when `on` is true.
+         *
+         * @var bool
+         */
+        'endpointOn' => (bool) env('LOG_STREAM_ENDPOINT_ON', true),
+
+        /**
+         * Cryptographic authorization mode: `'auto'`, `'ed25519'` (public-key signature), or `'hmac'` (HMAC-SHA256).
+         *
+         * @var string
+         */
+        'authMode' => (string) env('LOG_STREAM_AUTH_MODE', 'auto'),
+
+        /**
+         * Ed25519 public verification key (hex, 64 hex chars / 32 bytes) for asymmetric signature verification.
+         *
+         * @var string
+         */
+        'publicKey' => (string) env('LOG_STREAM_PUBLIC_KEY', ''),
+
+        /**
+         * Symmetric cryptographic secret key for HMAC-SHA256 authorization and AEAD response encryption.
+         *
+         * @var string
+         */
+        'cryptoKey' => (string) env('LOG_STREAM_CRYPTO_KEY', ''),
+
+        /**
+         * Expected cryptographic key identifier (`X-Atom-Log-Key-Id`).
+         *
+         * @var string
+         */
+        'keyId' => (string) env('LOG_STREAM_KEY_ID', 'atom-log-k1'),
+
+        /**
+         * Anti-replay signature validity window in seconds.
+         *
+         * @var int
+         */
+        'replayWindowSeconds' => (int) env('LOG_STREAM_REPLAY_WINDOW', 60),
+
+        /**
+         * Encrypt transmitted log payloads on the wire (XChaCha20-Poly1305 / AES-256-GCM) when `cryptoKey` is set.
+         *
+         * @var bool
+         */
+        'encryptResponse' => (bool) env('LOG_STREAM_ENCRYPT_RESPONSE', false),
+
+        /**
+         * Compress exported log payloads on the fly (`'none'`, `'gzip'`, `'deflate'`).
+         *
+         * @var string
+         */
+        'compression' => (string) env('LOG_STREAM_COMPRESSION', 'none'),
+
+        /**
+         * Maximum lines streamed in a single read request (`O(1)` memory generator).
+         *
+         * @var int
+         */
+        'maxLinesPerRequest' => (int) env('LOG_STREAM_MAX_LINES', 500),
+
+        /**
+         * Granular read-only data scopes — ONLY scopes set to `true` can ever be read or transmitted.
+         *
+         * @var array<string, bool>
+         */
+        'scopes' => [
+            'agentLogs' => (bool) env('LOG_STREAM_ALLOW_AGENT_LOGS', true),
+            'standardLogs' => (bool) env('LOG_STREAM_ALLOW_STANDARD_LOGS', false),
+            'devLogs' => (bool) env('LOG_STREAM_ALLOW_DEV_LOGS', false),
+            'errorSummary' => (bool) env('LOG_STREAM_ALLOW_ERROR_SUMMARY', true),
+            'systemDiagnostics' => (bool) env('LOG_STREAM_ALLOW_DIAGNOSTICS', false),
+        ],
+    ],
+
+    /**
      * Automatically redact sensitive keys (passwords, tokens, secrets) from log context.
      *
      * @var list<string>

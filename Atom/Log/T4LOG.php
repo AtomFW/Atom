@@ -9,6 +9,7 @@ use Closure;
 use ErrorException;
 use Override;
 use Psr\Log\LoggerInterface;
+use SensitiveParameter;
 use Stringable;
 use Throwable;
 use TypeError;
@@ -91,6 +92,13 @@ class T4LOG implements LoggerInterface
 
     private string $currentLogPath;
     private string $currentDevLogPath;
+    private string $currentAgentLogPath = '';
+    private string $nameLogFileAgent = '';
+    private bool $agentLogEnabled = false;
+    private string $agentLogSubDir = 'agent';
+    private string $agentLogFormat = 'jsonl';
+    private bool $agentIncludeLifecycle = false;
+    private ?LogAnonymizer $agentAnonymizer = null;
 
     private bool $traceEventsEnabled = true;
     private int $maxTraceListeners = 32;
@@ -194,6 +202,33 @@ class T4LOG implements LoggerInterface
 
         $this->currentDevLogPath = $resolvedRootDir . $resolvedDevSubDir . $this->filterFillName($this->nameLogFileT4LOG);
         $this->currentLogPath = $resolvedRootDir . $this->filterFillName($this->nameLogFile);
+
+        $agentCfg = \is_array($params['agentLog'] ?? null) ? $params['agentLog'] : [];
+        $this->agentLogEnabled = (bool) ($agentCfg['on'] ?? $params['agentLogEnabled'] ?? false);
+        $this->agentLogSubDir = \trim((string) ($agentCfg['subDir'] ?? $params['agentLogSubDir'] ?? 'agent'), '/\\') ?: 'agent';
+        $this->agentLogFormat = \strtolower(\trim((string) ($agentCfg['format'] ?? $params['agentLogFormat'] ?? 'jsonl')));
+        $this->agentIncludeLifecycle = (bool) ($agentCfg['includeLifecycle'] ?? $params['agentIncludeLifecycle'] ?? false);
+
+        $defaultAgentScheme = $this->agentLogFormat === 'text'
+            ? '{{date_file}}_agent.log'
+            : '{{date_file}}_agent.jsonl';
+        $rawAgentScheme = (string) ($agentCfg['fileScheme'] ?? $params['agentLogFileScheme'] ?? $defaultAgentScheme);
+        $this->nameLogFileAgent = (string) $this->paramParse($rawAgentScheme);
+        $this->currentAgentLogPath = $resolvedRootDir
+            . $this->agentLogSubDir
+            . \DIRECTORY_SEPARATOR
+            . $this->filterFillName($this->nameLogFileAgent);
+
+        $defaultProjectRoot = \realpath(__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..')
+            ?: (__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..');
+        $projectRoot = (string) ($agentCfg['projectRoot'] ?? $params['projectRoot'] ?? $defaultProjectRoot);
+
+        $this->agentAnonymizer = new LogAnonymizer(
+            projectRoot: $projectRoot,
+            salt: (string) ($agentCfg['salt'] ?? $params['agentSalt'] ?? 'atom-agent-telemetry'),
+            relativePaths: (bool) ($agentCfg['relativePaths'] ?? $params['agentRelativePaths'] ?? true),
+            anonymizeSensitive: (bool) ($agentCfg['anonymizeSensitive'] ?? $params['agentAnonymizeSensitive'] ?? true),
+        );
 
         if (($params['autoLogStartStopConnection'] ?? false) === true) {
             $this->t4LOGLooger('START');
@@ -557,6 +592,74 @@ class T4LOG implements LoggerInterface
         ];
     }
 
+    public function isAgentLogEnabled(): bool
+    {
+        return $this->agentLogEnabled;
+    }
+
+    public function getCurrentLogPath(): string
+    {
+        return $this->currentLogPath;
+    }
+
+    public function getCurrentDevLogPath(): string
+    {
+        return $this->currentDevLogPath;
+    }
+
+    public function getCurrentAgentLogPath(): string
+    {
+        return $this->currentAgentLogPath;
+    }
+
+    public function getAgentAnonymizer(): LogAnonymizer
+    {
+        if ($this->agentAnonymizer === null) {
+            $root = \realpath(__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..')
+                ?: (__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..');
+            $this->agentAnonymizer = new LogAnonymizer($root);
+        }
+
+        return $this->agentAnonymizer;
+    }
+
+    /**
+     * Enables or reconfigures separate agent-ready anonymized logs with relative project paths.
+     */
+    public function configureAgentLog(
+        bool $enabled,
+        ?string $projectRoot = null,
+        bool $relativePaths = true,
+        bool $anonymizeSensitive = true,
+        #[SensitiveParameter]
+        string $salt = 'atom-agent-telemetry',
+        string $format = 'jsonl',
+    ): self {
+        $this->agentLogEnabled = $enabled;
+        $this->agentLogFormat = \strtolower(\trim($format)) === 'text' ? 'text' : 'jsonl';
+
+        $resolvedProjectRoot = $projectRoot
+            ?? (\realpath(__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..')
+                ?: (__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..'));
+
+        $this->agentAnonymizer = new LogAnonymizer(
+            projectRoot: $resolvedProjectRoot,
+            salt: $salt,
+            relativePaths: $relativePaths,
+            anonymizeSensitive: $anonymizeSensitive,
+        );
+
+        $resolvedRootDir = \rtrim((string) $this->paramParse(self::$LOG_ROOT_DIR), '/\\') . \DIRECTORY_SEPARATOR;
+        $scheme = $this->agentLogFormat === 'text' ? '{{date_file}}_agent.log' : '{{date_file}}_agent.jsonl';
+        $this->nameLogFileAgent = (string) $this->paramParse($scheme);
+        $this->currentAgentLogPath = $resolvedRootDir
+            . $this->agentLogSubDir
+            . \DIRECTORY_SEPARATOR
+            . $this->filterFillName($this->nameLogFileAgent);
+
+        return $this;
+    }
+
     public static function mapPhpSeverityToPriority(int $severity): int
     {
         return match (true) {
@@ -875,6 +978,9 @@ class T4LOG implements LoggerInterface
                 if (\defined('STDOUT') && \is_resource(\STDOUT)) {
                     \fwrite(\STDOUT, $rendered . \PHP_EOL);
                 }
+                if ($this->agentLogEnabled) {
+                    $this->writeAgentLogEntry($priority, $message, $context, $scheme, $stering);
+                }
                 return true;
             }
 
@@ -887,6 +993,9 @@ class T4LOG implements LoggerInterface
                 }
 
                 \syslog($priority, $rendered);
+                if ($this->agentLogEnabled) {
+                    $this->writeAgentLogEntry($priority, $message, $context, $scheme, $stering);
+                }
                 return true;
             }
 
@@ -900,9 +1009,109 @@ class T4LOG implements LoggerInterface
                 throw new ErrorException('file_put_contents method return false', 1);
             }
 
+            if ($this->agentLogEnabled) {
+                $this->writeAgentLogEntry($priority, $message, $context, $scheme, $stering);
+            }
+
             return true;
         } catch (Throwable) {
             return false;
+        }
+    }
+
+    /**
+     * Writes an isolated, relative-path, anonymized log record into `runtime/log/agent/`
+     * without altering or replacing standard operational logs.
+     *
+     * @param array<string, mixed> $context
+     */
+    private function writeAgentLogEntry(
+        int $priority,
+        string $message,
+        array $context,
+        ?string $scheme,
+        ?bool $stering,
+    ): void {
+        $isLifecycleBanner = $scheme === $this->startScheme
+            || $scheme === $this->stopScheme
+            || \is_bool($stering);
+
+        if ($isLifecycleBanner && !$this->agentIncludeLifecycle) {
+            return;
+        }
+
+        $agentPath = $this->filterFillName($this->currentAgentLogPath);
+        if ($agentPath === '') {
+            return;
+        }
+
+        $anonymizer = $this->getAgentAnonymizer();
+
+        $callerFile = \is_string($context['file'] ?? null) ? $context['file'] : '';
+        $callerLine = \is_int($context['line'] ?? null) ? $context['line'] : 0;
+
+        if ($callerFile === '') {
+            $frames = \debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, 6);
+            foreach ($frames as $frame) {
+                $frameFile = (string) ($frame['file'] ?? '');
+                if ($frameFile !== '' && $frameFile !== __FILE__) {
+                    $callerFile = $frameFile;
+                    $callerLine = (int) ($frame['line'] ?? 0);
+                    break;
+                }
+            }
+        }
+
+        $relativeFile = $callerFile !== '' ? $anonymizer->normalizePath($callerFile) : 'unknown';
+        $cleanMessage = $anonymizer->sanitizeText($message !== '' ? $message : $this->message);
+        $cleanContext = $context !== [] ? $anonymizer->sanitizeContext($context) : [];
+        $level = $this->validatePriority($priority) ? $this->priorityParse($priority) : 'INFO';
+        $rawIp = \is_string($context['ip'] ?? null) ? $context['ip'] : '127.0.0.1';
+        $anonIp = $anonymizer->anonymizeIp($rawIp);
+        $timestamp = \gmdate(\DATE_ATOM);
+
+        if ($this->agentLogFormat === 'text') {
+            $ctxJson = $cleanContext !== []
+                ? (' ' . $this->sepparator . ' ' . (\json_encode($cleanContext, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '{}'))
+                : '';
+            $line = \sprintf(
+                '%s %s [%s] %s %s %s::%d |%s|%s',
+                $timestamp,
+                $this->sepparator,
+                $level,
+                $cleanMessage,
+                $this->sepparator,
+                $relativeFile,
+                $callerLine,
+                $anonIp,
+                $ctxJson,
+            );
+        } else {
+            $record = [
+                'ts' => $timestamp,
+                'level' => $level,
+                'priority' => $priority,
+                'message' => $cleanMessage,
+                'file' => $relativeFile,
+                'line' => $callerLine,
+                'ip' => $anonIp,
+                'php' => \PHP_VERSION,
+                'osFamily' => \PHP_OS_FAMILY,
+            ];
+            if ($cleanContext !== []) {
+                $record['context'] = $cleanContext;
+            }
+            $line = \json_encode($record, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '{}';
+        }
+
+        $agentDir = \dirname($agentPath);
+        if (!\is_dir($agentDir) && !\mkdir($agentDir, 0750, true) && !\is_dir($agentDir)) {
+            return;
+        }
+
+        $written = \file_put_contents($agentPath, $line . \PHP_EOL, \FILE_APPEND | \LOCK_EX);
+        if ($written === false) {
+            return;
         }
     }
 

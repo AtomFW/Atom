@@ -11,7 +11,10 @@ use Atom\Atpi\Atpi;
 use Atom\Atom;
 use Atom\Config\DotConfig;
 use Atom\Config\EnvironmentVariables;
+use Atom\DataBase\Database;
 use Atom\LiveData\LiveData;
+use Atom\Modules\AccessGuard\AccessGuard;
+use Atom\Modules\AtomExchange\AtomExchange;
 use Atom\Router;
 use Atom\Security\RateLimiter;
 use Atom\Support\AtomDataSentinel;
@@ -279,6 +282,74 @@ if (!\function_exists('atom_ratelimiter')) {
         }
 
         return new RateLimiter();
+    }
+}
+
+if (!\function_exists('atom_db')) {
+    /**
+     * Returns the active `Atom\DataBase\Database` connection instance.
+     */
+    function atom_db(): Database
+    {
+        if (!isset(Atom::$app)) {
+            throw new \RuntimeException('Atom kernel is not initialized; database connection is unavailable.');
+        }
+
+        return Atom::$app->getDatabase();
+    }
+}
+
+if (!\function_exists('db_prefix')) {
+    /**
+     * Returns the configured database table prefix (or prefixes `$tableName` when provided).
+     */
+    function db_prefix(?string $tableName = null): string
+    {
+        if (isset(Atom::$app) && Atom::$app->db !== null) {
+            return Atom::$app->db->prefix($tableName);
+        }
+
+        $configuredPrefix = (string) DotConfig::get('database.driver.prefix', DotConfig::get('database.prefix', ''));
+        if ($tableName === null || \trim($tableName) === '') {
+            return $configuredPrefix;
+        }
+
+        return ($configuredPrefix !== '' && !\str_starts_with($tableName, $configuredPrefix))
+            ? $configuredPrefix . $tableName
+            : $tableName;
+    }
+}
+
+if (!\function_exists('atom_exchange')) {
+    /**
+     * Returns the active `Atom\Modules\AtomExchange\AtomExchange` instance for encrypted inter-Atom data exchange.
+     */
+    function atom_exchange(): AtomExchange
+    {
+        if (isset(Atom::$app) && isset(Atom::$app->modul)) {
+            $loaded = Atom::$app->modul->get('AtomExchange');
+            if ($loaded instanceof AtomExchange) {
+                return $loaded;
+            }
+        }
+
+        $cfg = DotConfig::get('exchange', []);
+        return new AtomExchange(\is_array($cfg) ? $cfg : []);
+    }
+}
+
+if (!\function_exists('atom_access_guard')) {
+    /**
+     * Returns the active `Atom\Modules\AccessGuard\AccessGuard` IP/Fingerprint/Country blocker instance.
+     */
+    function atom_access_guard(): AccessGuard
+    {
+        if (isset(Atom::$app) && isset(Atom::$app->accessGuard)) {
+            return Atom::$app->accessGuard;
+        }
+
+        $blockerCfg = DotConfig::get('app.security.blocker', []);
+        return new AccessGuard(\is_array($blockerCfg) ? $blockerCfg : []);
     }
 }
 

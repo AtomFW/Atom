@@ -43,6 +43,7 @@ final class Config extends EnvironmentVariables
         'uid',
         'cron',
         'atpi',
+        'updater',
     ];
 
     public function __construct(

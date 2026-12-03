@@ -177,6 +177,71 @@ final readonly class ModuleMigrationRunner
     }
 
     /**
+     * Rolls back an explicit ordered list of `"Module:migration"` identifiers (used by `Atom\Updater\UpdateManager`
+     * to surgically downgrade module migrations applied during a specific update).
+     *
+     * @param list<string> $moduleMigrationLabels
+     * @param callable(int $current, int $total, string $label): void|null $onProgress
+     * @return list<string>
+     */
+    public function rollbackSpecificMigrations(array $moduleMigrationLabels, ?callable $onProgress = null): array
+    {
+        $this->ensureMigrationsTable();
+        if ($moduleMigrationLabels === []) {
+            return [];
+        }
+
+        $total = count($moduleMigrationLabels);
+        $rolledBack = [];
+
+        foreach ($moduleMigrationLabels as $idx => $rawLabel) {
+            if (!\str_contains($rawLabel, ':')) {
+                continue;
+            }
+
+            [$modRaw, $migName] = \explode(':', $rawLabel, 2);
+            $mod = $this->sanitizeModuleName($modRaw);
+            $applied = $this->getAppliedMap($mod);
+            if (!isset($applied[$migName])) {
+                continue;
+            }
+
+            $available = $this->discoverModuleMigrations($mod);
+            $label = "{$mod}:{$migName}";
+            if (!isset($available[$migName])) {
+                throw new RuntimeException("Cannot downgrade missing migration definition '{$label}'.");
+            }
+
+            $this->executeDown($mod, $migName, $available[$migName]);
+            $this->deleteAppliedRecord($mod, $migName);
+            $rolledBack[] = $label;
+
+            if ($onProgress !== null) {
+                $onProgress($idx + 1, $total, $label);
+            }
+        }
+
+        return $rolledBack;
+    }
+
+    /**
+     * Returns all currently applied `"Module:migration"` identifiers in chronological order.
+     *
+     * @return list<string>
+     */
+    public function listAppliedMigrations(?string $moduleName = null): array
+    {
+        $this->ensureMigrationsTable();
+        $desc = $this->fetchAppliedHistoryDesc($moduleName !== null ? $this->sanitizeModuleName($moduleName) : null);
+        $asc = array_reverse($desc);
+
+        return \array_map(
+            static fn(array $r): string => $r['module'] . ':' . $r['migration'],
+            $asc,
+        );
+    }
+
+    /**
      * Returns migration status rows for one module or all discovered modules.
      *
      * @return list<array{module: string, migration: string, applied: bool, applied_at: ?string}>

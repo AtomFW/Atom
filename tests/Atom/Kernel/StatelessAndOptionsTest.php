@@ -211,6 +211,12 @@ final class StatelessAndOptionsTest extends TestCase
                 'prefix' => '/atpi',
                 'strictFormat' => true,
             ],
+            'updater' => [
+                'on' => true,
+                'default' => 'local',
+                'choices' => ['local' => ['driver' => 'local']],
+                'endpoint' => ['on' => false],
+            ],
         ];
 
         foreach ($configs as $name => $data) {

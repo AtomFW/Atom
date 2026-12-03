@@ -50,6 +50,7 @@ use Atom\Shrink\Shrink;
 use Atom\Support\CompositeRuntimeProbe;
 use Atom\Support\DataRegistry;
 use Atom\Support\RuntimeProbeInterface;
+use Atom\Updater\UpdateManager;
 use Atom\Uuid\UidFactory;
 use JsonSerializable;
 use RuntimeException;
@@ -146,6 +147,7 @@ class Atom
     public UidFactory $uid;
     public ?RuntimeProbeInterface $probe = null;
     public private(set) int $bootDurationNs = 0;
+    private ?UpdateManager $updaterInstance = null;
 
     public function __construct(string $rootDir, ?RuntimeDetector $runtimeOverride = null)
     {
@@ -519,7 +521,35 @@ class Atom
             escapeInterpolatedHtml: (bool) ($templateCfg['escapeHtml'] ?? true),
         );
         $this->modul->boot($this);
+
+        $updaterCfgRaw = Config::isLoaded('updater') ? $this->config->get('updater') : [];
+        if (\is_array($updaterCfgRaw) && \is_array($updaterCfgRaw['endpoint'] ?? null) && !empty($updaterCfgRaw['endpoint']['on'])) {
+            $this->updater()->registerRoutes($this);
+        }
+
         $this->bootDurationNs = \hrtime(true) - $bootStartNs;
+    }
+
+    /**
+     * Returns the stateless System Updater & Backup manager (`Atom\Updater\UpdateManager`) bound to this kernel.
+     */
+    public function updater(): UpdateManager
+    {
+        if ($this->updaterInstance === null) {
+            $updaterCfgRaw = Config::isLoaded('updater') ? $this->config->get('updater') : [];
+            $updaterCfg = \is_array($updaterCfgRaw) ? $updaterCfgRaw : [];
+            $prefix = $this->db !== null ? $this->db->tablePrefix : '';
+
+            $this->updaterInstance = new UpdateManager(
+                projectRoot: self::$ROOT_DIR,
+                config: $updaterCfg,
+                pdo: $this->db?->pdo,
+                tablePrefix: $prefix,
+                noDbMode: $this->isNoDb,
+            );
+        }
+
+        return $this->updaterInstance;
     }
 
     public function attachProbe(RuntimeProbeInterface $probe): void

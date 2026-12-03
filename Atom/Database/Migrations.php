@@ -159,6 +159,112 @@ final class Migrations
     }
 
     /**
+     * Rolls back an explicit ordered list of migration identifiers (used by `Atom\Updater\UpdateManager`
+     * to surgically downgrade only migrations applied within a specific update checkpoint).
+     *
+     * @param list<string> $migrationNames
+     * @return list<string>
+     */
+    public function rollbackSpecificMigrations(
+        array $migrationNames,
+        ?string $coreDir = null,
+        ?string $appDir = null,
+    ): array {
+        $this->assertDatabaseAllowed();
+        $this->createMigrationsTable();
+
+        if ($migrationNames === []) {
+            return [];
+        }
+
+        $appliedSet = [];
+        foreach ($this->getAppliedMigrations() as $appliedName) {
+            $appliedSet[$appliedName] = true;
+        }
+
+        $catalog = [
+            ...$this->discoverMigrationsInDirectory($coreDir ?? $this->coreMigrationsDir()),
+            ...$this->discoverMigrationsInDirectory($appDir ?? $this->appMigrationsDir()),
+        ];
+
+        $rolledBack = [];
+        foreach ($migrationNames as $name) {
+            if (!isset($appliedSet[$name])) {
+                continue;
+            }
+
+            if (!isset($catalog[$name])) {
+                throw new RuntimeException("Cannot downgrade missing migration '{$name}'.");
+            }
+
+            $this->executeDown($name, $catalog[$name]);
+            $this->deleteMigrationRecord($name);
+            unset($appliedSet[$name]);
+            $rolledBack[] = $name;
+        }
+
+        return $rolledBack;
+    }
+
+    /**
+     * Returns all currently applied Core and Application migration names in chronological order.
+     *
+     * @return list<string>
+     */
+    public function listAppliedMigrations(): array
+    {
+        $this->assertDatabaseAllowed();
+        $this->createMigrationsTable();
+
+        return $this->getAppliedMigrations();
+    }
+
+    /**
+     * Returns detailed migration status (`core` and `app`) with pending/applied flags.
+     *
+     * @return list<array{scope: string, migration: string, applied: bool, hash: string}>
+     */
+    public function status(
+        bool $includeCore = true,
+        bool $includeApp = true,
+        ?string $coreDir = null,
+        ?string $appDir = null,
+    ): array {
+        $this->assertDatabaseAllowed();
+        $this->createMigrationsTable();
+
+        $appliedSet = [];
+        foreach ($this->getAppliedMigrations() as $appliedName) {
+            $appliedSet[$appliedName] = true;
+        }
+
+        $rows = [];
+        if ($includeCore) {
+            foreach ($this->discoverMigrationsInDirectory($coreDir ?? $this->coreMigrationsDir()) as $name => $spec) {
+                $rows[] = [
+                    'scope' => 'core',
+                    'migration' => $name,
+                    'applied' => isset($appliedSet[$name]),
+                    'hash' => $spec['hash'],
+                ];
+            }
+        }
+
+        if ($includeApp) {
+            foreach ($this->discoverMigrationsInDirectory($appDir ?? $this->appMigrationsDir()) as $name => $spec) {
+                $rows[] = [
+                    'scope' => 'app',
+                    'migration' => $name,
+                    'applied' => isset($appliedSet[$name]),
+                    'hash' => $spec['hash'],
+                ];
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
      * Discovers SQL and PHP migrations inside a directory sorted naturally by base identifier.
      *
      * @return array<string, array{upSql: ?string, downSql: ?string, phpFile: ?string, hash: string}>
@@ -259,7 +365,6 @@ final class Migrations
             $appliedSet[$name] = true;
         }
 
-        $newRecords = [];
         $appliedNames = [];
 
         foreach ($available as $name => $spec) {
@@ -269,17 +374,15 @@ final class Migrations
 
             $this->log("Applying migration {$name}");
             $this->executeUp($name, $spec);
+            $this->saveMigrations([
+                [
+                    'name' => $name,
+                    'hash' => $spec['hash'],
+                ],
+            ]);
             $this->log("Applied migration {$name}");
 
-            $newRecords[] = [
-                'name' => $name,
-                'hash' => $spec['hash'],
-            ];
             $appliedNames[] = $name;
-        }
-
-        if ($newRecords !== []) {
-            $this->saveMigrations($newRecords);
         }
 
         return $appliedNames;

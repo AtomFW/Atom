@@ -20,6 +20,10 @@ use Atom\Log\T4LOG;
 use Atom\Modules\Modul;
 use Atom\Modules\ModuleMigrationRunner;
 use Atom\Shrink\Shrink;
+use Atom\Updater\BackupManifest;
+use Atom\Updater\UpdateCheckpoint;
+use Atom\Updater\UpdateManager;
+use Atom\Updater\UpdaterCrypto;
 use InvalidArgumentException;
 use PDO;
 use RecursiveDirectoryIterator;
@@ -445,10 +449,21 @@ final class Terminal
         }
 
         if ($cmd === 'config:show') {
-            $configs = ['app', 'async', 'atpi', 'auth', 'cache', 'cluster', 'cron', 'database', 'exchange', 'filesystem', 'inspector', 'logger', 'mail', 'mcp', 'modul', 'oauth', 'profiler', 'session', 'uid'];
+            $configs = ['app', 'async', 'atpi', 'auth', 'cache', 'cluster', 'cron', 'database', 'exchange', 'filesystem', 'inspector', 'logger', 'mail', 'mcp', 'modul', 'oauth', 'profiler', 'session', 'uid', 'updater'];
             return array_values(array_filter(
                 $configs,
                 static fn(string $c): bool => $argPrefix === '' || str_starts_with($c, $argPrefix),
+            ));
+        }
+
+        if (in_array($cmd, ['backup:verify', 'backup:restore'], true)) {
+            $ids = array_map(
+                static fn(BackupManifest $m): string => $m->backupId,
+                $this->createUpdateManager()->listBackups(),
+            );
+            return array_values(array_filter(
+                $ids,
+                static fn(string $id): bool => $argPrefix === '' || str_starts_with($id, $argPrefix),
             ));
         }
 
@@ -1101,6 +1116,31 @@ BASH,
             return 0;
         }, 'Show migration status for one or all modules');
 
+        $this->bindCommand('update:status', fn(array $args): int => $this->handleUpdateStatusCommand($args), 'Show updater readiness, pending DB migrations, latest checkpoint, and backup summary (`[--json]`)');
+        $this->bindCommand('update:run', fn(array $args): int => $this->handleUpdateRunCommand($args), 'Run checkpointed DB migration upgrade with optional backup (`[--to=ver] [--no-backup] [--profile=essential|full] [--with-db-dump] [--json]`)');
+        $this->bindCommand('update:upgrade', fn(array $args): int => $this->handleUpdateRunCommand($args), 'Alias for update:run');
+        $this->bindCommand('update:downgrade', fn(array $args): int => $this->handleUpdateDowngradeCommand($args), 'Downgrade DB migrations for an update checkpoint or N steps (`[--id=upd_...] [--steps=N] [--restore-files] [--restore-db] [--json]`)');
+        $this->bindCommand('update:rollback', fn(array $args): int => $this->handleUpdateDowngradeCommand($args), 'Alias for update:downgrade');
+        $this->bindCommand('update:checkpoints', fn(array $args): int => $this->handleUpdateCheckpointsCommand($args), 'List recorded update checkpoints (`[--json]`)');
+
+        $this->bindCommand('backup:create', fn(array $args): int => $this->handleBackupCreateCommand($args), 'Create backup of configs, .env, migrations, and files (`[--profile=essential|full] [--with-db-dump] [--encrypt] [--label=tag] [--json]`)');
+        $this->bindCommand('backup:list', fn(array $args): int => $this->handleBackupListCommand($args), 'List available backup archives in runtime/backups (`[--json]`)');
+        $this->bindCommand('backup:verify', fn(array $args): int => $this->handleBackupVerifyCommand($args), 'Verify SHA-256 and AEAD integrity of a backup (`backup:verify <backupId> [--json]`)');
+        $this->bindCommand('backup:restore', fn(array $args): int => $this->handleBackupRestoreCommand($args), 'Restore files/configs and optional DB dump from backup (`backup:restore <backupId> [--with-db] [--only=config,.env] [--json]`)');
+        $this->bindCommand('backup:prune', fn(array $args): int => $this->handleBackupPruneCommand($args), 'Prune old backup archives keeping N newest (`[--keep=10] [--json]`)');
+        $this->bindCommand('updater:key-generate', function (array $args): int {
+            $key = UpdaterCrypto::generateSecretKey();
+            $payload = ['secretKey' => $key, 'envLine' => 'UPDATER_SECRET_KEY=' . $key];
+            $this->lastReturnValue = $payload;
+            if (in_array('--json', $args, true)) {
+                $this->writeJsonOutput($payload, in_array('--pretty', $args, true));
+                return 0;
+            }
+            $this->success('Generated 256-bit UPDATER_SECRET_KEY:');
+            $this->writeln('  UPDATER_SECRET_KEY=' . $key);
+            return 0;
+        }, 'Generate a cryptographically secure 256-bit UPDATER_SECRET_KEY (`[--json]`)');
+
         $this->bindCommand('completion', function (array $args): int {
             $shell = $args[0] ?? 'bash';
             $script = $this->generateCompletionScript($shell);
@@ -1398,6 +1438,459 @@ BASH,
         $prefix = (string) ($dbConfig['driver']['prefix'] ?? '');
 
         return new ModuleMigrationRunner($db->pdo, $prefix, $modulesDir);
+    }
+
+    private function createUpdateManager(): UpdateManager
+    {
+        if ($this->customPdo !== null) {
+            $updaterFile = $this->projectRoot . \DIRECTORY_SEPARATOR . 'config' . \DIRECTORY_SEPARATOR . 'updater.php';
+            $updaterCfg = Config::isLoaded('updater')
+                ? (array) Config::get('updater')
+                : (is_file($updaterFile) ? (array) (require $updaterFile) : []);
+
+            return new UpdateManager(
+                projectRoot: $this->projectRoot,
+                config: $updaterCfg,
+                pdo: $this->customPdo,
+                tablePrefix: '',
+                noDbMode: false,
+            );
+        }
+
+        return UpdateManager::fromProjectRoot($this->projectRoot);
+    }
+
+    private function writeJsonOutput(mixed $payload, bool $pretty = false): void
+    {
+        $flags = \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | ($pretty ? \JSON_PRETTY_PRINT : 0);
+        $this->writeln((string) json_encode($payload, $flags));
+    }
+
+    /**
+     * @param list<string> $args
+     */
+    private function handleUpdateStatusCommand(array $args): int
+    {
+        $status = $this->createUpdateManager()->status();
+        $this->lastReturnValue = $status;
+
+        if (in_array('--json', $args, true)) {
+            $this->writeJsonOutput($status, in_array('--pretty', $args, true));
+            return 0;
+        }
+
+        $pending = is_array($status['pendingMigrations'] ?? null) ? $status['pendingMigrations'] : [];
+        $latestCp = is_array($status['latestCheckpoint'] ?? null) ? $status['latestCheckpoint'] : null;
+        $latestBkp = is_array($status['latestBackup'] ?? null) ? $status['latestBackup'] : null;
+
+        $this->table(
+            ['Property', 'Value'],
+            [
+                ['Atom Version', (string) ($status['atomVersion'] ?? self::VERSION)],
+                ['Updater Enabled', !empty($status['updaterEnabled']) ? 'YES' : 'NO'],
+                ['HTTP Endpoint', !empty($status['endpointEnabled']) ? 'ENABLED' : 'disabled (CLI/PHP only)'],
+                ['Database Active', !empty($status['databaseActive']) ? 'YES' : 'noDB / stateless'],
+                ['Pending Core Migrations', (string) count((array) ($pending['core'] ?? []))],
+                ['Pending Module Migrations', (string) count((array) ($pending['modules'] ?? []))],
+                ['Pending App Migrations', (string) count((array) ($pending['app'] ?? []))],
+                ['Backups Stored', (string) ($status['backupsCount'] ?? 0)],
+                ['Latest Backup', $latestBkp !== null ? (string) ($latestBkp['backupId'] ?? '-') : 'none'],
+                ['Latest Checkpoint', $latestCp !== null ? ((string) ($latestCp['updateId'] ?? '-') . ' [' . (string) ($latestCp['status'] ?? '') . ']') : 'none'],
+            ],
+        );
+
+        return 0;
+    }
+
+    /**
+     * @param list<string> $args
+     */
+    private function handleUpdateRunCommand(array $args): int
+    {
+        $json = in_array('--json', $args, true);
+        $pretty = in_array('--pretty', $args, true);
+        $targetVersion = null;
+        $updateId = null;
+        $createBackup = null;
+        $profile = null;
+        $withDbDump = null;
+        $encrypt = null;
+        $moduleFilter = null;
+        $includeCore = null;
+        $includeModules = null;
+        $includeApp = null;
+
+        foreach ($args as $arg) {
+            if (str_starts_with($arg, '--to=')) {
+                $targetVersion = substr($arg, 5);
+            } elseif (str_starts_with($arg, '--id=')) {
+                $updateId = substr($arg, 5);
+            } elseif ($arg === '--no-backup') {
+                $createBackup = false;
+            } elseif ($arg === '--backup') {
+                $createBackup = true;
+            } elseif (str_starts_with($arg, '--profile=')) {
+                $profile = substr($arg, 10);
+            } elseif ($arg === '--with-db-dump') {
+                $withDbDump = true;
+            } elseif ($arg === '--encrypt') {
+                $encrypt = true;
+            } elseif (str_starts_with($arg, '--module=')) {
+                $moduleFilter = substr($arg, 9);
+            } elseif ($arg === '--core-only') {
+                $includeCore = true;
+                $includeModules = false;
+                $includeApp = false;
+            } elseif ($arg === '--modules-only') {
+                $includeCore = false;
+                $includeModules = true;
+                $includeApp = false;
+            } elseif ($arg === '--app-only') {
+                $includeCore = false;
+                $includeModules = false;
+                $includeApp = true;
+            }
+        }
+
+        $report = $this->createUpdateManager()->upgrade(
+            targetVersion: $targetVersion,
+            updateId: $updateId,
+            createBackup: $createBackup,
+            backupProfile: $profile,
+            includeDatabaseDump: $withDbDump,
+            encryptBackup: $encrypt,
+            includeCore: $includeCore,
+            includeModules: $includeModules,
+            includeApp: $includeApp,
+            moduleFilter: $moduleFilter,
+            throwOnError: false,
+        );
+
+        $data = $report->toArray();
+        $this->lastReturnValue = $data;
+
+        if ($json) {
+            $this->writeJsonOutput($data, $pretty);
+            return $report->success ? 0 : 1;
+        }
+
+        if (!$report->success) {
+            $this->error(sprintf("Update '%s' failed: %s", $report->updateId, (string) $report->error));
+            return 1;
+        }
+
+        $totalApplied = count($report->appliedCoreMigrations)
+            + count($report->appliedModuleMigrations)
+            + count($report->appliedAppMigrations);
+
+        $this->success(sprintf(
+            "Update '%s' completed (applied %d migration(s)%s).",
+            $report->updateId,
+            $totalApplied,
+            $report->backup !== null ? ', backup: ' . $report->backup->backupId : '',
+        ));
+
+        return 0;
+    }
+
+    /**
+     * @param list<string> $args
+     */
+    private function handleUpdateDowngradeCommand(array $args): int
+    {
+        $json = in_array('--json', $args, true);
+        $pretty = in_array('--pretty', $args, true);
+        $updateId = null;
+        $steps = null;
+        $restoreFiles = false;
+        $restoreDb = false;
+        $moduleFilter = null;
+
+        foreach ($args as $arg) {
+            if (str_starts_with($arg, '--id=')) {
+                $updateId = substr($arg, 5);
+            } elseif (str_starts_with($arg, '--steps=')) {
+                $steps = max(1, (int) substr($arg, 8));
+            } elseif ($arg === '--restore-files') {
+                $restoreFiles = true;
+            } elseif ($arg === '--restore-db') {
+                $restoreDb = true;
+            } elseif (str_starts_with($arg, '--module=')) {
+                $moduleFilter = substr($arg, 9);
+            } elseif (!str_starts_with($arg, '--') && $updateId === null) {
+                $updateId = $arg;
+            }
+        }
+
+        $report = $this->createUpdateManager()->downgrade(
+            updateId: $updateId,
+            steps: $steps,
+            restoreFilesFromBackup: $restoreFiles,
+            restoreDatabaseDump: $restoreDb,
+            moduleFilter: $moduleFilter,
+        );
+
+        $data = $report->toArray();
+        $this->lastReturnValue = $data;
+
+        if ($json) {
+            $this->writeJsonOutput($data, $pretty);
+            return 0;
+        }
+
+        $totalRolledBack = count($report->rolledBackCoreAndAppMigrations) + count($report->rolledBackModuleMigrations);
+        $this->success(sprintf(
+            "Downgrade '%s' completed (rolled back %d migration(s), restored %d file(s)%s).",
+            $report->updateId,
+            $totalRolledBack,
+            count($report->restoredFiles),
+            $report->databaseRestored ? ', SQL dump restored' : '',
+        ));
+
+        return 0;
+    }
+
+    /**
+     * @param list<string> $args
+     */
+    private function handleUpdateCheckpointsCommand(array $args): int
+    {
+        $checkpoints = $this->createUpdateManager()->listCheckpoints();
+        $serialized = array_map(static fn(UpdateCheckpoint $cp): array => $cp->toArray(), $checkpoints);
+        $this->lastReturnValue = $serialized;
+
+        if (in_array('--json', $args, true)) {
+            $this->writeJsonOutput($serialized, in_array('--pretty', $args, true));
+            return 0;
+        }
+
+        if ($checkpoints === []) {
+            $this->info('No update checkpoints recorded.');
+            return 0;
+        }
+
+        $rows = [];
+        foreach ($checkpoints as $cp) {
+            $rows[] = [
+                $cp->updateId,
+                $cp->fromVersion . ' -> ' . $cp->toVersion,
+                strtoupper($cp->status),
+                (string) $cp->totalAppliedCount(),
+                $cp->backupId ?? '-',
+                $cp->updatedAtUtc,
+            ];
+        }
+        $this->table(['Update ID', 'Versions', 'Status', 'Migrations', 'Backup ID', 'Updated UTC'], $rows);
+
+        return 0;
+    }
+
+    /**
+     * @param list<string> $args
+     */
+    private function handleBackupCreateCommand(array $args): int
+    {
+        $json = in_array('--json', $args, true);
+        $pretty = in_array('--pretty', $args, true);
+        $profile = null;
+        $extraPaths = [];
+        $withDbDump = null;
+        $encrypt = null;
+        $label = '';
+
+        foreach ($args as $arg) {
+            if (str_starts_with($arg, '--profile=')) {
+                $profile = substr($arg, 10);
+            } elseif (str_starts_with($arg, '--path=')) {
+                $parts = array_filter(array_map(trim(...), explode(',', substr($arg, 7))), static fn(string $p): bool => $p !== '');
+                $extraPaths = [...$extraPaths, ...array_values($parts)];
+            } elseif ($arg === '--with-db-dump') {
+                $withDbDump = true;
+            } elseif ($arg === '--encrypt') {
+                $encrypt = true;
+            } elseif ($arg === '--no-encrypt') {
+                $encrypt = false;
+            } elseif (str_starts_with($arg, '--label=')) {
+                $label = substr($arg, 8);
+            }
+        }
+
+        $manifest = $this->createUpdateManager()->createBackup(
+            profile: $profile,
+            extraPaths: $extraPaths,
+            includeDatabaseDump: $withDbDump,
+            encrypt: $encrypt,
+            label: $label,
+        );
+
+        $data = $manifest->toArray();
+        $this->lastReturnValue = $data;
+
+        if ($json) {
+            $this->writeJsonOutput($data, $pretty);
+            return 0;
+        }
+
+        $this->success(sprintf(
+            "Created backup '%s' (%s, %d file(s), %d bytes%s).",
+            $manifest->backupId,
+            $manifest->profile->value,
+            $manifest->filesCount(),
+            $manifest->archiveSizeBytes,
+            $manifest->encrypted ? ', AEAD encrypted' : '',
+        ));
+
+        return 0;
+    }
+
+    /**
+     * @param list<string> $args
+     */
+    private function handleBackupListCommand(array $args): int
+    {
+        $backups = $this->createUpdateManager()->listBackups();
+        $serialized = array_map(static fn(BackupManifest $m): array => $m->toArray(), $backups);
+        $this->lastReturnValue = $serialized;
+
+        if (in_array('--json', $args, true)) {
+            $this->writeJsonOutput($serialized, in_array('--pretty', $args, true));
+            return 0;
+        }
+
+        if ($backups === []) {
+            $this->info('No backup archives found in runtime/backups.');
+            return 0;
+        }
+
+        $rows = [];
+        foreach ($backups as $m) {
+            $rows[] = [
+                $m->backupId,
+                $m->profile->value,
+                (string) $m->filesCount(),
+                $m->databaseDumpIncluded ? 'yes' : 'no',
+                $m->encrypted ? $m->cipher : 'plain',
+                (string) $m->archiveSizeBytes . ' B',
+                $m->createdAtUtc,
+            ];
+        }
+        $this->table(['Backup ID', 'Profile', 'Files', 'DB Dump', 'Encryption', 'Size', 'Created UTC'], $rows);
+
+        return 0;
+    }
+
+    /**
+     * @param list<string> $args
+     */
+    private function handleBackupVerifyCommand(array $args): int
+    {
+        $backupId = null;
+        foreach ($args as $arg) {
+            if (!str_starts_with($arg, '--')) {
+                $backupId = $arg;
+                break;
+            }
+        }
+
+        if ($backupId === null || trim($backupId) === '') {
+            throw new InvalidArgumentException('Usage: backup:verify <backupId> [--json]');
+        }
+
+        $ok = $this->createUpdateManager()->verifyBackup($backupId);
+        $payload = ['backupId' => $backupId, 'verified' => $ok];
+        $this->lastReturnValue = $payload;
+
+        if (in_array('--json', $args, true)) {
+            $this->writeJsonOutput($payload, in_array('--pretty', $args, true));
+            return $ok ? 0 : 1;
+        }
+
+        if ($ok) {
+            $this->success("Backup '{$backupId}' passed SHA-256 and archive integrity verification.");
+            return 0;
+        }
+
+        $this->error("Backup '{$backupId}' FAILED integrity verification!");
+        return 1;
+    }
+
+    /**
+     * @param list<string> $args
+     */
+    private function handleBackupRestoreCommand(array $args): int
+    {
+        $json = in_array('--json', $args, true);
+        $pretty = in_array('--pretty', $args, true);
+        $backupId = null;
+        $withDb = false;
+        $onlyPaths = [];
+        $targetRoot = null;
+
+        foreach ($args as $arg) {
+            if ($arg === '--with-db') {
+                $withDb = true;
+            } elseif (str_starts_with($arg, '--only=')) {
+                $parts = array_filter(array_map(trim(...), explode(',', substr($arg, 7))), static fn(string $p): bool => $p !== '');
+                $onlyPaths = [...$onlyPaths, ...array_values($parts)];
+            } elseif (str_starts_with($arg, '--target=')) {
+                $targetRoot = substr($arg, 9);
+            } elseif (!str_starts_with($arg, '--') && $backupId === null) {
+                $backupId = $arg;
+            }
+        }
+
+        if ($backupId === null || trim($backupId) === '') {
+            throw new InvalidArgumentException('Usage: backup:restore <backupId> [--with-db] [--only=config,.env] [--target=dir] [--json]');
+        }
+
+        $report = $this->createUpdateManager()->restoreBackup(
+            backupId: $backupId,
+            targetRoot: $targetRoot,
+            restoreDatabase: $withDb,
+            onlyPaths: $onlyPaths,
+        );
+
+        $data = $report->toArray();
+        $this->lastReturnValue = $data;
+
+        if ($json) {
+            $this->writeJsonOutput($data, $pretty);
+            return 0;
+        }
+
+        $this->success(sprintf(
+            "Restored %d file(s) from backup '%s'%s.",
+            count($report->restoredFiles),
+            $backupId,
+            $report->databaseRestored ? ' (including SQL database dump)' : '',
+        ));
+
+        return 0;
+    }
+
+    /**
+     * @param list<string> $args
+     */
+    private function handleBackupPruneCommand(array $args): int
+    {
+        $keep = null;
+        foreach ($args as $arg) {
+            if (str_starts_with($arg, '--keep=')) {
+                $keep = max(1, (int) substr($arg, 7));
+            }
+        }
+
+        $deleted = $this->createUpdateManager()->pruneBackups($keep);
+        $payload = ['deleted' => $deleted, 'deletedCount' => count($deleted)];
+        $this->lastReturnValue = $payload;
+
+        if (in_array('--json', $args, true)) {
+            $this->writeJsonOutput($payload, in_array('--pretty', $args, true));
+            return 0;
+        }
+
+        $this->success(sprintf('Pruned %d old backup archive(s).', count($deleted)));
+        return 0;
     }
 
     /**

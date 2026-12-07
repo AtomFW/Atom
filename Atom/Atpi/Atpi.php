@@ -207,9 +207,17 @@ final class Atpi
     /**
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
      */
+    public function head(string $path, callable|array $handler): self
+    {
+        return $this->registerRoute(['head'], $path, $handler);
+    }
+
+    /**
+     * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
+     */
     public function any(string $path, callable|array $handler): self
     {
-        return $this->registerRoute(['get', 'post', 'put', 'patch', 'delete'], $path, $handler);
+        return $this->registerRoute(['get', 'post', 'put', 'patch', 'delete', 'head'], $path, $handler);
     }
 
     /**
@@ -374,7 +382,7 @@ final class Atpi
             return \is_string($value) ? $value : '';
         }
 
-        if ($response->getHttpStatus()?->isEmptyBody() === true) {
+        if ($response->getHttpStatus()?->isEmptyBody() === true || $request->isHead()) {
             return '';
         }
 
@@ -567,6 +575,7 @@ final class Atpi
                 'put' => $this->router->put($fullUrl, $wrapped),
                 'patch' => $this->router->patch($fullUrl, $wrapped),
                 'delete' => $this->router->delete($fullUrl, $wrapped),
+                'head' => $this->router->head($fullUrl, $wrapped),
                 default => null,
             };
         }

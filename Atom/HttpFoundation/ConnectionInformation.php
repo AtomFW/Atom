@@ -127,18 +127,28 @@ final class ConnectionInformation
      */
     private function normalizeWhichBrowser(WhichBrowserParser $parser): array
     {
-        $browserVersion = $parser->browser->version->value ?? $parser->browser->version->toString();
-        $osVersion = $parser->os->version->value ?? $parser->os->version->toString();
+        $browserVersionObj = $parser->browser->version ?? null;
+        $osVersionObj = $parser->os->version ?? null;
+
+        $browserVersion = (string) ($browserVersionObj?->value ?? $browserVersionObj?->toString() ?? '');
+        $osVersion = (string) ($osVersionObj?->value ?? $osVersionObj?->toString() ?? '');
+
+        $browserName = (string) ($parser->browser->name ?? '');
+        $browserType = (string) ($parser->browser->type ?? '');
+        $platform = (string) ($parser->os->name ?? '');
+        $engine = (string) ($parser->engine->name ?? '');
+        $deviceType = (string) ($parser->device->type ?? '');
+        $deviceModel = (string) ($parser->device->model ?? '');
 
         return [
-            'browserName' => $parser->browser->name !== '' ? $parser->browser->name : null,
-            'browserType' => $parser->browser->type !== '' ? $parser->browser->type : null,
+            'browserName' => $browserName !== '' ? $browserName : null,
+            'browserType' => $browserType !== '' ? $browserType : null,
             'browserVersion' => $browserVersion !== '' ? $browserVersion : null,
-            'platform' => $parser->os->name !== '' ? $parser->os->name : null,
+            'platform' => $platform !== '' ? $platform : null,
             'osVersion' => $osVersion !== '' ? $osVersion : null,
-            'engine' => $parser->engine->name !== '' ? $parser->engine->name : null,
-            'deviceType' => $parser->device->type !== '' ? $parser->device->type : null,
-            'deviceModel' => $parser->device->model !== '' ? $parser->device->model : null,
+            'engine' => $engine !== '' ? $engine : null,
+            'deviceType' => $deviceType !== '' ? $deviceType : null,
+            'deviceModel' => $deviceModel !== '' ? $deviceModel : null,
             'isBot' => $parser->isType('bot'),
             'isMobile' => $parser->isType('mobile'),
             'isTablet' => $parser->isType('tablet'),

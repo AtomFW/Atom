@@ -1,2 +1,2 @@
 ALTER TABLE `{{prefix}}connections_banned`
-    DROP FOREIGN KEY `connections_banned_ibfk_2`;
+    DROP FOREIGN KEY `{{prefix}}connections_banned_ibfk_2`;

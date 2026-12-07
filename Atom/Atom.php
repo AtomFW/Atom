@@ -201,6 +201,7 @@ class Atom
             'maxTraceMessageBytes' => (int) ($traceCfg['maxMessageBytes'] ?? 2048),
             'projectRoot' => self::$ROOT_DIR,
             'agentLog' => $agentLogCfg,
+            'databaseConfig' => \is_array($dbConfig) ? $dbConfig : [],
         ]);
 
         self::$ROOT_URI = (string) ($appConfig['uri'] ?? '');
@@ -246,13 +247,12 @@ class Atom
 
         $canDeferPostResponse = $this->runtime->canReturnResponseAndContinue();
 
-        $this->cacheAtom = new CacheWrapper();
+        $this->cacheAtom = new CacheWrapper(logger: $this->log);
         $this->cacheAtom->initFilesystemAdapter(
             ($cacheConfig['prefix'] ?? 'atom_') . 'atom',
             1000,
             $cacheConfig['driver']['path'] ?? (self::$ROOT_DIR . 'runtime/cache'),
         );
-        $this->cacheAtom->setLogger($this->log);
 
         $this->datetime = new DateTime();
         $this->datetime::setGlobalDefine((object) [
@@ -277,6 +277,7 @@ class Atom
             $this->connectionInformation = new ConnectionInformation(
                 cache: $this->cacheAtom,
                 logger: $this->log,
+                userAgent: $this->request->getUserAgent(),
                 extends: (bool) ($appConfig['connectionInformation']['extension'] ?? false),
             );
         }
@@ -597,6 +598,31 @@ class Atom
     }
 
     /**
+     * Returns the core PSR-6 / PSR-16 `CacheWrapper` instance bound to this kernel.
+     */
+    public function getCache(): CacheWrapper
+    {
+        if (!isset($this->cacheAtom)) {
+            $this->cacheAtom = new CacheWrapper(logger: $this->log ?? null);
+            $this->cacheAtom->initFilesystemAdapter(
+                'atom_atom',
+                1000,
+                (self::$ROOT_DIR !== '' ? \rtrim(self::$ROOT_DIR, '/\\') . \DIRECTORY_SEPARATOR : '') . 'runtime/cache',
+            );
+        }
+
+        return $this->cacheAtom;
+    }
+
+    /**
+     * Alias for `getCache()` returning the default `CacheWrapper` instance of the kernel.
+     */
+    public function cache(): CacheWrapper
+    {
+        return $this->getCache();
+    }
+
+    /**
      * @template T
      * @param callable(): T $task
      * @return QueuedAsyncEvent<T>
@@ -823,7 +849,7 @@ class Atom
             }
         }
 
-        return $finalOutput;
+        return $this->request->isHead() ? '' : $finalOutput;
     }
 
     /**

@@ -17,6 +17,6 @@ CREATE TABLE IF NOT EXISTS `{{prefix}}cron_tasks` (
     `lock_owner` varchar(120) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL COMMENT 'worker/node holding active lease',
     `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-    UNIQUE KEY `uniq_cron_tasks_name` (`name`),
-    KEY `idx_cron_tasks_enabled_due` (`enabled`, `next_due_at`)
+    UNIQUE KEY `{{prefix}}uniq_cron_tasks_name` (`name`),
+    KEY `{{prefix}}idx_cron_tasks_enabled_due` (`enabled`, `next_due_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin COMMENT='Scheduled cron tasks managed by Atom CronScheduler';

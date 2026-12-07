@@ -1,2 +1,2 @@
 ALTER TABLE `{{prefix}}system_events`
-    DROP FOREIGN KEY `system_events_ibfk_1`;
+    DROP FOREIGN KEY `{{prefix}}system_events_ibfk_1`;

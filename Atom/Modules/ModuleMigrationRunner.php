@@ -8,28 +8,6 @@ use PDO;
 use ReflectionClass;
 use RuntimeException;
 
-use function array_keys;
-use function array_reverse;
-use function array_slice;
-use function clamp;
-use function count;
-use function file_get_contents;
-use function gmdate;
-use function hash;
-use function is_dir;
-use function is_file;
-use function ksort;
-use function pathinfo;
-use function preg_match;
-use function preg_replace;
-use function preg_split;
-use function scandir;
-use function str_ends_with;
-use function str_replace;
-use function strtolower;
-use function substr;
-use function trim;
-
 /**
  * Executes and rolls back SQL (`up`/`down`) and PHP migrations located inside
  * `Atom/Modules/<ModuleName>/migration` (or `migrations`).
@@ -39,18 +17,22 @@ final readonly class ModuleMigrationRunner
     private string $safePrefix;
     private string $modulesBaseDir;
     private string $domainUri;
+    private string $serverAddress;
 
     public function __construct(
         private PDO $pdo,
         string $tablePrefix = '',
         ?string $modulesBaseDir = null,
         string $domainUri = 'http://localhost',
+        string $serverAddress = '127.0.0.1',
     ) {
-        $this->safePrefix = preg_replace('/[^a-zA-Z0-9_]/', '', $tablePrefix) ?? '';
+        $this->safePrefix = \preg_replace('/[^a-zA-Z0-9_]/', '', $tablePrefix) ?? '';
         $this->modulesBaseDir = $modulesBaseDir !== null
             ? \rtrim($modulesBaseDir, '/\\')
             : __DIR__;
         $this->domainUri = $domainUri;
+        $trimmedIp = \trim($serverAddress);
+        $this->serverAddress = \filter_var($trimmedIp, \FILTER_VALIDATE_IP) !== false ? $trimmedIp : '127.0.0.1';
     }
 
     public function tableName(): string
@@ -64,9 +46,8 @@ final readonly class ModuleMigrationRunner
     public function ensureMigrationsTable(): void
     {
         $table = $this->tableName();
-        $driver = strtolower((string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME));
 
-        if ($driver === 'sqlite') {
+        if ($this->isSqlite()) {
             $this->pdo->exec("
                 CREATE TABLE IF NOT EXISTS \"{$table}\" (
                     \"id\" INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -116,11 +97,11 @@ final readonly class ModuleMigrationRunner
         }
 
         if ($steps !== null) {
-            $maxSteps = clamp($steps, 1, 100_000);
-            $pendingQueue = array_slice($pendingQueue, 0, $maxSteps);
+            $maxSteps = \clamp($steps, 1, 100_000);
+            $pendingQueue = \array_slice($pendingQueue, 0, $maxSteps);
         }
 
-        $total = count($pendingQueue);
+        $total = \count($pendingQueue);
         $appliedLabels = [];
 
         foreach ($pendingQueue as $idx => [$mod, $name, $spec]) {
@@ -146,12 +127,12 @@ final readonly class ModuleMigrationRunner
     public function migrateDown(?string $moduleName = null, int $steps = 1, ?callable $onProgress = null): array
     {
         $this->ensureMigrationsTable();
-        $safeSteps = clamp($steps, 1, 100_000);
+        $safeSteps = \clamp($steps, 1, 100_000);
 
         $appliedRows = $this->fetchAppliedHistoryDesc($moduleName !== null ? $this->sanitizeModuleName($moduleName) : null);
-        $toRollback = array_slice($appliedRows, 0, $safeSteps);
+        $toRollback = \array_slice($appliedRows, 0, $safeSteps);
 
-        $total = count($toRollback);
+        $total = \count($toRollback);
         $rolledBack = [];
 
         foreach ($toRollback as $idx => $row) {
@@ -191,7 +172,7 @@ final readonly class ModuleMigrationRunner
             return [];
         }
 
-        $total = count($moduleMigrationLabels);
+        $total = \count($moduleMigrationLabels);
         $rolledBack = [];
 
         foreach ($moduleMigrationLabels as $idx => $rawLabel) {
@@ -233,7 +214,7 @@ final readonly class ModuleMigrationRunner
     {
         $this->ensureMigrationsTable();
         $desc = $this->fetchAppliedHistoryDesc($moduleName !== null ? $this->sanitizeModuleName($moduleName) : null);
-        $asc = array_reverse($desc);
+        $asc = \array_reverse($desc);
 
         return \array_map(
             static fn(array $r): string => $r['module'] . ':' . $r['migration'],
@@ -256,7 +237,7 @@ final readonly class ModuleMigrationRunner
             $available = $this->discoverModuleMigrations($mod);
             $applied = $this->getAppliedMap($mod);
 
-            foreach (array_keys($available) as $name) {
+            foreach (\array_keys($available) as $name) {
                 $rows[] = [
                     'module' => $mod,
                     'migration' => $name,
@@ -287,7 +268,7 @@ final readonly class ModuleMigrationRunner
             return [];
         }
 
-        $entries = scandir($migrationDir);
+        $entries = \scandir($migrationDir);
         if ($entries === false) {
             return [];
         }
@@ -301,56 +282,56 @@ final readonly class ModuleMigrationRunner
             }
 
             $fullPath = $migrationDir . \DIRECTORY_SEPARATOR . $entry;
-            if (!is_file($fullPath)) {
+            if (!\is_file($fullPath)) {
                 continue;
             }
 
-            if (str_ends_with($entry, '.up.sql')) {
-                $baseName = substr($entry, 0, -7);
+            if (\str_ends_with($entry, '.up.sql')) {
+                $baseName = \substr($entry, 0, -7);
                 $sql = $this->readFileStrict($fullPath);
                 $existing = $migrations[$baseName] ?? ['upSql' => null, 'downSql' => null, 'phpFile' => null, 'hash' => ''];
                 $existing['upSql'] = $sql;
-                $existing['hash'] = hash('sha256', $sql . '|' . ($existing['downSql'] ?? ''));
+                $existing['hash'] = \hash('sha256', $sql . '|' . ($existing['downSql'] ?? ''));
                 $migrations[$baseName] = $existing;
                 continue;
             }
 
-            if (str_ends_with($entry, '.down.sql')) {
-                $baseName = substr($entry, 0, -9);
+            if (\str_ends_with($entry, '.down.sql')) {
+                $baseName = \substr($entry, 0, -9);
                 $sql = $this->readFileStrict($fullPath);
                 $existing = $migrations[$baseName] ?? ['upSql' => null, 'downSql' => null, 'phpFile' => null, 'hash' => ''];
                 $existing['downSql'] = $sql;
-                $existing['hash'] = hash('sha256', ($existing['upSql'] ?? '') . '|' . $sql);
+                $existing['hash'] = \hash('sha256', ($existing['upSql'] ?? '') . '|' . $sql);
                 $migrations[$baseName] = $existing;
                 continue;
             }
 
-            if (str_ends_with($entry, '.sql')) {
-                $baseName = pathinfo($entry, \PATHINFO_FILENAME);
+            if (\str_ends_with($entry, '.sql')) {
+                $baseName = \pathinfo($entry, \PATHINFO_FILENAME);
                 $rawSql = $this->readFileStrict($fullPath);
                 [$upSql, $downSql] = $this->parseCombinedSql($rawSql);
                 $migrations[$baseName] = [
                     'upSql' => $upSql,
                     'downSql' => $downSql,
                     'phpFile' => null,
-                    'hash' => hash('sha256', $rawSql),
+                    'hash' => \hash('sha256', $rawSql),
                 ];
                 continue;
             }
 
-            if (str_ends_with($entry, '.php')) {
-                $baseName = pathinfo($entry, \PATHINFO_FILENAME);
+            if (\str_ends_with($entry, '.php')) {
+                $baseName = \pathinfo($entry, \PATHINFO_FILENAME);
                 $rawPhp = $this->readFileStrict($fullPath);
                 $migrations[$baseName] = [
                     'upSql' => null,
                     'downSql' => null,
                     'phpFile' => $fullPath,
-                    'hash' => hash('sha256', $rawPhp),
+                    'hash' => \hash('sha256', $rawPhp),
                 ];
             }
         }
 
-        ksort($migrations, \SORT_NATURAL);
+        \ksort($migrations, \SORT_NATURAL);
         return $migrations;
     }
 
@@ -359,11 +340,11 @@ final readonly class ModuleMigrationRunner
         $safeModule = $this->sanitizeModuleName($moduleName);
         $base = $this->modulesBaseDir . \DIRECTORY_SEPARATOR . $safeModule . \DIRECTORY_SEPARATOR;
 
-        if (is_dir($base . 'migration')) {
+        if (\is_dir($base . 'migration')) {
             return $base . 'migration';
         }
 
-        if (is_dir($base . 'migrations')) {
+        if (\is_dir($base . 'migrations')) {
             return $base . 'migrations';
         }
 
@@ -375,11 +356,11 @@ final readonly class ModuleMigrationRunner
      */
     private function discoverModulesWithMigrations(): array
     {
-        if (!is_dir($this->modulesBaseDir)) {
+        if (!\is_dir($this->modulesBaseDir)) {
             return [];
         }
 
-        $entries = scandir($this->modulesBaseDir);
+        $entries = \scandir($this->modulesBaseDir);
         if ($entries === false) {
             return [];
         }
@@ -390,7 +371,7 @@ final readonly class ModuleMigrationRunner
                 continue;
             }
             $full = $this->modulesBaseDir . \DIRECTORY_SEPARATOR . $entry;
-            if (is_dir($full) && preg_match('/^[a-zA-Z0-9_\-]+$/', $entry) === 1 && $this->resolveMigrationDirectory($entry) !== null) {
+            if (\is_dir($full) && \preg_match('/^[a-zA-Z0-9_\-]+$/', $entry) === 1 && $this->resolveMigrationDirectory($entry) !== null) {
                 $modules[] = $entry;
             }
         }
@@ -413,7 +394,7 @@ final readonly class ModuleMigrationRunner
             return;
         }
 
-        if ($spec['upSql'] === null || trim($spec['upSql']) === '') {
+        if ($spec['upSql'] === null || \trim($spec['upSql']) === '') {
             throw new RuntimeException("Module migration '{$moduleName}:{$migrationName}' has no UP SQL statements.");
         }
 
@@ -434,7 +415,7 @@ final readonly class ModuleMigrationRunner
             return;
         }
 
-        if ($spec['downSql'] === null || trim($spec['downSql']) === '') {
+        if ($spec['downSql'] === null || \trim($spec['downSql']) === '') {
             throw new RuntimeException("Module migration '{$moduleName}:{$migrationName}' does not have downgrade SQL (.down.sql or -- @down).");
         }
 
@@ -443,19 +424,191 @@ final readonly class ModuleMigrationRunner
 
     private function executeSqlBatch(string $sqlBatch): void
     {
-        $statements = preg_split('/;\s*(?:\r?\n|$)/', trim($sqlBatch)) ?: [];
+        $statements = \preg_split('/;\s*(?:\r?\n|$)/', \trim($sqlBatch)) ?: [];
+        $isSqlite = $this->isSqlite();
+
         foreach ($statements as $statement) {
-            $trimmed = trim($statement);
+            $trimmed = \trim($statement);
             if ($trimmed === '') {
                 continue;
             }
-            $this->pdo->exec($trimmed);
+
+            if ($isSqlite) {
+                foreach ($this->adaptStatementsForSqlite($trimmed) as $sqliteStmt) {
+                    if ($sqliteStmt !== '') {
+                        $this->pdo->exec($sqliteStmt);
+                    }
+                }
+                continue;
+            }
+
+            $mysqlStmt = $this->adaptStatementForMysql($trimmed);
+            if ($mysqlStmt !== null && $mysqlStmt !== '') {
+                $this->pdo->exec($mysqlStmt);
+            }
         }
+    }
+
+    /**
+     * Translates MySQL 8.4+ DDL/DML constructs into equivalent SQLite statements when running
+     * module migrations against in-memory or local SQLite databases.
+     *
+     * @return list<string>
+     */
+    private function adaptStatementsForSqlite(string $statement): array
+    {
+        if (\preg_match('/^\s*ALTER\s+TABLE\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s+([\s\S]+)$/i', $statement, $alterMatch) === 1) {
+            $tableName = $alterMatch[1];
+            $clausesBody = \trim($alterMatch[2]);
+
+            if (\preg_match('/^\s*(?:ADD\s+(?:UNIQUE\s+)?KEY|DROP\s+KEY)\b/i', $clausesBody) === 1) {
+                $converted = [];
+                $parts = \preg_split('/,\s*(?=(?:ADD\s+(?:UNIQUE\s+)?KEY|DROP\s+KEY)\b)/i', $clausesBody) ?: [];
+                foreach ($parts as $part) {
+                    $cleanPart = \trim($part);
+                    if (\preg_match('/^ADD\s+(UNIQUE\s+)?KEY\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s*\(([^()]+)\)$/i', $cleanPart, $addKeyMatch) === 1) {
+                        $uniqueKw = \trim($addKeyMatch[1]) !== '' ? 'UNIQUE ' : '';
+                        $idxName = $addKeyMatch[2];
+                        $cols = $addKeyMatch[3];
+                        $converted[] = "CREATE {$uniqueKw}INDEX IF NOT EXISTS \"{$idxName}\" ON \"{$tableName}\" ({$cols})";
+                    } elseif (\preg_match('/^DROP\s+KEY\s+[`"]?([a-zA-Z0-9_]+)[`"]?$/i', $cleanPart, $dropKeyMatch) === 1) {
+                        $idxName = $dropKeyMatch[1];
+                        $converted[] = "DROP INDEX IF EXISTS \"{$idxName}\"";
+                    }
+                }
+
+                if ($converted !== []) {
+                    return $converted;
+                }
+            }
+        }
+
+        $postStatements = [];
+        $adapted = $statement;
+
+        if (\preg_match('/^\s*CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s*\(/i', $adapted, $createMatch) === 1) {
+            $tableName = $createMatch[1];
+
+            $adapted = \preg_replace_callback(
+                '/,\s*KEY\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s*\(([^()]+)\)/i',
+                static function (array $m) use ($tableName, &$postStatements): string {
+                    $idxName = $m[1];
+                    $cols = $m[2];
+                    $postStatements[] = "CREATE INDEX IF NOT EXISTS \"{$idxName}\" ON \"{$tableName}\" ({$cols})";
+                    return '';
+                },
+                $adapted,
+            ) ?? $adapted;
+
+            $adapted = \preg_replace(
+                '/UNIQUE\s+KEY\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s*\(([^()]+)\)/i',
+                'CONSTRAINT "$1" UNIQUE ($2)',
+                $adapted,
+            ) ?? $adapted;
+
+            $adapted = \preg_replace(
+                '/([`"]?[a-zA-Z0-9_]+[`"]?)\s+(?:BIGINT|INT|INTEGER|MEDIUMINT|SMALLINT)(?:\s+UNSIGNED)?(?:\s+NOT\s+NULL)?\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/i',
+                '$1 INTEGER PRIMARY KEY AUTOINCREMENT',
+                $adapted,
+            ) ?? $adapted;
+
+            $adapted = \preg_replace('/\bUNSIGNED\b/i', '', $adapted) ?? $adapted;
+            $adapted = \preg_replace('/\s+CHARACTER\s+SET\s+[a-zA-Z0-9_]+/i', '', $adapted) ?? $adapted;
+            $adapted = \preg_replace('/\s+COLLATE\s+[a-zA-Z0-9_]+/i', '', $adapted) ?? $adapted;
+            $adapted = \preg_replace('/\s+COMMENT\s+\'(?:\'\'|[^\'])*\'/i', '', $adapted) ?? $adapted;
+            $adapted = \preg_replace('/\s+ON\s+UPDATE\s+CURRENT_TIMESTAMP(?:\(\d+\))?/i', '', $adapted) ?? $adapted;
+            $adapted = \preg_replace('/\bCURRENT_TIMESTAMP\(\d+\)/i', 'CURRENT_TIMESTAMP', $adapted) ?? $adapted;
+            $adapted = \preg_replace('/\bDATETIME\(\d+\)/i', 'DATETIME', $adapted) ?? $adapted;
+            $adapted = \preg_replace(
+                '/DEFAULT\s*\(\s*UUID_TO_BIN\s*\(\s*UUID\s*\(\s*\)(?:\s*,\s*\d+)?\s*\)\s*\)/i',
+                'DEFAULT (randomblob(16))',
+                $adapted,
+            ) ?? $adapted;
+            $adapted = \preg_replace('/\)\s*ENGINE\s*=\s*[a-zA-Z0-9_]+[\s\S]*$/i', ')', $adapted) ?? $adapted;
+        } else {
+            $adapted = \preg_replace(
+                '/\bUUID_TO_BIN\s*\(\s*UUID\s*\(\s*\)(?:\s*,\s*\d+)?\s*\)/i',
+                'randomblob(16)',
+                $adapted,
+            ) ?? $adapted;
+        }
+
+        return [\trim($adapted), ...$postStatements];
+    }
+
+    /**
+     * Normalizes portable/SQLite DDL constructs when executing against MySQL 8.4+ / MariaDB.
+     */
+    private function adaptStatementForMysql(string $statement): ?string
+    {
+        if (\preg_match(
+            '/^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s+ON\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s*\(([\s\S]+)\)\s*$/i',
+            $statement,
+            $idxMatch,
+        ) === 1) {
+            $uniqueKw = \trim($idxMatch[1]) !== '' ? 'UNIQUE ' : '';
+            $idxName = $idxMatch[2];
+            $tableName = $idxMatch[3];
+            $cols = $idxMatch[4];
+
+            if ($this->mysqlIndexExists($tableName, $idxName)) {
+                return null;
+            }
+
+            return "CREATE {$uniqueKw}INDEX `{$idxName}` ON `{$tableName}` ({$cols})";
+        }
+
+        if (\preg_match(
+            '/^\s*DROP\s+INDEX\s+IF\s+EXISTS\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s+ON\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s*$/i',
+            $statement,
+            $dropMatch,
+        ) === 1) {
+            $idxName = $dropMatch[1];
+            $tableName = $dropMatch[2];
+
+            if (!$this->mysqlIndexExists($tableName, $idxName)) {
+                return null;
+            }
+
+            return "DROP INDEX `{$idxName}` ON `{$tableName}`";
+        }
+
+        return \preg_replace(
+            '/\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b/i',
+            'BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY',
+            $statement,
+        ) ?? $statement;
+    }
+
+    private function mysqlIndexExists(string $tableName, string $indexName): bool
+    {
+        $stmt = $this->pdo->prepare('
+            SELECT COUNT(*)
+            FROM information_schema.STATISTICS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = :table
+              AND INDEX_NAME = :idx
+        ');
+        $stmt->execute([
+            'table' => $tableName,
+            'idx' => $indexName,
+        ]);
+
+        try {
+            return (int) $stmt->fetchColumn() > 0;
+        } finally {
+            $stmt->closeCursor();
+        }
+    }
+
+    private function isSqlite(): bool
+    {
+        return \strtolower((string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME)) === 'sqlite';
     }
 
     private function adaptSql(string $sql, string $moduleName): string
     {
-        return str_replace(
+        return \str_replace(
             [
                 '{{prefix}}',
                 '{{module}}',
@@ -468,13 +621,13 @@ final readonly class ModuleMigrationRunner
             ],
             [
                 $this->safePrefix,
-                strtolower($moduleName),
-                gmdate('Y-m-d H:i:s'),
+                \strtolower($moduleName),
+                \gmdate('Y-m-d H:i:s'),
                 $this->domainUri,
                 (string) (\gethostname() ?: 'localhost'),
                 \php_uname('s'),
                 \php_uname('r'),
-                (string) ($_SERVER['SERVER_ADDR'] ?? '127.0.0.1'),
+                $this->serverAddress,
             ],
             $sql,
         );
@@ -485,17 +638,17 @@ final readonly class ModuleMigrationRunner
      */
     private function parseCombinedSql(string $rawSql): array
     {
-        if (preg_match('/^\s*--\s*@down\b/im', $rawSql, $downMatch, \PREG_OFFSET_CAPTURE) === 1) {
+        if (\preg_match('/^\s*--\s*@down\b/im', $rawSql, $downMatch, \PREG_OFFSET_CAPTURE) === 1) {
             $downOffset = $downMatch[0][1];
-            $upPart = substr($rawSql, 0, $downOffset);
-            $downPart = substr($rawSql, $downOffset + \strlen($downMatch[0][0]));
-            $upClean = preg_replace('/^\s*--\s*@up\b[^\r\n]*\r?\n?/im', '', $upPart) ?? $upPart;
+            $upPart = \substr($rawSql, 0, $downOffset);
+            $downPart = \substr($rawSql, $downOffset + \strlen($downMatch[0][0]));
+            $upClean = \preg_replace('/^\s*--\s*@up\b[^\r\n]*\r?\n?/im', '', $upPart) ?? $upPart;
 
-            return [trim($upClean), trim($downPart)];
+            return [\trim($upClean), \trim($downPart)];
         }
 
-        $upOnly = preg_replace('/^\s*--\s*@up\b[^\r\n]*\r?\n?/im', '', $rawSql) ?? $rawSql;
-        return [trim($upOnly), null];
+        $upOnly = \preg_replace('/^\s*--\s*@up\b[^\r\n]*\r?\n?/im', '', $rawSql) ?? $rawSql;
+        return [\trim($upOnly), null];
     }
 
     private function instantiatePhpMigration(string $filePath): object
@@ -505,7 +658,7 @@ final readonly class ModuleMigrationRunner
             return $returned;
         }
 
-        $className = pathinfo($filePath, \PATHINFO_FILENAME);
+        $className = \pathinfo($filePath, \PATHINFO_FILENAME);
         if (\class_exists($className)) {
             $ref = new ReflectionClass($className);
             return $ref->newInstance();
@@ -578,7 +731,7 @@ final readonly class ModuleMigrationRunner
             'module' => $moduleName,
             'migration' => $migrationName,
             'hash' => $hash,
-            'applied_at' => gmdate('Y-m-d H:i:s'),
+            'applied_at' => \gmdate('Y-m-d H:i:s'),
         ]);
     }
 
@@ -594,7 +747,7 @@ final readonly class ModuleMigrationRunner
 
     private function readFileStrict(string $path): string
     {
-        $contents = file_get_contents($path);
+        $contents = \file_get_contents($path);
         if ($contents === false) {
             throw new RuntimeException("Failed to read migration file: {$path}");
         }
@@ -604,8 +757,8 @@ final readonly class ModuleMigrationRunner
 
     private function sanitizeModuleName(string $moduleName): string
     {
-        $safe = preg_replace('/[^a-zA-Z0-9_\-]/', '', trim($moduleName)) ?? '';
-        if ($safe === '' || $safe !== trim($moduleName)) {
+        $safe = \preg_replace('/[^a-zA-Z0-9_\-]/', '', \trim($moduleName)) ?? '';
+        if ($safe === '' || $safe !== \trim($moduleName)) {
             throw new RuntimeException("Invalid module name '{$moduleName}'.");
         }
 

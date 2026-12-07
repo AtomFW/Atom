@@ -91,6 +91,31 @@ class LoadEnvironmentVariablesTest extends TestCase
         $this->assertSame($path . '.env', $result);
     }
 
+    public function test_loadHydratesProcessEnvironmentVariablesWithPrecedenceOverDotenv(): void
+    {
+        $tempFile = \dirname(__DIR__, 3) . '/runtime/temp/load_env_override_' . \uniqid() . '.env';
+        if (!\is_dir(\dirname($tempFile))) {
+            \mkdir(\dirname($tempFile), 0777, true);
+        }
+        \file_put_contents($tempFile, "ATOM_TEST_PROC_DB=from_dotenv\nATOM_TEST_ONLY_FILE=from_file\n");
+
+        \putenv('ATOM_TEST_PROC_DB=from_process_env');
+        unset($_ENV['ATOM_TEST_PROC_DB'], $_ENV['ATOM_TEST_ONLY_FILE']);
+
+        try {
+            $this->invokeMethod('load', [$tempFile]);
+
+            $this->assertSame('from_process_env', $_ENV['ATOM_TEST_PROC_DB'] ?? null);
+            $this->assertSame('from_file', $_ENV['ATOM_TEST_ONLY_FILE'] ?? null);
+        } finally {
+            \putenv('ATOM_TEST_PROC_DB');
+            unset($_ENV['ATOM_TEST_PROC_DB'], $_ENV['ATOM_TEST_ONLY_FILE']);
+            if (\is_file($tempFile)) {
+                \unlink($tempFile);
+            }
+        }
+    }
+
     /**
      * Helper method to invoke protected methods
      */

@@ -61,7 +61,7 @@ final class Migrations
 
     public function appMigrationsDir(): string
     {
-        $root = Atom::$ROOT_DIR !== '' ? rtrim(Atom::$ROOT_DIR, '/\\') : \dirname(__DIR__, 2);
+        $root = Atom::$ROOT_DIR !== '' ? \rtrim(Atom::$ROOT_DIR, '/\\') : \dirname(__DIR__, 2);
 
         return $root . \DIRECTORY_SEPARATOR . 'migrations';
     }
@@ -131,9 +131,9 @@ final class Migrations
         $this->assertDatabaseAllowed();
         $this->createMigrationsTable();
 
-        $safeSteps = clamp($steps, 1, 100_000);
+        $safeSteps = \clamp($steps, 1, 100_000);
         $historyDesc = $this->fetchAppliedDesc();
-        $toRollback = array_slice($historyDesc, 0, $safeSteps);
+        $toRollback = \array_slice($historyDesc, 0, $safeSteps);
 
         if ($toRollback === []) {
             return [];
@@ -150,10 +150,16 @@ final class Migrations
                 throw new RuntimeException("Cannot downgrade missing migration '{$name}'.");
             }
 
+            if (!$this->isSqlite() && $this->downTouchesServersTable($name, $catalog[$name])) {
+                $this->dropServerForeignKeyIfExists();
+            }
+
             $this->executeDown($name, $catalog[$name]);
             $this->deleteMigrationRecord($name);
             $rolledBack[] = $name;
         }
+
+        $this->ensureServerForeignKeyIfReady();
 
         return $rolledBack;
     }
@@ -197,11 +203,17 @@ final class Migrations
                 throw new RuntimeException("Cannot downgrade missing migration '{$name}'.");
             }
 
+            if (!$this->isSqlite() && $this->downTouchesServersTable($name, $catalog[$name])) {
+                $this->dropServerForeignKeyIfExists();
+            }
+
             $this->executeDown($name, $catalog[$name]);
             $this->deleteMigrationRecord($name);
             unset($appliedSet[$name]);
             $rolledBack[] = $name;
         }
+
+        $this->ensureServerForeignKeyIfReady();
 
         return $rolledBack;
     }
@@ -271,11 +283,11 @@ final class Migrations
      */
     public function discoverMigrationsInDirectory(string $directory): array
     {
-        if (!is_dir($directory)) {
+        if (!\is_dir($directory)) {
             return [];
         }
 
-        $entries = scandir($directory);
+        $entries = \scandir($directory);
         if ($entries === false) {
             return [];
         }
@@ -289,45 +301,45 @@ final class Migrations
             }
 
             $fullPath = $directory . \DIRECTORY_SEPARATOR . $entry;
-            if (!is_file($fullPath)) {
+            if (!\is_file($fullPath)) {
                 continue;
             }
 
-            if (str_ends_with($entry, '.up.sql')) {
-                $baseName = substr($entry, 0, -7);
+            if (\str_ends_with($entry, '.up.sql')) {
+                $baseName = \substr($entry, 0, -7);
                 $sql = $this->readFileStrict($fullPath);
                 $existing = $discovered[$baseName] ?? ['upSql' => null, 'downSql' => null, 'phpFile' => null, 'hash' => ''];
                 $existing['upSql'] = $sql;
-                $existing['hash'] = hash('sha512/256', $sql . '|' . ($existing['downSql'] ?? ''));
+                $existing['hash'] = \hash('sha512/256', $sql . '|' . ($existing['downSql'] ?? ''));
                 $discovered[$baseName] = $existing;
                 continue;
             }
 
-            if (str_ends_with($entry, '.down.sql')) {
-                $baseName = substr($entry, 0, -9);
+            if (\str_ends_with($entry, '.down.sql')) {
+                $baseName = \substr($entry, 0, -9);
                 $sql = $this->readFileStrict($fullPath);
                 $existing = $discovered[$baseName] ?? ['upSql' => null, 'downSql' => null, 'phpFile' => null, 'hash' => ''];
                 $existing['downSql'] = $sql;
-                $existing['hash'] = hash('sha512/256', ($existing['upSql'] ?? '') . '|' . $sql);
+                $existing['hash'] = \hash('sha512/256', ($existing['upSql'] ?? '') . '|' . $sql);
                 $discovered[$baseName] = $existing;
                 continue;
             }
 
-            if (str_ends_with($entry, '.sql')) {
-                $baseName = pathinfo($entry, \PATHINFO_FILENAME);
+            if (\str_ends_with($entry, '.sql')) {
+                $baseName = \pathinfo($entry, \PATHINFO_FILENAME);
                 $rawSql = $this->readFileStrict($fullPath);
                 [$upSql, $downSql] = $this->parseCombinedSql($rawSql);
                 $discovered[$baseName] = [
                     'upSql' => $upSql,
                     'downSql' => $downSql,
                     'phpFile' => null,
-                    'hash' => hash('sha512/256', $rawSql),
+                    'hash' => \hash('sha512/256', $rawSql),
                 ];
                 continue;
             }
 
-            if (str_ends_with($entry, '.php')) {
-                $fileHash = hash_file('sha512/256', $fullPath);
+            if (\str_ends_with($entry, '.php')) {
+                $fileHash = \hash_file('sha512/256', $fullPath);
                 $discovered[$entry] = [
                     'upSql' => null,
                     'downSql' => null,
@@ -337,7 +349,7 @@ final class Migrations
             }
         }
 
-        ksort($discovered, \SORT_NATURAL);
+        \ksort($discovered, \SORT_NATURAL);
 
         return $discovered;
     }
@@ -347,7 +359,7 @@ final class Migrations
      */
     private function applyDirectoryMigrations(string $migrationsDir, bool $requiredDir): array
     {
-        if (!is_dir($migrationsDir)) {
+        if (!\is_dir($migrationsDir)) {
             if ($requiredDir) {
                 throw new RuntimeException("Migrations directory does not exist: {$migrationsDir}");
             }
@@ -395,14 +407,14 @@ final class Migrations
     {
         if ($spec['phpFile'] !== null) {
             require_once $spec['phpFile'];
-            $className = pathinfo($spec['phpFile'], \PATHINFO_FILENAME);
+            $className = \pathinfo($spec['phpFile'], \PATHINFO_FILENAME);
             $instance = new $className();
             $instance->db = $this;
             $instance->up();
             return;
         }
 
-        if ($spec['upSql'] === null || trim($spec['upSql']) === '') {
+        if ($spec['upSql'] === null || \trim($spec['upSql']) === '') {
             throw new RuntimeException("Migration '{$name}' does not define UP SQL statements.");
         }
 
@@ -416,7 +428,7 @@ final class Migrations
     {
         if ($spec['phpFile'] !== null) {
             require_once $spec['phpFile'];
-            $className = pathinfo($spec['phpFile'], \PATHINFO_FILENAME);
+            $className = \pathinfo($spec['phpFile'], \PATHINFO_FILENAME);
             $instance = new $className();
             $instance->db = $this;
             if (!\method_exists($instance, 'down')) {
@@ -426,7 +438,7 @@ final class Migrations
             return;
         }
 
-        if ($spec['downSql'] === null || trim($spec['downSql']) === '') {
+        if ($spec['downSql'] === null || \trim($spec['downSql']) === '') {
             throw new RuntimeException("SQL migration '{$name}' does not define DOWN SQL statements.");
         }
 
@@ -435,9 +447,9 @@ final class Migrations
 
     private function executeSqlBatch(string $sqlBatch): void
     {
-        $statements = preg_split('/;\s*(?:\r?\n|$)/', trim($sqlBatch)) ?: [];
+        $statements = \preg_split('/;\s*(?:\r?\n|$)/', \trim($sqlBatch)) ?: [];
         foreach ($statements as $statement) {
-            $trimmed = trim($statement);
+            $trimmed = \trim($statement);
             if ($trimmed === '') {
                 continue;
             }
@@ -450,18 +462,18 @@ final class Migrations
      */
     private function parseCombinedSql(string $rawSql): array
     {
-        if (preg_match('/^\s*--\s*@down\b/im', $rawSql, $downMatch, \PREG_OFFSET_CAPTURE) === 1) {
+        if (\preg_match('/^\s*--\s*@down\b/im', $rawSql, $downMatch, \PREG_OFFSET_CAPTURE) === 1) {
             $downOffset = $downMatch[0][1];
-            $upPart = substr($rawSql, 0, $downOffset);
-            $downPart = substr($rawSql, $downOffset + strlen($downMatch[0][0]));
-            $upClean = preg_replace('/^\s*--\s*@up\b[^\r\n]*\r?\n?/im', '', $upPart) ?? $upPart;
+            $upPart = \substr($rawSql, 0, $downOffset);
+            $downPart = \substr($rawSql, $downOffset + \strlen($downMatch[0][0]));
+            $upClean = \preg_replace('/^\s*--\s*@up\b[^\r\n]*\r?\n?/im', '', $upPart) ?? $upPart;
 
-            return [trim($upClean), trim($downPart)];
+            return [\trim($upClean), \trim($downPart)];
         }
 
-        $upOnly = preg_replace('/^\s*--\s*@up\b[^\r\n]*\r?\n?/im', '', $rawSql) ?? $rawSql;
+        $upOnly = \preg_replace('/^\s*--\s*@up\b[^\r\n]*\r?\n?/im', '', $rawSql) ?? $rawSql;
 
-        return [trim($upOnly), null];
+        return [\trim($upOnly), null];
     }
 
     protected function createMigrationsTable(): void
@@ -589,11 +601,23 @@ final class Migrations
             ]);
         }
 
+        $this->ensureServerForeignKeyIfReady();
+    }
+
+    /**
+     * Attaches `migrations.server_id -> servers.id` foreign key on MySQL/MariaDB only once
+     * the `servers` table exists AND contains matching parent rows for all recorded migrations
+     * (including the default server `id = 1` seeded by `at0011_insert_servers`).
+     */
+    private function ensureServerForeignKeyIfReady(): void
+    {
         if ($this->isSqlite()) {
             return;
         }
 
+        $table = $this->migrationsTableName();
         $serversTable = $this->safePrefix() . 'servers';
+
         $serversTableCheck = $this->database->pdo->prepare('
             SELECT COUNT(*)
             FROM information_schema.TABLES
@@ -613,14 +637,15 @@ final class Migrations
 
         $constraintCheck = $this->database->pdo->prepare('
             SELECT COUNT(*)
-            FROM information_schema.TABLE_CONSTRAINTS
-            WHERE CONSTRAINT_SCHEMA = DATABASE()
+            FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = DATABASE()
               AND TABLE_NAME = :table
-              AND CONSTRAINT_NAME = :constraint
+              AND COLUMN_NAME = :column
+              AND REFERENCED_TABLE_NAME IS NOT NULL
         ');
         $constraintCheck->execute([
             'table' => $table,
-            'constraint' => 'migrations_ibfk_1',
+            'column' => 'server_id',
         ]);
         try {
             $hasConstraint = (int) $constraintCheck->fetchColumn() > 0;
@@ -628,11 +653,97 @@ final class Migrations
             $constraintCheck->closeCursor();
         }
 
-        if (!$hasConstraint) {
-            $this->database->pdo->exec(
-                "ALTER TABLE `{$table}` ADD CONSTRAINT `migrations_ibfk_1` FOREIGN KEY (`server_id`) REFERENCES `{$serversTable}` (`id`);"
-            );
+        if ($hasConstraint) {
+            return;
         }
+
+        $defaultServerCheck = $this->database->pdo->prepare("SELECT COUNT(*) FROM `{$serversTable}` WHERE `id` = 1");
+        $defaultServerCheck->execute();
+        try {
+            $hasDefaultServer = (int) $defaultServerCheck->fetchColumn() > 0;
+        } finally {
+            $defaultServerCheck->closeCursor();
+        }
+
+        if (!$hasDefaultServer) {
+            return;
+        }
+
+        $orphanCheck = $this->database->pdo->prepare("
+            SELECT COUNT(*)
+            FROM `{$table}` AS `m`
+            LEFT JOIN `{$serversTable}` AS `s` ON `s`.`id` = `m`.`server_id`
+            WHERE `s`.`id` IS NULL
+        ");
+        $orphanCheck->execute();
+        try {
+            $orphanCount = (int) $orphanCheck->fetchColumn();
+        } finally {
+            $orphanCheck->closeCursor();
+        }
+
+        if ($orphanCount > 0) {
+            return;
+        }
+
+        $constraintName = $this->safePrefix() . 'migrations_ibfk_1';
+        $this->database->pdo->exec(
+            "ALTER TABLE `{$table}` ADD CONSTRAINT `{$constraintName}` FOREIGN KEY (`server_id`) REFERENCES `{$serversTable}` (`id`);"
+        );
+    }
+
+    private function dropServerForeignKeyIfExists(): void
+    {
+        if ($this->isSqlite()) {
+            return;
+        }
+
+        $table = $this->migrationsTableName();
+        $fkQuery = $this->database->pdo->prepare('
+            SELECT CONSTRAINT_NAME
+            FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = :table
+              AND COLUMN_NAME = :column
+              AND REFERENCED_TABLE_NAME IS NOT NULL
+        ');
+        $fkQuery->execute([
+            'table' => $table,
+            'column' => 'server_id',
+        ]);
+
+        $constraintNames = [];
+        try {
+            while (($fkName = $fkQuery->fetchColumn()) !== false) {
+                $safeFk = \preg_replace('/[^a-zA-Z0-9_]/', '', (string) $fkName) ?? '';
+                if ($safeFk !== '') {
+                    $constraintNames[] = $safeFk;
+                }
+            }
+        } finally {
+            $fkQuery->closeCursor();
+        }
+
+        foreach ($constraintNames as $safeFk) {
+            $this->database->pdo->exec("ALTER TABLE `{$table}` DROP FOREIGN KEY `{$safeFk}`;");
+        }
+    }
+
+    /**
+     * @param array{upSql: ?string, downSql: ?string, phpFile: ?string, hash: string} $spec
+     */
+    private function downTouchesServersTable(string $name, array $spec): bool
+    {
+        if ($spec['phpFile'] !== null) {
+            return true;
+        }
+
+        $downSql = $spec['downSql'] ?? '';
+        $serversTable = $this->safePrefix() . 'servers';
+
+        return \str_contains($downSql, '{{prefix}}servers')
+            || \str_contains($downSql, $serversTable)
+            || \str_contains($name, 'servers');
     }
 
     private function deleteMigrationRecord(string $migrationName): void
@@ -653,7 +764,10 @@ final class Migrations
 
     public function adaptMigration(string $sql): string
     {
-        return str_replace(
+        $rawIp = \trim((string) ($this->config['server_addr'] ?? '127.0.0.1'));
+        $safeIp = \filter_var($rawIp, \FILTER_VALIDATE_IP) !== false ? $rawIp : '127.0.0.1';
+
+        return \str_replace(
             [
                 '{{prefix}}',
                 '{{hostname}}',
@@ -665,10 +779,10 @@ final class Migrations
             ],
             [
                 $this->safePrefix(),
-                (string) (gethostname() ?: 'localhost'),
-                php_uname('s'),
-                php_uname('r'),
-                (string) ($this->config['server_addr'] ?? '127.0.0.1'),
+                (string) (\gethostname() ?: 'localhost'),
+                \php_uname('s'),
+                \php_uname('r'),
+                $safeIp,
                 $this->datetime->utc()->now()->format('Y-m-d H:i:s.u'),
                 (string) ($this->config['uri'] ?? 'http://localhost'),
             ],
@@ -685,12 +799,12 @@ final class Migrations
 
     private function isSqlite(): bool
     {
-        return strtolower((string) $this->database->pdo->getAttribute(PDO::ATTR_DRIVER_NAME)) === 'sqlite';
+        return \strtolower((string) $this->database->pdo->getAttribute(PDO::ATTR_DRIVER_NAME)) === 'sqlite';
     }
 
     private function readFileStrict(string $path): string
     {
-        $contents = file_get_contents($path);
+        $contents = \file_get_contents($path);
         if ($contents === false) {
             throw new RuntimeException("Failed to read migration file: {$path}");
         }
@@ -701,7 +815,7 @@ final class Migrations
     private function safePrefix(): string
     {
         $raw = (string) ($this->config['prefix'] ?? '');
-        return preg_replace('/[^a-zA-Z0-9_]/', '', $raw) ?? '';
+        return \preg_replace('/[^a-zA-Z0-9_]/', '', $raw) ?? '';
     }
 
     private function migrationsTableName(): string
@@ -712,7 +826,7 @@ final class Migrations
     private function log(string $message): void
     {
         if (\PHP_SAPI === 'cli' && !\defined('PHPUNIT_COMPOSER_INSTALL')) {
-            \fwrite(\STDOUT, '[' . date('Y-m-d H:i:s') . '] - ' . $message . \PHP_EOL);
+            \fwrite(\STDOUT, '[' . \date('Y-m-d H:i:s') . '] - ' . $message . \PHP_EOL);
         }
     }
 }

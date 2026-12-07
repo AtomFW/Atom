@@ -201,4 +201,109 @@ final class AgentLogAndLogStreamTest extends TestCase
         $this->expectException(ForbiddenException::class);
         $streamModule->handleReadRequest($disabledReq, Response::createIsolated());
     }
+
+    public function testAnonymizesMysqlErrorsDatabaseNamesPasswordsAndDatabaseIps(): void
+    {
+        $rootFolderName = \basename(\str_replace('\\', '/', $this->projectRoot));
+        $dbConfig = [
+            'driver' => [
+                'dsn' => 'mysql:host=10.90.1.25;port=3306;dbname=przechowywanie_vault;charset=utf8mb4',
+                'host' => '10.90.1.25',
+                'dbname' => 'przechowywanie_vault',
+                'user' => 'vault_user',
+                'password' => 'VaultDbPass!999',
+            ],
+            'choices' => [
+                'mysql' => [
+                    'host' => 'mysql-replica.timonix.internal',
+                    'dbname' => $rootFolderName,
+                    'password' => 'ReplicaSecret#777',
+                ],
+            ],
+        ];
+
+        $logger = new T4LOG([
+            'driver' => 'log',
+            'logRootDir' => $this->tempDir . '/',
+            'projectRoot' => $this->projectRoot,
+            'databaseConfig' => $dbConfig,
+            'agentLog' => [
+                'on' => true,
+                'subDir' => 'agent',
+                'format' => 'jsonl',
+                'relativePaths' => true,
+                'anonymizeSensitive' => true,
+                'salt' => 'mysql-anon-salt',
+            ],
+        ]);
+
+        $migrationsFile = $this->projectRoot . \DIRECTORY_SEPARATOR . 'Atom' . \DIRECTORY_SEPARATOR . 'DataBase' . \DIRECTORY_SEPARATOR . 'Migrations.php';
+
+        // 1. Unknown database, FK constraint (`db`.`table`), missing table ('db.table'), Access denied, MySQL IP/IPv6, PDO DSN & constructor password
+        $logger->error("SQLSTATE[HY000] [1049] Unknown database 'newatom_secret_db' in {$migrationsFile}");
+        $logger->error("SQLSTATE[23000]: Integrity constraint violation: 1452 Cannot add or update a child row: a foreign key constraint fails (`newatom_secret_db`.`#sql-1bfc_b`, CONSTRAINT `migrations_ibfk_1` FOREIGN KEY (`server_id`) REFERENCES `servers` (`id`))");
+        $logger->error("SQLSTATE[42S02]: Base table or view not found: 1146 Table 'newatom_secret_db.users' doesn't exist");
+        $logger->error("SQLSTATE[42000] [1044] Access denied for user 'db_admin'@'10.77.88.99' to database 'newatom_secret_db'");
+        $logger->error("SQLSTATE[HY000] [2002] Can't connect to MySQL server on '172.25.10.44:3306' (111) and fallback '[2001:db8:cafe::55]:3306'");
+        $logger->error("Trace #0 PDO->__construct('mysql:host=192.168.40.12;port=3306;dbname=newatom_secret_db;charset=utf8mb4', 'db_admin', 'MyUltraSecretDbPass#2026!')");
+
+        // 2. Unstructured PDOException leaking configured dbname, DB IP, DB host, and DB password + context keys
+        $logger->captureThrowable(
+            new \PDOException('Packet error on 10.90.1.25 / mysql-replica.timonix.internal while querying przechowywanie_vault with VaultDbPass!999 and ReplicaSecret#777'),
+            'database',
+            [
+                'dbname' => 'newatom_secret_db',
+                'db_host' => '10.77.88.99',
+                'db_password' => 'InlineCtxPass!123',
+                'database_active' => true,
+            ],
+        );
+
+        $agentPath = $logger->getCurrentAgentLogPath();
+        self::assertFileExists($agentPath);
+        $agentContent = (string) \file_get_contents($agentPath);
+
+        // Zero raw DB names, DB passwords, DB IPs, or DB hostnames may appear anywhere in agent logs
+        self::assertStringNotContainsString('newatom_secret_db', $agentContent);
+        self::assertStringNotContainsString('przechowywanie_vault', $agentContent);
+        self::assertStringNotContainsString('MyUltraSecretDbPass#2026!', $agentContent);
+        self::assertStringNotContainsString('VaultDbPass!999', $agentContent);
+        self::assertStringNotContainsString('ReplicaSecret#777', $agentContent);
+        self::assertStringNotContainsString('InlineCtxPass!123', $agentContent);
+        self::assertStringNotContainsString('10.77.88.99', $agentContent);
+        self::assertStringNotContainsString('172.25.10.44', $agentContent);
+        self::assertStringNotContainsString('192.168.40.12', $agentContent);
+        self::assertStringNotContainsString('10.90.1.25', $agentContent);
+        self::assertStringNotContainsString('2001:db8:cafe::55', $agentContent);
+        self::assertStringNotContainsString('mysql-replica.timonix.internal', $agentContent);
+        self::assertStringNotContainsString('db_admin', $agentContent);
+
+        // Relative project paths & diagnostic SQL table/constraint names remain intact for the AI agent!
+        self::assertStringContainsString('Atom/DataBase/Migrations.php', $agentContent);
+        self::assertStringContainsString('#sql-1bfc_b', $agentContent);
+        self::assertStringContainsString('migrations_ibfk_1', $agentContent);
+        self::assertStringContainsString('[REDACTED_SECRET]', $agentContent);
+
+        $anonymizer = $logger->getAgentAnonymizer();
+        $expectedDbTag = $anonymizer->anonymizeDbName('newatom_secret_db');
+        self::assertStringStartsWith('db#', $expectedDbTag);
+        self::assertStringContainsString("Unknown database '{$expectedDbTag}'", $agentContent);
+        self::assertStringContainsString("`{$expectedDbTag}`.`#sql-1bfc_b`", $agentContent);
+        self::assertStringContainsString("Table '{$expectedDbTag}.users'", $agentContent);
+
+        // Idempotency check via LogStream::readErrorSummary() (must not double-hash `db#...` or `ip#...`)
+        $stream = new LogStream([
+            'on' => true,
+            'logRootDir' => $this->tempDir,
+            'projectRoot' => $this->projectRoot,
+            'agentSalt' => 'mysql-anon-salt',
+            'databaseConfig' => $dbConfig,
+            'scopes' => ['agentLogs' => true, 'errorSummary' => true],
+        ]);
+        $summary = $stream->readErrorSummary(20);
+        $joinedRecent = \implode("\n", $summary['recent']);
+        self::assertStringContainsString($expectedDbTag, $joinedRecent);
+        self::assertStringNotContainsString('newatom_secret_db', $joinedRecent);
+        self::assertStringNotContainsString('VaultDbPass!999', $joinedRecent);
+    }
 }

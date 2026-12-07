@@ -322,6 +322,12 @@ final class AtpiSystemTest extends TestCase
                 'strictFormat' => true,
                 'auth' => ['hmacSecret' => 'test-hmac-secret-key-2026'],
             ],
+            'updater' => [
+                'on' => true,
+                'default' => 'local',
+                'choices' => ['local' => ['driver' => 'local']],
+                'endpoint' => ['on' => false],
+            ],
         ];
 
         foreach ($configs as $name => $data) {

@@ -100,4 +100,38 @@ final class ConnectionInformationTest extends TestCase
         $second = $ci2->toArray();
         $this->assertEquals($first, $second, 'Same UA should hit static cache and yield same parse result');
     }
+
+    public function testHandlesEmptyCurlHealthcheckAndBotUserAgentsWithoutNullVersionError(): void
+    {
+        $cache = $this->makeCache();
+        $logger = $this->makeLogger();
+
+        $cases = [
+            '',
+            'curl/8.5.0',
+            'kube-probe/1.29',
+            'AtomSdk/2.0',
+            'Googlebot/2.1 (+http://www.google.com/bot.html)',
+        ];
+
+        foreach ($cases as $ua) {
+            $ci = new ConnectionInformation($cache, $logger, $ua, false);
+            $arr = $ci->toArray();
+
+            $this->assertSame($ua, $ci->getUserAgent());
+            $this->assertArrayHasKey('whichbrowser', $arr);
+            $this->assertArrayHasKey('combined', $arr);
+            $this->assertIsString($ci->getBrowserName());
+            $this->assertIsString($ci->getPlatform());
+            $this->assertFalse($ci->isBrowserVersion('999.0'));
+        }
+
+        $emptyCi = new ConnectionInformation($cache, $logger, '', false);
+        $this->assertNull($emptyCi->getBrowserVersion());
+        $this->assertSame('Unknown', $emptyCi->getBrowserName());
+        $this->assertSame('Unknown', $emptyCi->getPlatform());
+
+        $botCi = new ConnectionInformation($cache, $logger, 'Googlebot/2.1 (+http://www.google.com/bot.html)', false);
+        $this->assertTrue($botCi->isBot());
+    }
 }

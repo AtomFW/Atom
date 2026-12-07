@@ -36,6 +36,15 @@ class LoadEnvironmentVariables
 
     protected static function load(string $path): void
     {
+        $processEnv = \getenv();
+        if (\is_array($processEnv)) {
+            foreach ($processEnv as $envKey => $envVal) {
+                if (\is_string($envKey) && $envKey !== '' && !\array_key_exists($envKey, $_ENV)) {
+                    $_ENV[$envKey] = $envVal;
+                }
+            }
+        }
+
         if (\str_ends_with($path, '.env') && \is_file($path)) {
             $dotenv = Dotenv::createImmutable(\dirname($path), \basename($path));
         } else {

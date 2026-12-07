@@ -296,7 +296,7 @@ final class FileSystem
 
     public function rename(string $origin, string $target, bool $overwrite = false): void
     {
-        if (!$overwrite && $this->isReadable($target)) {
+        if (!$overwrite && ($this->exists($target) || \is_link($target))) {
             throw new IOGenerativeException('Cannot rename because the target "%s" already exists.', $target);
         }
 
@@ -310,17 +310,53 @@ final class FileSystem
         }
     }
 
-    private function isReadable(string $filename): bool
+    /**
+     * Checks whether `$path` exists and can actually be read, including safe fallbacks
+     * (`fopen` / `opendir`) for Windows UNC/SMB network shares where PHP's `is_readable()` ACL check fails.
+     */
+    public function isReadable(string $path): bool
     {
+        if ($path === '') {
+            return false;
+        }
+
         $maxPathLength = \PHP_MAXPATHLEN - 2;
-        if (\strlen($filename) > $maxPathLength) {
+        if (\strlen($path) > $maxPathLength) {
             throw new IOGenerativeException(
                 'Could not check if file is readable because path length exceeds %d characters.',
                 $maxPathLength,
             );
         }
 
-        return \is_readable($filename) || \file_exists($filename);
+        if (!\file_exists($path)) {
+            return false;
+        }
+
+        if (\is_readable($path)) {
+            return true;
+        }
+
+        if (\is_file($path)) {
+            $handle = self::box('fopen', $path, 'rb');
+            if (\is_resource($handle)) {
+                self::box('fclose', $handle);
+                return true;
+            }
+
+            return false;
+        }
+
+        if (\is_dir($path)) {
+            $dirHandle = self::box('opendir', $path);
+            if (\is_resource($dirHandle)) {
+                \closedir($dirHandle);
+                return true;
+            }
+
+            return false;
+        }
+
+        return false;
     }
 
     public function symlink(string $originDir, string $targetDir, bool $copyOnWindows = false): void

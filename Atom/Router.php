@@ -51,6 +51,11 @@ class Router
         $this->routeMap['options'][$url] = $callback;
     }
 
+    public function head(string $url, callable|array|string $callback): void
+    {
+        $this->routeMap['head'][$url] = $callback;
+    }
+
     public function any(string $url, callable|array|string $callback): void
     {
         foreach (['get', 'post', 'put', 'patch', 'delete', 'options', 'head'] as $method) {

@@ -140,7 +140,7 @@ class T4LOG implements LoggerInterface
     /**
      * @param array<string, mixed> $params
      */
-    public function __construct(array $params = [])
+    public function __construct(#[SensitiveParameter] array $params = [])
     {
         $this->weakObservers = new WeakMap();
 
@@ -223,11 +223,23 @@ class T4LOG implements LoggerInterface
             ?: (__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..');
         $projectRoot = (string) ($agentCfg['projectRoot'] ?? $params['projectRoot'] ?? $defaultProjectRoot);
 
+        $rawDbCfg = \is_array($params['databaseConfig'] ?? null)
+            ? $params['databaseConfig']
+            : (\is_array($agentCfg['databaseConfig'] ?? null) ? $agentCfg['databaseConfig'] : []);
+        $dbTargets = $rawDbCfg !== [] ? LogAnonymizer::extractDatabaseTargets($rawDbCfg) : ['dbNames' => [], 'dbHosts' => [], 'secrets' => []];
+
+        $extraDbNames = \is_array($agentCfg['knownDbNames'] ?? null) ? $agentCfg['knownDbNames'] : [];
+        $extraDbHosts = \is_array($agentCfg['knownDbHosts'] ?? null) ? $agentCfg['knownDbHosts'] : [];
+        $extraSecrets = \is_array($agentCfg['knownSecrets'] ?? null) ? $agentCfg['knownSecrets'] : [];
+
         $this->agentAnonymizer = new LogAnonymizer(
             projectRoot: $projectRoot,
             salt: (string) ($agentCfg['salt'] ?? $params['agentSalt'] ?? 'atom-agent-telemetry'),
             relativePaths: (bool) ($agentCfg['relativePaths'] ?? $params['agentRelativePaths'] ?? true),
             anonymizeSensitive: (bool) ($agentCfg['anonymizeSensitive'] ?? $params['agentAnonymizeSensitive'] ?? true),
+            knownDbNames: [...$dbTargets['dbNames'], ...$extraDbNames],
+            knownDbHosts: [...$dbTargets['dbHosts'], ...$extraDbHosts],
+            knownSecrets: [...$dbTargets['secrets'], ...$extraSecrets],
         );
 
         if (($params['autoLogStartStopConnection'] ?? false) === true) {
@@ -625,6 +637,8 @@ class T4LOG implements LoggerInterface
 
     /**
      * Enables or reconfigures separate agent-ready anonymized logs with relative project paths.
+     *
+     * @param array<string, mixed> $databaseConfig
      */
     public function configureAgentLog(
         bool $enabled,
@@ -634,6 +648,8 @@ class T4LOG implements LoggerInterface
         #[SensitiveParameter]
         string $salt = 'atom-agent-telemetry',
         string $format = 'jsonl',
+        #[SensitiveParameter]
+        array $databaseConfig = [],
     ): self {
         $this->agentLogEnabled = $enabled;
         $this->agentLogFormat = \strtolower(\trim($format)) === 'text' ? 'text' : 'jsonl';
@@ -642,11 +658,18 @@ class T4LOG implements LoggerInterface
             ?? (\realpath(__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..')
                 ?: (__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..'));
 
+        $dbTargets = $databaseConfig !== []
+            ? LogAnonymizer::extractDatabaseTargets($databaseConfig)
+            : ['dbNames' => [], 'dbHosts' => [], 'secrets' => []];
+
         $this->agentAnonymizer = new LogAnonymizer(
             projectRoot: $resolvedProjectRoot,
             salt: $salt,
             relativePaths: $relativePaths,
             anonymizeSensitive: $anonymizeSensitive,
+            knownDbNames: $dbTargets['dbNames'],
+            knownDbHosts: $dbTargets['dbHosts'],
+            knownSecrets: $dbTargets['secrets'],
         );
 
         $resolvedRootDir = \rtrim((string) $this->paramParse(self::$LOG_ROOT_DIR), '/\\') . \DIRECTORY_SEPARATOR;

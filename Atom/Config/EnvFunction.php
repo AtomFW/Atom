@@ -9,6 +9,7 @@ use Atom\Async\QueuedAsyncEvent;
 use Atom\Async\RuntimeDetector;
 use Atom\Atpi\Atpi;
 use Atom\Atom;
+use Atom\Component\Cache\CacheWrapper;
 use Atom\Config\DotConfig;
 use Atom\Config\EnvironmentVariables;
 use Atom\DataBase\Database;
@@ -282,6 +283,22 @@ if (!\function_exists('atom_ratelimiter')) {
         }
 
         return new RateLimiter();
+    }
+}
+
+if (!\function_exists('atom_cache')) {
+    /**
+     * Returns the active `Atom\Component\Cache\CacheWrapper` PSR-6 / PSR-16 cache pool bound to the Atom kernel.
+     */
+    function atom_cache(): CacheWrapper
+    {
+        if (isset(Atom::$app)) {
+            return Atom::$app->getCache();
+        }
+
+        $wrapper = new CacheWrapper();
+        $wrapper->initFilesystemAdapter('atom_atom', 1000);
+        return $wrapper;
     }
 }
 

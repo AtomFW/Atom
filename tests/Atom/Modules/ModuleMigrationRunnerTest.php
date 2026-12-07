@@ -86,4 +86,23 @@ SQL;
         $tableExists = (int) $this->pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='atom_blog_posts'")->fetchColumn();
         self::assertSame(0, $tableExists);
     }
+
+    public function testAllOfficialAtomModuleMigrationsApplyAndDowngradeCleanly(): void
+    {
+        $realModulesDir = \dirname(__DIR__, 3) . '/Atom/Modules';
+        $runner = new ModuleMigrationRunner($this->pdo, 'at_', $realModulesDir);
+
+        $applied = $runner->migrateUp();
+        self::assertCount(15, $applied);
+        self::assertContains('AccessGuard:ag0001_create_access_guard_rules', $applied);
+        self::assertContains('UserAuth:ua0001_create_users', $applied);
+        self::assertContains('UserAuth:ua0003_insert_users', $applied);
+
+        $this->pdo->exec("INSERT INTO at_access_guard_rules (rule_type, rule_value, action, reason, is_active, created_at) VALUES ('ip', '192.0.2.1', 'block', 'test', 1, '2026-12-07 00:00:00')");
+        $insertedId = (int) $this->pdo->lastInsertId();
+        self::assertGreaterThan(0, $insertedId);
+
+        $rolledBack = $runner->migrateDown(null, steps: \count($applied));
+        self::assertCount(15, $rolledBack);
+    }
 }

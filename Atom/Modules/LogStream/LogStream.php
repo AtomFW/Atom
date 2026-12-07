@@ -135,12 +135,15 @@ final class LogStream implements AtomModuleInterface
         $streamCfg = \is_array($loggerCfg['logStream'] ?? null) ? $loggerCfg['logStream'] : [];
         $agentCfg = \is_array($loggerCfg['agentLog'] ?? null) ? $loggerCfg['agentLog'] : [];
         $driverPath = (string) ($loggerCfg['driver']['path'] ?? (Atom::$ROOT_DIR . 'runtime/log/'));
+        $dbCfg = !$app->isNoDbMode() ? $app->config->get('database') : [];
 
         $merged = \array_replace_recursive(
             [
                 'logRootDir' => $driverPath,
                 'agentSubDir' => (string) ($agentCfg['subDir'] ?? 'agent'),
+                'agentSalt' => (string) ($agentCfg['salt'] ?? 'atom-agent-telemetry'),
                 'projectRoot' => Atom::$ROOT_DIR,
+                'databaseConfig' => \is_array($dbCfg) ? $dbCfg : [],
             ],
             $streamCfg,
             $this->options,
@@ -152,9 +155,13 @@ final class LogStream implements AtomModuleInterface
             return;
         }
 
-        // Register strictly read-only GET route
+        // Register strictly read-only GET & HEAD routes
         $app->router->get($this->endpointPath, function (Request $req, Response $res): string {
             return $this->handleReadRequest($req, $res);
+        });
+        $app->router->head($this->endpointPath, function (Request $req, Response $res): string {
+            $this->handleReadRequest($req, $res);
+            return '';
         });
     }
 
@@ -508,7 +515,19 @@ final class LogStream implements AtomModuleInterface
         );
 
         $projectRoot = (string) ($cfg['projectRoot'] ?? (\realpath(__DIR__ . '/../../..') ?: (__DIR__ . '/../../..')));
-        $this->anonymizer = new LogAnonymizer($projectRoot);
+        $agentSalt = (string) ($cfg['agentSalt'] ?? $cfg['salt'] ?? 'atom-agent-telemetry');
+        $rawDbCfg = \is_array($cfg['databaseConfig'] ?? null) ? $cfg['databaseConfig'] : [];
+        $dbTargets = $rawDbCfg !== []
+            ? LogAnonymizer::extractDatabaseTargets($rawDbCfg)
+            : ['dbNames' => [], 'dbHosts' => [], 'secrets' => []];
+
+        $this->anonymizer = new LogAnonymizer(
+            projectRoot: $projectRoot,
+            salt: $agentSalt,
+            knownDbNames: $dbTargets['dbNames'],
+            knownDbHosts: $dbTargets['dbHosts'],
+            knownSecrets: $dbTargets['secrets'],
+        );
     }
 
     private function assertScopeAllowed(string $scope): void

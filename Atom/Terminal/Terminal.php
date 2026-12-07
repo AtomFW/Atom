@@ -1358,7 +1358,16 @@ BASH,
             throw new InvalidArgumentException("Configuration section '{$section}' not found at {$cfgFile}.");
         }
 
-        $data = require $cfgFile;
+        $envFile = $this->projectRoot . \DIRECTORY_SEPARATOR . '.env';
+        if (!Config::isLoaded($section) && is_file($envFile)) {
+            try {
+                Config::autoLoad($this->projectRoot, false);
+            } catch (Throwable) {
+                // Fall back to raw file inclusion if required env vars are missing
+            }
+        }
+
+        $data = Config::isLoaded($section) ? Config::get($section, false) : (require $cfgFile);
         $this->info("Configuration [{$section}]:");
         $this->writeln((string) json_encode($data, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE));
         $this->lastReturnValue = $data;
@@ -1432,12 +1441,14 @@ BASH,
         }
 
         Config::autoLoad($this->projectRoot, false);
+        $appConfig = Config::isLoaded('app') ? (array) Config::get('app') : [];
         $dbConfig = Config::get('database');
         $dt = new DateTime();
         $db = new Database($dt, $dbConfig['driver']);
         $prefix = (string) ($dbConfig['driver']['prefix'] ?? '');
+        $domainUri = (string) ($appConfig['url'] ?? 'http://localhost');
 
-        return new ModuleMigrationRunner($db->pdo, $prefix, $modulesDir);
+        return new ModuleMigrationRunner($db->pdo, $prefix, $modulesDir, $domainUri);
     }
 
     private function createUpdateManager(): UpdateManager

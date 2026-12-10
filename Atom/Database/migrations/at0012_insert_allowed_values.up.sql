@@ -1,4 +1,4 @@
-INSERT INTO `{{prefix}}allowed_values` (`id`, `table_name`, `column_name`, `value_key`, `value_label`, `sort_order`, `is_active`, `is_system`, `description`, `added_by`, `added_at`, `updated_at`) VALUES
+INSERT IGNORE INTO `{{prefix}}allowed_values` (`id`, `table_name`, `column_name`, `value_key`, `value_label`, `sort_order`, `is_active`, `is_system`, `description`, `added_by`, `added_at`, `updated_at`) VALUES
 (1, 'connections_banned', 'entity_type_id', 'ip', 'ip', 1, 1, 1, 'ip', 1, '2026-01-01 00:00:00.000', '2026-03-31 22:09:34.570'),
 (2, 'connections_banned', 'entity_type_id', 'fingerprint', 'fingerprint', 2, 1, 1, 'fingerprint', 1, '2026-01-01 00:00:00.000', '2026-03-31 22:09:39.138'),
 (3, 'connections_banned', 'entity_type_id', 'behavior_pattern', 'behavior pattern', 3, 1, 1, 'behavior pattern', 1, '2026-01-01 00:00:00.000', '2026-03-31 22:09:47.861'),

@@ -185,9 +185,19 @@ final class Modul
     /**
      * Creates a `ModuleMigrationRunner` bound to this manager's `Atom/Modules` directory.
      */
-    public function migrations(PDO $pdo, string $tablePrefix = ''): ModuleMigrationRunner
-    {
-        return new ModuleMigrationRunner($pdo, $tablePrefix, $this->modulesRootDir);
+    public function migrations(
+        PDO $pdo,
+        string $tablePrefix = '',
+        string $domainUri = 'http://localhost',
+        string $serverAddress = '127.0.0.1',
+    ): ModuleMigrationRunner {
+        return new ModuleMigrationRunner(
+            pdo: $pdo,
+            tablePrefix: $tablePrefix,
+            modulesBaseDir: $this->modulesRootDir,
+            domainUri: $domainUri !== '' ? $domainUri : 'http://localhost',
+            serverAddress: $serverAddress,
+        );
     }
 
     public function has(string $moduleName): bool

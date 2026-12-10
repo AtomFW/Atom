@@ -47,11 +47,14 @@ final class Migrations
     /** @var array<string, mixed> */
     public array $config;
 
+    private readonly SqlMigrationExecutor $sqlExecutor;
+
     public function __construct(
         public readonly Database $database,
         public readonly DateTime $datetime,
     ) {
         $this->config = $this->database->getConfig();
+        $this->sqlExecutor = new SqlMigrationExecutor($this->database->pdo);
     }
 
     public function coreMigrationsDir(): string
@@ -79,23 +82,29 @@ final class Migrations
         ?string $appDir = null,
     ): array {
         $this->assertDatabaseAllowed();
-        $this->createMigrationsTable();
 
-        $applied = [];
+        return $this->sqlExecutor->withMigrationLock(
+            $this->migrationsTableName(),
+            function () use ($includeCore, $includeApp, $coreDir, $appDir): array {
+                $this->createMigrationsTable();
 
-        if ($includeCore) {
-            $applied = [...$applied, ...$this->applyDirectoryMigrations($coreDir ?? $this->coreMigrationsDir(), requiredDir: false)];
-        }
+                $applied = [];
 
-        if ($includeApp) {
-            $applied = [...$applied, ...$this->applyDirectoryMigrations($appDir ?? $this->appMigrationsDir(), requiredDir: false)];
-        }
+                if ($includeCore) {
+                    $applied = [...$applied, ...$this->applyDirectoryMigrations($coreDir ?? $this->coreMigrationsDir(), requiredDir: false)];
+                }
 
-        if ($applied === []) {
-            $this->log('There are no migrations to apply');
-        }
+                if ($includeApp) {
+                    $applied = [...$applied, ...$this->applyDirectoryMigrations($appDir ?? $this->appMigrationsDir(), requiredDir: false)];
+                }
 
-        return $applied;
+                if ($applied === []) {
+                    $this->log('There are no migrations to apply');
+                }
+
+                return $applied;
+            },
+        );
     }
 
     /**
@@ -129,39 +138,45 @@ final class Migrations
         ?string $appDir = null,
     ): array {
         $this->assertDatabaseAllowed();
-        $this->createMigrationsTable();
 
-        $safeSteps = \clamp($steps, 1, 100_000);
-        $historyDesc = $this->fetchAppliedDesc();
-        $toRollback = \array_slice($historyDesc, 0, $safeSteps);
+        return $this->sqlExecutor->withMigrationLock(
+            $this->migrationsTableName(),
+            function () use ($steps, $coreDir, $appDir): array {
+                $this->createMigrationsTable();
 
-        if ($toRollback === []) {
-            return [];
-        }
+                $safeSteps = \clamp($steps, 1, 100_000);
+                $historyDesc = $this->fetchAppliedDesc();
+                $toRollback = \array_slice($historyDesc, 0, $safeSteps);
 
-        $catalog = [
-            ...$this->discoverMigrationsInDirectory($coreDir ?? $this->coreMigrationsDir()),
-            ...$this->discoverMigrationsInDirectory($appDir ?? $this->appMigrationsDir()),
-        ];
+                if ($toRollback === []) {
+                    return [];
+                }
 
-        $rolledBack = [];
-        foreach ($toRollback as $name) {
-            if (!isset($catalog[$name])) {
-                throw new RuntimeException("Cannot downgrade missing migration '{$name}'.");
-            }
+                $catalog = [
+                    ...$this->discoverMigrationsInDirectory($coreDir ?? $this->coreMigrationsDir()),
+                    ...$this->discoverMigrationsInDirectory($appDir ?? $this->appMigrationsDir()),
+                ];
 
-            if (!$this->isSqlite() && $this->downTouchesServersTable($name, $catalog[$name])) {
-                $this->dropServerForeignKeyIfExists();
-            }
+                $rolledBack = [];
+                foreach ($toRollback as $name) {
+                    if (!isset($catalog[$name])) {
+                        throw new RuntimeException("Cannot downgrade missing migration '{$name}'.");
+                    }
 
-            $this->executeDown($name, $catalog[$name]);
-            $this->deleteMigrationRecord($name);
-            $rolledBack[] = $name;
-        }
+                    if (!$this->isSqlite() && $this->downTouchesServersTable($name, $catalog[$name])) {
+                        $this->dropServerForeignKeyIfExists();
+                    }
 
-        $this->ensureServerForeignKeyIfReady();
+                    $this->executeDown($name, $catalog[$name]);
+                    $this->deleteMigrationRecord($name);
+                    $rolledBack[] = $name;
+                }
 
-        return $rolledBack;
+                $this->ensureServerForeignKeyIfReady();
+
+                return $rolledBack;
+            },
+        );
     }
 
     /**
@@ -177,45 +192,51 @@ final class Migrations
         ?string $appDir = null,
     ): array {
         $this->assertDatabaseAllowed();
-        $this->createMigrationsTable();
 
-        if ($migrationNames === []) {
-            return [];
-        }
+        return $this->sqlExecutor->withMigrationLock(
+            $this->migrationsTableName(),
+            function () use ($migrationNames, $coreDir, $appDir): array {
+                $this->createMigrationsTable();
 
-        $appliedSet = [];
-        foreach ($this->getAppliedMigrations() as $appliedName) {
-            $appliedSet[$appliedName] = true;
-        }
+                if ($migrationNames === []) {
+                    return [];
+                }
 
-        $catalog = [
-            ...$this->discoverMigrationsInDirectory($coreDir ?? $this->coreMigrationsDir()),
-            ...$this->discoverMigrationsInDirectory($appDir ?? $this->appMigrationsDir()),
-        ];
+                $appliedSet = [];
+                foreach ($this->getAppliedMigrations() as $appliedName) {
+                    $appliedSet[$appliedName] = true;
+                }
 
-        $rolledBack = [];
-        foreach ($migrationNames as $name) {
-            if (!isset($appliedSet[$name])) {
-                continue;
-            }
+                $catalog = [
+                    ...$this->discoverMigrationsInDirectory($coreDir ?? $this->coreMigrationsDir()),
+                    ...$this->discoverMigrationsInDirectory($appDir ?? $this->appMigrationsDir()),
+                ];
 
-            if (!isset($catalog[$name])) {
-                throw new RuntimeException("Cannot downgrade missing migration '{$name}'.");
-            }
+                $rolledBack = [];
+                foreach ($migrationNames as $name) {
+                    if (!isset($appliedSet[$name])) {
+                        continue;
+                    }
 
-            if (!$this->isSqlite() && $this->downTouchesServersTable($name, $catalog[$name])) {
-                $this->dropServerForeignKeyIfExists();
-            }
+                    if (!isset($catalog[$name])) {
+                        throw new RuntimeException("Cannot downgrade missing migration '{$name}'.");
+                    }
 
-            $this->executeDown($name, $catalog[$name]);
-            $this->deleteMigrationRecord($name);
-            unset($appliedSet[$name]);
-            $rolledBack[] = $name;
-        }
+                    if (!$this->isSqlite() && $this->downTouchesServersTable($name, $catalog[$name])) {
+                        $this->dropServerForeignKeyIfExists();
+                    }
 
-        $this->ensureServerForeignKeyIfReady();
+                    $this->executeDown($name, $catalog[$name]);
+                    $this->deleteMigrationRecord($name);
+                    unset($appliedSet[$name]);
+                    $rolledBack[] = $name;
+                }
 
-        return $rolledBack;
+                $this->ensureServerForeignKeyIfReady();
+
+                return $rolledBack;
+            },
+        );
     }
 
     /**
@@ -386,12 +407,14 @@ final class Migrations
 
             $this->log("Applying migration {$name}");
             $this->executeUp($name, $spec);
+            $this->retireLegacyAliasesFor($name, $appliedSet);
             $this->saveMigrations([
                 [
                     'name' => $name,
                     'hash' => $spec['hash'],
                 ],
             ]);
+            $appliedSet[$name] = true;
             $this->log("Applied migration {$name}");
 
             $appliedNames[] = $name;
@@ -447,14 +470,7 @@ final class Migrations
 
     private function executeSqlBatch(string $sqlBatch): void
     {
-        $statements = \preg_split('/;\s*(?:\r?\n|$)/', \trim($sqlBatch)) ?: [];
-        foreach ($statements as $statement) {
-            $trimmed = \trim($statement);
-            if ($trimmed === '') {
-                continue;
-            }
-            $this->database->pdo->exec($trimmed);
-        }
+        $this->sqlExecutor->executeBatch($sqlBatch);
     }
 
     /**
@@ -583,25 +599,90 @@ final class Migrations
     {
         $table = $this->migrationsTableName();
         $datetimeSQL = $this->datetime->utc()->now()->format('Y-m-d H:i:s.u');
+        $isSqlite = $this->isSqlite();
 
-        $insertSql = $this->isSqlite()
+        $existsSql = $isSqlite
+            ? "SELECT \"id\" FROM \"{$table}\" WHERE \"migration\" = :name LIMIT 1"
+            : "SELECT `id` FROM `{$table}` WHERE `migration` = :name LIMIT 1";
+
+        $updateSql = $isSqlite
+            ? "UPDATE \"{$table}\" SET \"migration_hash_file\" = :hash, \"withdrawn\" = 0, \"updated_at\" = :updated_at WHERE \"migration\" = :name"
+            : "UPDATE `{$table}` SET `migration_hash_file` = :hash, `withdrawn` = 0, `updated_at` = :updated_at WHERE `migration` = :name";
+
+        $insertSql = $isSqlite
             ? "INSERT INTO \"{$table}\" (\"migration\", \"migration_hash_file\", \"withdrawn\", \"server_id\", \"updated_at\", \"created_at\")
                VALUES (:name, :hash, 0, 1, :updated_at, :created_at)"
             : "INSERT INTO `{$table}` (`migration`, `migration_hash_file`, `withdrawn`, `server_id`, `updated_at`, `created_at`)
                VALUES (:name, :hash, 0, 1, :updated_at, :created_at)";
 
-        $statement = $this->database->pdo->prepare($insertSql);
+        $existsStmt = $this->database->pdo->prepare($existsSql);
+        $updateStmt = $this->database->pdo->prepare($updateSql);
+        $insertStmt = $this->database->pdo->prepare($insertSql);
 
         foreach ($newMigrations as $migration) {
-            $statement->execute([
-                'name' => $migration['name'],
-                'hash' => $migration['hash'],
-                'updated_at' => $datetimeSQL,
-                'created_at' => $datetimeSQL,
-            ]);
+            $existsStmt->execute(['name' => $migration['name']]);
+            try {
+                $existingId = $existsStmt->fetchColumn();
+            } finally {
+                $existsStmt->closeCursor();
+            }
+
+            if ($existingId !== false) {
+                $updateStmt->execute([
+                    'name' => $migration['name'],
+                    'hash' => $migration['hash'],
+                    'updated_at' => $datetimeSQL,
+                ]);
+            } else {
+                $insertStmt->execute([
+                    'name' => $migration['name'],
+                    'hash' => $migration['hash'],
+                    'updated_at' => $datetimeSQL,
+                    'created_at' => $datetimeSQL,
+                ]);
+            }
         }
 
         $this->ensureServerForeignKeyIfReady();
+    }
+
+    /**
+     * Marks superseded legacy migration names (e.g. `a0011_insert_servers` or `0011_insert_servers`
+     * replaced by `at0011_insert_servers`) as `withdrawn = 1` once the canonical migration succeeds.
+     *
+     * @param array<string, bool> $appliedSet
+     */
+    private function retireLegacyAliasesFor(string $canonicalName, array &$appliedSet): void
+    {
+        if (\preg_match('/^[a-z]{2}(\d{4}_.+)$/', $canonicalName, $m) !== 1) {
+            return;
+        }
+
+        $numericSlug = $m[1];
+        $candidates = [
+            $numericSlug,
+            'a' . $numericSlug,
+            'm' . $numericSlug,
+        ];
+
+        $table = $this->migrationsTableName();
+        $datetimeSQL = $this->datetime->utc()->now()->format('Y-m-d H:i:s.u');
+        $withdrawSql = $this->isSqlite()
+            ? "UPDATE \"{$table}\" SET \"withdrawn\" = 1, \"updated_at\" = :updated_at WHERE \"migration\" = :legacy AND \"withdrawn\" = 0"
+            : "UPDATE `{$table}` SET `withdrawn` = 1, `updated_at` = :updated_at WHERE `migration` = :legacy AND `withdrawn` = 0";
+
+        $stmt = null;
+        foreach ($candidates as $legacyName) {
+            if ($legacyName === $canonicalName || !isset($appliedSet[$legacyName])) {
+                continue;
+            }
+            $stmt ??= $this->database->pdo->prepare($withdrawSql);
+            $stmt->execute([
+                'legacy' => $legacyName,
+                'updated_at' => $datetimeSQL,
+            ]);
+            unset($appliedSet[$legacyName]);
+        }
     }
 
     /**

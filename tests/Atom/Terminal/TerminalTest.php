@@ -156,4 +156,38 @@ final class TerminalTest extends TestCase
         self::assertSame(0, $terminal->run(['atom.php', 'module:downgrade', 'ErrorDebugger', '--steps=1']));
         self::assertSame(['ErrorDebugger:ed0001_create_error_debugger_snapshots'], $terminal->getLastReturnValue());
     }
+
+    public function testManualMigrateAndMigrateStatusCommandsExecuteCoreAndModulesCollisionFree(): void
+    {
+        $pdo = new PDO('sqlite::memory:');
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+
+        $terminal = (new Terminal(colorsEnabled: false))->withPdo($pdo);
+
+        self::assertSame(0, $terminal->run(['atom.php', 'migrate', '--all-modules', '--json']));
+        $jsonOut = \trim($terminal->getOutputBuffer());
+        self::assertTrue(\json_validate($jsonOut));
+
+        /** @var array{applied: list<string>, core: list<string>, modules: list<string>, app: list<string>} $payload */
+        $payload = \json_decode($jsonOut, true);
+        self::assertCount(16, $payload['core']);
+        self::assertCount(15, $payload['modules']);
+        self::assertContains('at0011_insert_servers', $payload['core']);
+        self::assertContains('UserAuth:ua0003_insert_users', $payload['modules']);
+
+        // Second manual run applies 0 migrations idempotently
+        $terminal->clearOutputBuffer();
+        self::assertSame(0, $terminal->run(['atom.php', 'migrate', '--all-modules', '--json']));
+        /** @var array{applied: list<string>} $secondPayload */
+        $secondPayload = \json_decode(\trim($terminal->getOutputBuffer()), true);
+        self::assertSame([], $secondPayload['applied']);
+
+        // migrate:status reports all core and module migrations as applied
+        $terminal->clearOutputBuffer();
+        self::assertSame(0, $terminal->run(['atom.php', 'migrate:status', '--json']));
+        /** @var list<array{scope: string, migration: string, applied: bool}> $statusList */
+        $statusList = \json_decode(\trim($terminal->getOutputBuffer()), true);
+        self::assertNotEmpty($statusList);
+        self::assertTrue(\array_all($statusList, static fn(array $row): bool => $row['applied'] === true));
+    }
 }

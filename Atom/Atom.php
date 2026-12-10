@@ -295,11 +295,15 @@ class Atom
         $serverAddr = (string) ($this->request->getServerParams()['SERVER_ADDR'] ?? '127.0.0.1');
 
         if ($this->isDatabaseEnabled()) {
-            $this->db = new Database($this->datetime, [...$dbConfig['driver'], 'uri' => self::$ROOT_URI]);
+            $this->db = new Database($this->datetime, [
+                ...$dbConfig['driver'],
+                'uri' => self::$ROOT_URI,
+                'server_addr' => $serverAddr,
+            ]);
             $this->accessGuard->setDatabase($this->db);
 
             if (self::shouldAutoMigrate($appConfig, $dbConfig)) {
-                $this->runAutomaticSqlMigrations($appConfig, $dbConfig);
+                $this->runAutomaticSqlMigrations($appConfig, $dbConfig, $serverAddr);
             }
 
             $serverDataVar = new ServerDataVariable($this->db, $this->cacheAtom, $this->datetime);
@@ -1027,7 +1031,7 @@ class Atom
      * @param array<string, mixed> $appConfig
      * @param array<string, mixed> $dbConfig
      */
-    private function runAutomaticSqlMigrations(array $appConfig, array $dbConfig): void
+    private function runAutomaticSqlMigrations(array $appConfig, array $dbConfig, string $serverAddr = '127.0.0.1'): void
     {
         if ($this->db === null || !$this->isDatabaseEnabled()) {
             return;
@@ -1039,21 +1043,26 @@ class Atom
         $runApp = (bool) ($autoCfg['app'] ?? true);
 
         $migrations = $this->db->getMigrations();
-        $appliedCoreApp = $migrations->applyMigrations(includeCore: $runCore, includeApp: $runApp);
+        $appliedCore = $runCore ? $migrations->applyCoreMigrations() : [];
 
         $appliedModules = [];
         if ($runModules) {
             $prefix = (string) ($dbConfig['driver']['prefix'] ?? '');
-            $runner = $this->modul->migrations($this->db->pdo, $prefix);
+            $runner = $this->modul->migrations($this->db->pdo, $prefix, self::$ROOT_URI, $serverAddr);
             foreach (\array_keys($this->modul->getLoadedModules()) as $moduleName) {
                 $appliedModules = [...$appliedModules, ...$runner->migrateUp($moduleName)];
             }
         }
 
+        $appliedApp = $runApp ? $migrations->applyAppMigrations() : [];
+        $appliedCoreApp = [...$appliedCore, ...$appliedApp];
+
         if ($appliedCoreApp !== [] || $appliedModules !== []) {
             $this->log->info('Automatic SQL migrations executed on startup.', [
-                'core_and_app' => $appliedCoreApp,
+                'core' => $appliedCore,
                 'modules' => $appliedModules,
+                'app' => $appliedApp,
+                'core_and_app' => $appliedCoreApp,
             ]);
         }
     }

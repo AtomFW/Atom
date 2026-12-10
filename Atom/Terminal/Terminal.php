@@ -1000,40 +1000,200 @@ BASH,
         }, 'Remove cached configuration files from runtime/cache/config');
 
         $this->bindCommand('migrate', function (array $args): int {
-            $includeCore = !in_array('--app-only', $args, true);
-            $includeApp = !in_array('--core-only', $args, true);
+            $coreOnly = in_array('--core-only', $args, true);
+            $modulesOnly = in_array('--modules-only', $args, true);
+            $appOnly = in_array('--app-only', $args, true);
+            $noModules = in_array('--no-modules', $args, true);
+            $allModules = in_array('--all-modules', $args, true);
+            $json = in_array('--json', $args, true);
+            $pretty = in_array('--pretty', $args, true);
+
+            if ($coreOnly) {
+                $includeCore = true;
+                $includeModules = false;
+                $includeApp = false;
+            } elseif ($modulesOnly) {
+                $includeCore = false;
+                $includeModules = true;
+                $includeApp = false;
+            } elseif ($appOnly) {
+                $includeCore = false;
+                $includeModules = false;
+                $includeApp = true;
+            } else {
+                $includeCore = true;
+                $includeModules = !$noModules;
+                $includeApp = true;
+            }
+
+            $prefix = '';
+            $domainUri = 'http://localhost';
 
             if ($this->customPdo !== null) {
                 $dt = new DateTime();
                 $db = Database::fromExistingPdo($this->customPdo);
                 $db->pdo = $this->customPdo;
-                \Atom\Atom::$ROOT_DIR = $this->projectRoot . \DIRECTORY_SEPARATOR;
-                $migrations = new Migrations($db, $dt);
-                $applied = $migrations->applyMigrations($includeCore, $includeApp);
-                $this->lastReturnValue = $applied;
-                $this->success(sprintf('Applied %d SQL migration(s).', count($applied)));
-                return 0;
+            } else {
+                Config::autoLoad($this->projectRoot, false);
+                $appCfg = Config::get('app');
+                $dbCfg = Config::get('database');
+
+                if (\Atom\Atom::resolveMicroserviceMode($appCfg) || \Atom\Atom::resolveFlag($appCfg['noDB'] ?? false) || \Atom\Atom::resolveFlag($dbCfg['noDB'] ?? false)) {
+                    $this->warn('Database SQL migrations skipped because Atom is configured in noDB / microservice mode.');
+                    $this->lastReturnValue = [];
+                    if ($json) {
+                        $this->writeJsonOutput(['applied' => [], 'core' => [], 'modules' => [], 'app' => []], $pretty);
+                    }
+                    return 0;
+                }
+
+                $prefix = (string) ($dbCfg['driver']['prefix'] ?? '');
+                $domainUri = (string) ($appCfg['uri'] ?? $appCfg['url'] ?? 'http://localhost');
+                $dt = new DateTime();
+                $db = new Database($dt, [...$dbCfg['driver'], 'uri' => $domainUri]);
             }
 
-            Config::autoLoad($this->projectRoot, false);
-            $appCfg = Config::get('app');
-            $dbCfg = Config::get('database');
-
-            if (\Atom\Atom::resolveMicroserviceMode($appCfg) || \Atom\Atom::resolveFlag($appCfg['noDB'] ?? false) || \Atom\Atom::resolveFlag($dbCfg['noDB'] ?? false)) {
-                $this->warn('Database SQL migrations skipped because Atom is configured in noDB / microservice mode.');
-                $this->lastReturnValue = [];
-                return 0;
-            }
-
-            $dt = new DateTime();
-            $db = new Database($dt, $dbCfg['driver']);
             \Atom\Atom::$ROOT_DIR = $this->projectRoot . \DIRECTORY_SEPARATOR;
             $migrations = new Migrations($db, $dt);
-            $applied = $migrations->applyMigrations($includeCore, $includeApp);
+
+            $appliedCore = $includeCore ? $migrations->applyCoreMigrations() : [];
+            $appliedModules = [];
+
+            if ($includeModules) {
+                $modulesDir = $this->projectRoot . \DIRECTORY_SEPARATOR . 'Atom' . \DIRECTORY_SEPARATOR . 'Modules';
+                if (is_dir($modulesDir)) {
+                    $runner = new ModuleMigrationRunner($db->pdo, $prefix, $modulesDir, $domainUri);
+                    if ($allModules) {
+                        $appliedModules = $runner->migrateUp(null);
+                    } else {
+                        $modulFile = $this->projectRoot . \DIRECTORY_SEPARATOR . 'config' . \DIRECTORY_SEPARATOR . 'modul.php';
+                        if (is_file($modulFile)) {
+                            $modul = $this->createModulInstance();
+                            foreach (array_keys($modul->getLoadedModules()) as $modName) {
+                                $appliedModules = [...$appliedModules, ...$runner->migrateUp($modName)];
+                            }
+                        } else {
+                            $appliedModules = $runner->migrateUp(null);
+                        }
+                    }
+                }
+            }
+
+            $appliedApp = $includeApp ? $migrations->applyAppMigrations() : [];
+            $applied = [...$appliedCore, ...$appliedModules, ...$appliedApp];
             $this->lastReturnValue = $applied;
-            $this->success(sprintf('Applied %d core/application SQL migration(s).', count($applied)));
+
+            if ($json) {
+                $this->writeJsonOutput([
+                    'applied' => $applied,
+                    'core' => $appliedCore,
+                    'modules' => $appliedModules,
+                    'app' => $appliedApp,
+                ], $pretty);
+                return 0;
+            }
+
+            $this->success(sprintf(
+                'Applied %d SQL migration(s) (core: %d, modules: %d, app: %d).',
+                count($applied),
+                count($appliedCore),
+                count($appliedModules),
+                count($appliedApp),
+            ));
             return 0;
-        }, 'Apply pending SQL migrations from Atom/DataBase/migrations and /migrations');
+        }, 'Apply pending SQL migrations across Core, Modules, and App (`[--core-only|--modules-only|--app-only|--no-modules|--all-modules|--json]`)');
+
+        $this->bindCommand('migrate:status', function (array $args): int {
+            $json = in_array('--json', $args, true);
+            $pretty = in_array('--pretty', $args, true);
+            $prefix = '';
+            $domainUri = 'http://localhost';
+
+            if ($this->customPdo !== null) {
+                $dt = new DateTime();
+                $db = Database::fromExistingPdo($this->customPdo);
+                $db->pdo = $this->customPdo;
+            } else {
+                Config::autoLoad($this->projectRoot, false);
+                $appCfg = Config::get('app');
+                $dbCfg = Config::get('database');
+
+                if (\Atom\Atom::resolveMicroserviceMode($appCfg) || \Atom\Atom::resolveFlag($appCfg['noDB'] ?? false) || \Atom\Atom::resolveFlag($dbCfg['noDB'] ?? false)) {
+                    $this->warn('Database SQL migrations disabled in noDB / microservice mode.');
+                    $this->lastReturnValue = [];
+                    if ($json) {
+                        $this->writeJsonOutput([], $pretty);
+                    }
+                    return 0;
+                }
+
+                $prefix = (string) ($dbCfg['driver']['prefix'] ?? '');
+                $domainUri = (string) ($appCfg['uri'] ?? $appCfg['url'] ?? 'http://localhost');
+                $dt = new DateTime();
+                $db = new Database($dt, [...$dbCfg['driver'], 'uri' => $domainUri]);
+            }
+
+            \Atom\Atom::$ROOT_DIR = $this->projectRoot . \DIRECTORY_SEPARATOR;
+            $migrations = new Migrations($db, $dt);
+            $coreAppStatus = $migrations->status(includeCore: true, includeApp: true);
+
+            $statusRows = [];
+            foreach ($coreAppStatus as $row) {
+                if ($row['scope'] === 'core') {
+                    $statusRows[] = [
+                        'scope' => 'core',
+                        'migration' => $row['migration'],
+                        'applied' => $row['applied'],
+                    ];
+                }
+            }
+
+            $modulesDir = $this->projectRoot . \DIRECTORY_SEPARATOR . 'Atom' . \DIRECTORY_SEPARATOR . 'Modules';
+            if (is_dir($modulesDir)) {
+                $modRunner = new ModuleMigrationRunner($db->pdo, $prefix, $modulesDir, $domainUri);
+                foreach ($modRunner->status() as $mRow) {
+                    $statusRows[] = [
+                        'scope' => 'module:' . $mRow['module'],
+                        'migration' => $mRow['migration'],
+                        'applied' => $mRow['applied'],
+                    ];
+                }
+            }
+
+            foreach ($coreAppStatus as $row) {
+                if ($row['scope'] === 'app') {
+                    $statusRows[] = [
+                        'scope' => 'app',
+                        'migration' => $row['migration'],
+                        'applied' => $row['applied'],
+                    ];
+                }
+            }
+
+            $this->lastReturnValue = $statusRows;
+
+            if ($json) {
+                $this->writeJsonOutput($statusRows, $pretty);
+                return 0;
+            }
+
+            if ($statusRows === []) {
+                $this->info('No migrations discovered.');
+                return 0;
+            }
+
+            $tableRows = [];
+            foreach ($statusRows as $item) {
+                $tableRows[] = [
+                    $item['scope'],
+                    $item['migration'],
+                    $item['applied'] ? 'APPLIED' : 'PENDING',
+                ];
+            }
+            $this->table(['Scope', 'Migration', 'Status'], $tableRows);
+
+            return 0;
+        }, 'Show migration status across Core, Modules, and Application (`[--json]`)');
 
         $this->bindCommand('migrate:down', function (array $args): int {
             $steps = 1;
@@ -1446,7 +1606,7 @@ BASH,
         $dt = new DateTime();
         $db = new Database($dt, $dbConfig['driver']);
         $prefix = (string) ($dbConfig['driver']['prefix'] ?? '');
-        $domainUri = (string) ($appConfig['url'] ?? 'http://localhost');
+        $domainUri = (string) ($appConfig['uri'] ?? $appConfig['url'] ?? 'http://localhost');
 
         return new ModuleMigrationRunner($db->pdo, $prefix, $modulesDir, $domainUri);
     }

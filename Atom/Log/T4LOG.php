@@ -302,6 +302,18 @@ class T4LOG implements LoggerInterface
 
                     if ($chainPrevious && \is_callable($previousExceptionHandler)) {
                         $previousExceptionHandler($throwable);
+                        return;
+                    }
+
+                    if (isset(\Atom\Atom::$app, \Atom\Atom::$app->response)) {
+                        if (\Atom\Atom::$app->response->getStatusCode() < 400) {
+                            \Atom\Atom::$app->response->statusCode(500, $throwable::class);
+                        }
+                    } elseif (\PHP_SAPI !== 'cli' && \PHP_SAPI !== 'phpdbg' && !\headers_sent()) {
+                        $sapiCode = \http_response_code();
+                        if (!\is_int($sapiCode) || $sapiCode < 400) {
+                            \http_response_code(500);
+                        }
                     }
                 },
             );

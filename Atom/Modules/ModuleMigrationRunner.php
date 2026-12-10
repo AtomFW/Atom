@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules;
 
+use Atom\DataBase\SqlMigrationExecutor;
 use PDO;
 use ReflectionClass;
 use RuntimeException;
@@ -18,6 +19,7 @@ final readonly class ModuleMigrationRunner
     private string $modulesBaseDir;
     private string $domainUri;
     private string $serverAddress;
+    private SqlMigrationExecutor $sqlExecutor;
 
     public function __construct(
         private PDO $pdo,
@@ -33,6 +35,7 @@ final readonly class ModuleMigrationRunner
         $this->domainUri = $domainUri;
         $trimmedIp = \trim($serverAddress);
         $this->serverAddress = \filter_var($trimmedIp, \FILTER_VALIDATE_IP) !== false ? $trimmedIp : '127.0.0.1';
+        $this->sqlExecutor = new SqlMigrationExecutor($this->pdo);
     }
 
     public function tableName(): string
@@ -81,41 +84,47 @@ final readonly class ModuleMigrationRunner
      */
     public function migrateUp(?string $moduleName = null, ?int $steps = null, ?callable $onProgress = null): array
     {
-        $this->ensureMigrationsTable();
-        $modules = $moduleName !== null ? [$this->sanitizeModuleName($moduleName)] : $this->discoverModulesWithMigrations();
+        return $this->sqlExecutor->withMigrationLock(
+            $this->tableName(),
+            function () use ($moduleName, $steps, $onProgress): array {
+                $this->ensureMigrationsTable();
+                $modules = $moduleName !== null ? [$this->sanitizeModuleName($moduleName)] : $this->discoverModulesWithMigrations();
 
-        $pendingQueue = [];
-        foreach ($modules as $mod) {
-            $available = $this->discoverModuleMigrations($mod);
-            $applied = $this->getAppliedMap($mod);
+                $pendingQueue = [];
+                foreach ($modules as $mod) {
+                    $available = $this->discoverModuleMigrations($mod);
+                    $applied = $this->getAppliedMap($mod);
 
-            foreach ($available as $name => $spec) {
-                if (!isset($applied[$name])) {
-                    $pendingQueue[] = [$mod, $name, $spec];
+                    foreach ($available as $name => $spec) {
+                        if (!isset($applied[$name])) {
+                            $pendingQueue[] = [$mod, $name, $spec];
+                        }
+                    }
                 }
-            }
-        }
 
-        if ($steps !== null) {
-            $maxSteps = \clamp($steps, 1, 100_000);
-            $pendingQueue = \array_slice($pendingQueue, 0, $maxSteps);
-        }
+                if ($steps !== null) {
+                    $maxSteps = \clamp($steps, 1, 100_000);
+                    $pendingQueue = \array_slice($pendingQueue, 0, $maxSteps);
+                }
 
-        $total = \count($pendingQueue);
-        $appliedLabels = [];
+                $total = \count($pendingQueue);
+                $appliedLabels = [];
 
-        foreach ($pendingQueue as $idx => [$mod, $name, $spec]) {
-            $label = "{$mod}:{$name}";
-            $this->executeUp($mod, $name, $spec);
-            $this->recordApplied($mod, $name, $spec['hash']);
-            $appliedLabels[] = $label;
+                foreach ($pendingQueue as $idx => [$mod, $name, $spec]) {
+                    $label = "{$mod}:{$name}";
+                    $this->executeUp($mod, $name, $spec);
+                    $this->retireLegacyModuleAliases($mod, $name);
+                    $this->recordApplied($mod, $name, $spec['hash']);
+                    $appliedLabels[] = $label;
 
-            if ($onProgress !== null) {
-                $onProgress($idx + 1, $total, $label);
-            }
-        }
+                    if ($onProgress !== null) {
+                        $onProgress($idx + 1, $total, $label);
+                    }
+                }
 
-        return $appliedLabels;
+                return $appliedLabels;
+            },
+        );
     }
 
     /**
@@ -126,35 +135,40 @@ final readonly class ModuleMigrationRunner
      */
     public function migrateDown(?string $moduleName = null, int $steps = 1, ?callable $onProgress = null): array
     {
-        $this->ensureMigrationsTable();
-        $safeSteps = \clamp($steps, 1, 100_000);
+        return $this->sqlExecutor->withMigrationLock(
+            $this->tableName(),
+            function () use ($moduleName, $steps, $onProgress): array {
+                $this->ensureMigrationsTable();
+                $safeSteps = \clamp($steps, 1, 100_000);
 
-        $appliedRows = $this->fetchAppliedHistoryDesc($moduleName !== null ? $this->sanitizeModuleName($moduleName) : null);
-        $toRollback = \array_slice($appliedRows, 0, $safeSteps);
+                $appliedRows = $this->fetchAppliedHistoryDesc($moduleName !== null ? $this->sanitizeModuleName($moduleName) : null);
+                $toRollback = \array_slice($appliedRows, 0, $safeSteps);
 
-        $total = \count($toRollback);
-        $rolledBack = [];
+                $total = \count($toRollback);
+                $rolledBack = [];
 
-        foreach ($toRollback as $idx => $row) {
-            $mod = $row['module'];
-            $name = $row['migration'];
-            $available = $this->discoverModuleMigrations($mod);
-            $label = "{$mod}:{$name}";
+                foreach ($toRollback as $idx => $row) {
+                    $mod = $row['module'];
+                    $name = $row['migration'];
+                    $available = $this->discoverModuleMigrations($mod);
+                    $label = "{$mod}:{$name}";
 
-            if (!isset($available[$name])) {
-                throw new RuntimeException("Cannot downgrade missing migration definition '{$label}'.");
-            }
+                    if (!isset($available[$name])) {
+                        throw new RuntimeException("Cannot downgrade missing migration definition '{$label}'.");
+                    }
 
-            $this->executeDown($mod, $name, $available[$name]);
-            $this->deleteAppliedRecord($mod, $name);
-            $rolledBack[] = $label;
+                    $this->executeDown($mod, $name, $available[$name]);
+                    $this->deleteAppliedRecord($mod, $name);
+                    $rolledBack[] = $label;
 
-            if ($onProgress !== null) {
-                $onProgress($idx + 1, $total, $label);
-            }
-        }
+                    if ($onProgress !== null) {
+                        $onProgress($idx + 1, $total, $label);
+                    }
+                }
 
-        return $rolledBack;
+                return $rolledBack;
+            },
+        );
     }
 
     /**
@@ -167,42 +181,47 @@ final readonly class ModuleMigrationRunner
      */
     public function rollbackSpecificMigrations(array $moduleMigrationLabels, ?callable $onProgress = null): array
     {
-        $this->ensureMigrationsTable();
-        if ($moduleMigrationLabels === []) {
-            return [];
-        }
+        return $this->sqlExecutor->withMigrationLock(
+            $this->tableName(),
+            function () use ($moduleMigrationLabels, $onProgress): array {
+                $this->ensureMigrationsTable();
+                if ($moduleMigrationLabels === []) {
+                    return [];
+                }
 
-        $total = \count($moduleMigrationLabels);
-        $rolledBack = [];
+                $total = \count($moduleMigrationLabels);
+                $rolledBack = [];
 
-        foreach ($moduleMigrationLabels as $idx => $rawLabel) {
-            if (!\str_contains($rawLabel, ':')) {
-                continue;
-            }
+                foreach ($moduleMigrationLabels as $idx => $rawLabel) {
+                    if (!\str_contains($rawLabel, ':')) {
+                        continue;
+                    }
 
-            [$modRaw, $migName] = \explode(':', $rawLabel, 2);
-            $mod = $this->sanitizeModuleName($modRaw);
-            $applied = $this->getAppliedMap($mod);
-            if (!isset($applied[$migName])) {
-                continue;
-            }
+                    [$modRaw, $migName] = \explode(':', $rawLabel, 2);
+                    $mod = $this->sanitizeModuleName($modRaw);
+                    $applied = $this->getAppliedMap($mod);
+                    if (!isset($applied[$migName])) {
+                        continue;
+                    }
 
-            $available = $this->discoverModuleMigrations($mod);
-            $label = "{$mod}:{$migName}";
-            if (!isset($available[$migName])) {
-                throw new RuntimeException("Cannot downgrade missing migration definition '{$label}'.");
-            }
+                    $available = $this->discoverModuleMigrations($mod);
+                    $label = "{$mod}:{$migName}";
+                    if (!isset($available[$migName])) {
+                        throw new RuntimeException("Cannot downgrade missing migration definition '{$label}'.");
+                    }
 
-            $this->executeDown($mod, $migName, $available[$migName]);
-            $this->deleteAppliedRecord($mod, $migName);
-            $rolledBack[] = $label;
+                    $this->executeDown($mod, $migName, $available[$migName]);
+                    $this->deleteAppliedRecord($mod, $migName);
+                    $rolledBack[] = $label;
 
-            if ($onProgress !== null) {
-                $onProgress($idx + 1, $total, $label);
-            }
-        }
+                    if ($onProgress !== null) {
+                        $onProgress($idx + 1, $total, $label);
+                    }
+                }
 
-        return $rolledBack;
+                return $rolledBack;
+            },
+        );
     }
 
     /**
@@ -424,186 +443,12 @@ final readonly class ModuleMigrationRunner
 
     private function executeSqlBatch(string $sqlBatch): void
     {
-        $statements = \preg_split('/;\s*(?:\r?\n|$)/', \trim($sqlBatch)) ?: [];
-        $isSqlite = $this->isSqlite();
-
-        foreach ($statements as $statement) {
-            $trimmed = \trim($statement);
-            if ($trimmed === '') {
-                continue;
-            }
-
-            if ($isSqlite) {
-                foreach ($this->adaptStatementsForSqlite($trimmed) as $sqliteStmt) {
-                    if ($sqliteStmt !== '') {
-                        $this->pdo->exec($sqliteStmt);
-                    }
-                }
-                continue;
-            }
-
-            $mysqlStmt = $this->adaptStatementForMysql($trimmed);
-            if ($mysqlStmt !== null && $mysqlStmt !== '') {
-                $this->pdo->exec($mysqlStmt);
-            }
-        }
-    }
-
-    /**
-     * Translates MySQL 8.4+ DDL/DML constructs into equivalent SQLite statements when running
-     * module migrations against in-memory or local SQLite databases.
-     *
-     * @return list<string>
-     */
-    private function adaptStatementsForSqlite(string $statement): array
-    {
-        if (\preg_match('/^\s*ALTER\s+TABLE\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s+([\s\S]+)$/i', $statement, $alterMatch) === 1) {
-            $tableName = $alterMatch[1];
-            $clausesBody = \trim($alterMatch[2]);
-
-            if (\preg_match('/^\s*(?:ADD\s+(?:UNIQUE\s+)?KEY|DROP\s+KEY)\b/i', $clausesBody) === 1) {
-                $converted = [];
-                $parts = \preg_split('/,\s*(?=(?:ADD\s+(?:UNIQUE\s+)?KEY|DROP\s+KEY)\b)/i', $clausesBody) ?: [];
-                foreach ($parts as $part) {
-                    $cleanPart = \trim($part);
-                    if (\preg_match('/^ADD\s+(UNIQUE\s+)?KEY\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s*\(([^()]+)\)$/i', $cleanPart, $addKeyMatch) === 1) {
-                        $uniqueKw = \trim($addKeyMatch[1]) !== '' ? 'UNIQUE ' : '';
-                        $idxName = $addKeyMatch[2];
-                        $cols = $addKeyMatch[3];
-                        $converted[] = "CREATE {$uniqueKw}INDEX IF NOT EXISTS \"{$idxName}\" ON \"{$tableName}\" ({$cols})";
-                    } elseif (\preg_match('/^DROP\s+KEY\s+[`"]?([a-zA-Z0-9_]+)[`"]?$/i', $cleanPart, $dropKeyMatch) === 1) {
-                        $idxName = $dropKeyMatch[1];
-                        $converted[] = "DROP INDEX IF EXISTS \"{$idxName}\"";
-                    }
-                }
-
-                if ($converted !== []) {
-                    return $converted;
-                }
-            }
-        }
-
-        $postStatements = [];
-        $adapted = $statement;
-
-        if (\preg_match('/^\s*CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s*\(/i', $adapted, $createMatch) === 1) {
-            $tableName = $createMatch[1];
-
-            $adapted = \preg_replace_callback(
-                '/,\s*KEY\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s*\(([^()]+)\)/i',
-                static function (array $m) use ($tableName, &$postStatements): string {
-                    $idxName = $m[1];
-                    $cols = $m[2];
-                    $postStatements[] = "CREATE INDEX IF NOT EXISTS \"{$idxName}\" ON \"{$tableName}\" ({$cols})";
-                    return '';
-                },
-                $adapted,
-            ) ?? $adapted;
-
-            $adapted = \preg_replace(
-                '/UNIQUE\s+KEY\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s*\(([^()]+)\)/i',
-                'CONSTRAINT "$1" UNIQUE ($2)',
-                $adapted,
-            ) ?? $adapted;
-
-            $adapted = \preg_replace(
-                '/([`"]?[a-zA-Z0-9_]+[`"]?)\s+(?:BIGINT|INT|INTEGER|MEDIUMINT|SMALLINT)(?:\s+UNSIGNED)?(?:\s+NOT\s+NULL)?\s+AUTO_INCREMENT\s+PRIMARY\s+KEY/i',
-                '$1 INTEGER PRIMARY KEY AUTOINCREMENT',
-                $adapted,
-            ) ?? $adapted;
-
-            $adapted = \preg_replace('/\bUNSIGNED\b/i', '', $adapted) ?? $adapted;
-            $adapted = \preg_replace('/\s+CHARACTER\s+SET\s+[a-zA-Z0-9_]+/i', '', $adapted) ?? $adapted;
-            $adapted = \preg_replace('/\s+COLLATE\s+[a-zA-Z0-9_]+/i', '', $adapted) ?? $adapted;
-            $adapted = \preg_replace('/\s+COMMENT\s+\'(?:\'\'|[^\'])*\'/i', '', $adapted) ?? $adapted;
-            $adapted = \preg_replace('/\s+ON\s+UPDATE\s+CURRENT_TIMESTAMP(?:\(\d+\))?/i', '', $adapted) ?? $adapted;
-            $adapted = \preg_replace('/\bCURRENT_TIMESTAMP\(\d+\)/i', 'CURRENT_TIMESTAMP', $adapted) ?? $adapted;
-            $adapted = \preg_replace('/\bDATETIME\(\d+\)/i', 'DATETIME', $adapted) ?? $adapted;
-            $adapted = \preg_replace(
-                '/DEFAULT\s*\(\s*UUID_TO_BIN\s*\(\s*UUID\s*\(\s*\)(?:\s*,\s*\d+)?\s*\)\s*\)/i',
-                'DEFAULT (randomblob(16))',
-                $adapted,
-            ) ?? $adapted;
-            $adapted = \preg_replace('/\)\s*ENGINE\s*=\s*[a-zA-Z0-9_]+[\s\S]*$/i', ')', $adapted) ?? $adapted;
-        } else {
-            $adapted = \preg_replace(
-                '/\bUUID_TO_BIN\s*\(\s*UUID\s*\(\s*\)(?:\s*,\s*\d+)?\s*\)/i',
-                'randomblob(16)',
-                $adapted,
-            ) ?? $adapted;
-        }
-
-        return [\trim($adapted), ...$postStatements];
-    }
-
-    /**
-     * Normalizes portable/SQLite DDL constructs when executing against MySQL 8.4+ / MariaDB.
-     */
-    private function adaptStatementForMysql(string $statement): ?string
-    {
-        if (\preg_match(
-            '/^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s+ON\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s*\(([\s\S]+)\)\s*$/i',
-            $statement,
-            $idxMatch,
-        ) === 1) {
-            $uniqueKw = \trim($idxMatch[1]) !== '' ? 'UNIQUE ' : '';
-            $idxName = $idxMatch[2];
-            $tableName = $idxMatch[3];
-            $cols = $idxMatch[4];
-
-            if ($this->mysqlIndexExists($tableName, $idxName)) {
-                return null;
-            }
-
-            return "CREATE {$uniqueKw}INDEX `{$idxName}` ON `{$tableName}` ({$cols})";
-        }
-
-        if (\preg_match(
-            '/^\s*DROP\s+INDEX\s+IF\s+EXISTS\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s+ON\s+[`"]?([a-zA-Z0-9_]+)[`"]?\s*$/i',
-            $statement,
-            $dropMatch,
-        ) === 1) {
-            $idxName = $dropMatch[1];
-            $tableName = $dropMatch[2];
-
-            if (!$this->mysqlIndexExists($tableName, $idxName)) {
-                return null;
-            }
-
-            return "DROP INDEX `{$idxName}` ON `{$tableName}`";
-        }
-
-        return \preg_replace(
-            '/\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b/i',
-            'BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY',
-            $statement,
-        ) ?? $statement;
-    }
-
-    private function mysqlIndexExists(string $tableName, string $indexName): bool
-    {
-        $stmt = $this->pdo->prepare('
-            SELECT COUNT(*)
-            FROM information_schema.STATISTICS
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = :table
-              AND INDEX_NAME = :idx
-        ');
-        $stmt->execute([
-            'table' => $tableName,
-            'idx' => $indexName,
-        ]);
-
-        try {
-            return (int) $stmt->fetchColumn() > 0;
-        } finally {
-            $stmt->closeCursor();
-        }
+        $this->sqlExecutor->executeBatch($sqlBatch);
     }
 
     private function isSqlite(): bool
     {
-        return \strtolower((string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME)) === 'sqlite';
+        return $this->sqlExecutor->isSqlite();
     }
 
     private function adaptSql(string $sql, string $moduleName): string
@@ -724,15 +569,41 @@ final readonly class ModuleMigrationRunner
     private function recordApplied(string $moduleName, string $migrationName, string $hash): void
     {
         $table = $this->tableName();
-        $stmt = $this->pdo->prepare(
-            "INSERT INTO {$table} (module, migration, migration_hash, applied_at) VALUES (:module, :migration, :hash, :applied_at)"
-        );
+        $appliedAt = \gmdate('Y-m-d H:i:s');
+
+        $sql = $this->isSqlite()
+            ? "INSERT INTO \"{$table}\" (\"module\", \"migration\", \"migration_hash\", \"applied_at\")
+               VALUES (:module, :migration, :hash, :applied_at)
+               ON CONFLICT(\"module\", \"migration\") DO UPDATE SET
+                   \"migration_hash\" = excluded.\"migration_hash\",
+                   \"applied_at\" = excluded.\"applied_at\""
+            : "INSERT INTO `{$table}` (`module`, `migration`, `migration_hash`, `applied_at`)
+               VALUES (:module, :migration, :hash, :applied_at)
+               ON DUPLICATE KEY UPDATE
+                   `migration_hash` = VALUES(`migration_hash`),
+                   `applied_at` = VALUES(`applied_at`)";
+
+        $stmt = $this->pdo->prepare($sql);
         $stmt->execute([
             'module' => $moduleName,
             'migration' => $migrationName,
             'hash' => $hash,
-            'applied_at' => \gmdate('Y-m-d H:i:s'),
+            'applied_at' => $appliedAt,
         ]);
+    }
+
+    private function retireLegacyModuleAliases(string $moduleName, string $canonicalName): void
+    {
+        if (\preg_match('/^[a-z]{2}(\d{4}_.+)$/', $canonicalName, $m) !== 1) {
+            return;
+        }
+
+        $numericSlug = $m[1];
+        foreach ([$numericSlug, 'a' . $numericSlug, 'm' . $numericSlug] as $legacyName) {
+            if ($legacyName !== $canonicalName) {
+                $this->deleteAppliedRecord($moduleName, $legacyName);
+            }
+        }
     }
 
     private function deleteAppliedRecord(string $moduleName, string $migrationName): void

@@ -105,4 +105,47 @@ SQL;
         $rolledBack = $runner->migrateDown(null, steps: \count($applied));
         self::assertCount(15, $rolledBack);
     }
+
+    public function testUserAuthModuleMigrationsRunCollisionFreeOnPrePopulatedUsersTable(): void
+    {
+        $realModulesDir = \dirname(__DIR__, 3) . '/Atom/Modules';
+        $runner = new ModuleMigrationRunner($this->pdo, 'storage_', $realModulesDir, 'https://storage.timonix.pl');
+
+        // Pre-apply ua0001 and ua0002 to simulate an existing production users table + keys,
+        // then clear module_migrations and insert a legacy record + custom user id = 1
+        $runner->migrateUp('UserAuth', steps: 2);
+        $this->pdo->exec("
+            INSERT INTO \"storage_users\" (
+                \"id\", \"user_uuid\", \"is_online\", \"username\", \"email\", \"country\", \"language\",
+                \"gender\", \"account_type_id\", \"role_id\", \"status_id\", \"avatar_uri\",
+                \"phone_verified\", \"two_factor_enabled\", \"registration_ip_id\", \"last_login_ip_id\",
+                \"password_hash\", \"created_at\", \"updated_at\", \"last_active_at\", \"last_login_at\"
+            ) VALUES (
+                1, X'11223344556677889900aabbccddeeff', 1, 'Atom', 'atom@localhost', 'PL', 'pl',
+                1, 45, 48, 70, 'https://storage.timonix.pl/custom-avatar.webp',
+                1, 1, 0, 0, 'prod_hash', '2026-01-01 00:00:00', '2026-01-01 00:00:00', '2026-01-01 00:00:00', '2026-01-01 00:00:00'
+            )
+        ");
+
+        $this->pdo->exec('DELETE FROM "storage_module_migrations"');
+        $this->pdo->exec("
+            INSERT INTO \"storage_module_migrations\" (\"module\", \"migration\", \"migration_hash\", \"applied_at\")
+            VALUES ('UserAuth', '0001_create_users', 'legacy_hash', '2026-01-01 00:00:00')
+        ");
+
+        // Re-running all UserAuth migrations against the populated table must succeed with zero key/row collisions
+        $applied = $runner->migrateUp('UserAuth');
+        self::assertSame([
+            'UserAuth:ua0001_create_users',
+            'UserAuth:ua0002_keys_users',
+            'UserAuth:ua0003_insert_users',
+            'UserAuth:ua0004_create_password_resets_token',
+        ], $applied);
+
+        // Existing user id = 1 must retain its production avatar_uri and password_hash
+        $avatarUri = (string) $this->pdo->query('SELECT "avatar_uri" FROM "storage_users" WHERE "id" = 1')->fetchColumn();
+        self::assertSame('https://storage.timonix.pl/custom-avatar.webp', $avatarUri);
+        self::assertSame(1, (int) $this->pdo->query('SELECT COUNT(*) FROM "storage_users"')->fetchColumn());
+        self::assertNotContains('UserAuth:0001_create_users', $runner->listAppliedMigrations('UserAuth'));
+    }
 }

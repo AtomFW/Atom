@@ -5,23 +5,21 @@ declare(strict_types=1);
 namespace Tests\Atom\Component\Mail;
 
 use Atom\Component\Mail\MailerProxy;
+use PHPMailer\PHPMailer\PHPMailer;
+use PHPUnit\Framework\Attributes\RequiresFunction;
 use PHPUnit\Framework\TestCase as PHPUnitTestCase;
+use Psr\Log\AbstractLogger;
 use Psr\Log\NullLogger;
 
 final class MailerProxyTest extends PHPUnitTestCase
 {
-    /**
-     * Test constructor respects test mode option.
-     */
-    public function testConstructorRespectsTestModeOption(): void
+    public function testConstructorRespectsTestModeOptionAndDefaultsKeepAliveToFalse(): void
     {
         $proxy = new MailerProxy(['testMode' => true], new NullLogger());
         $this->assertTrue($proxy->isTestMode());
+        $this->assertFalse($proxy->SMTPKeepAlive);
     }
 
-    /**
-     * Test set transport switches modes.
-     */
     public function testSetTransportSwitchesModes(): void
     {
         $proxy = new MailerProxy(null, new NullLogger());
@@ -34,59 +32,52 @@ final class MailerProxyTest extends PHPUnitTestCase
 
         $proxy->setTransport('sendmail');
         $this->assertSame('sendmail', $proxy->Mailer);
+
+        $proxy->setTransport('local');
+        $this->assertSame('sendmail', $proxy->Mailer);
     }
 
-    /**
-     * Test configure s m t p sets common properties.
-     */
-    public function testConfigureSMTPSetsCommonProperties(): void
+    public function testConfigureSMTPSetsCommonPropertiesAndClampsRanges(): void
     {
         $proxy = new MailerProxy(null, new NullLogger());
         $proxy->configureSMTP([
             'host' => 'smtp.example.com',
-            'port' => 2525,
+            'port' => 99999,
             'smtpAuth' => true,
             'username' => 'user',
             'password' => 'secret',
-            'encryption' => 'tls',
-            'timeout' => 30,
+            'scheme' => 'smtps',
+            'timeout' => -10,
             'keepalive' => false,
-            'smtpOptions' => ['ssl' => ['verify_peer' => false]],
+            'verifyPeer' => false,
             'localDomain' => 'local.test',
             'charset' => 'ISO-8859-1',
         ]);
 
         $this->assertSame('smtp', $proxy->Mailer);
         $this->assertSame('smtp.example.com', $proxy->Host);
-        $this->assertSame(2525, $proxy->Port);
+        $this->assertSame(65535, $proxy->Port);
         $this->assertTrue($proxy->SMTPAuth);
         $this->assertSame('user', $proxy->Username);
         $this->assertSame('secret', $proxy->Password);
-        $this->assertSame('tls', $proxy->SMTPSecure);
-        $this->assertSame(30, $proxy->Timeout);
+        $this->assertSame('ssl', $proxy->SMTPSecure);
+        $this->assertSame(1, $proxy->Timeout);
         $this->assertFalse($proxy->SMTPKeepAlive);
         $this->assertSame('local.test', $proxy->Hostname);
         $this->assertSame('ISO-8859-1', $proxy->CharSet);
-        $this->assertArrayHasKey('ssl', $proxy->SMTPOptions);
+        $this->assertFalse($proxy->SMTPOptions['ssl']['verify_peer']);
     }
 
-    /**
-     * Test set d k i m with incomplete options does not configure.
-     */
     public function testSetDKIMWithIncompleteOptionsDoesNotConfigure(): void
     {
         $proxy = new MailerProxy(null, new NullLogger());
         $proxy->setDKIM(['domain' => 'example.com']);
 
-        // PHPMailer defaults should remain empty
-        $this->assertSame('', (string)$proxy->DKIM_domain);
-        $this->assertSame('', (string)$proxy->DKIM_selector);
-        $this->assertSame('', (string)$proxy->DKIM_private);
+        $this->assertSame('', (string) $proxy->DKIM_domain);
+        $this->assertSame('', (string) $proxy->DKIM_selector);
+        $this->assertSame('', (string) $proxy->DKIM_private);
     }
 
-    /**
-     * Test set d k i m with complete options configures all.
-     */
     public function testSetDKIMWithCompleteOptionsConfiguresAll(): void
     {
         $proxy = new MailerProxy(null, new NullLogger());
@@ -105,60 +96,132 @@ final class MailerProxyTest extends PHPUnitTestCase
         $this->assertSame('id@example.com', $proxy->DKIM_identity);
     }
 
-    /**
-     * Test send html builds message and returns true in test mode.
-     */
-    public function testSendHtmlBuildsMessageAndReturnsTrueInTestMode(): void
+    public function testSendHtmlBuildsMessageAndSupportsInMemoryAndDiskEmbeddedImages(): void
     {
-        $proxy = new MailerProxy(
-            [
-            'test_mode' => true,
-            'from' => [
-                'address' => 'from@example.com',
-                'name' => 'From Name'
-                ]
-            ],
-            new NullLogger()
-        );
-        $proxy->setTestMode(true);
+        $tmpDir = \dirname(__DIR__, 4) . '/runtime/temp';
+        if (!\is_dir($tmpDir)) {
+            \mkdir($tmpDir, 0750, true);
+        }
+        $tmpImg = $tmpDir . '/mail_test_' . \bin2hex(\random_bytes(4)) . '.bin';
+        \file_put_contents($tmpImg, 'RAWIMAGEBYTES');
 
-        $ok = $proxy->sendHtml(
-            'John Doe <john@example.com>',
-            'Hello',
-            '<b>World</b>',
-            null,
-            'Alt body',
-            'reply@example.com',
-            [
-                ['filename' => 'file.txt', 'content' => 'data', 'encoding' => 'base64', 'type' => 'text/plain']
-            ]
-        );
+        try {
+            $proxy = new MailerProxy(
+                [
+                    'test_mode' => true,
+                    'from' => [
+                        'address' => 'from@example.com',
+                        'name' => 'From Name',
+                    ],
+                ],
+                new NullLogger(),
+            );
 
-        $this->assertTrue($ok);
-        $this->assertTrue($proxy->ContentType === 'text/html' || $proxy->ContentType === 'multipart/alternative');
-        $this->assertSame('Hello', $proxy->Subject);
-        $this->assertSame('<b>World</b>', $proxy->Body);
-        $this->assertSame('Alt body', $proxy->AltBody);
-        $this->assertNotEmpty($proxy->getCustomHeaders());
+            $ok = $proxy->sendHtml(
+                'John Doe <john@example.com>',
+                'Hello',
+                '<b>World</b>',
+                null,
+                'Alt body',
+                'reply@example.com',
+                [
+                    ['filename' => 'file.txt', 'content' => 'data', 'encoding' => 'base64', 'type' => 'text/plain'],
+                ],
+                [
+                    ['filename' => 'logo.png', 'cid' => 'mem-logo', 'content' => 'PNGDATA', 'type' => 'image/png'],
+                    ['path' => $tmpImg, 'cid' => 'disk-logo', 'name' => 'disk.png', 'type' => 'image/png'],
+                ],
+            );
+
+            $this->assertTrue($ok);
+            $this->assertTrue($proxy->ContentType === 'text/html' || $proxy->ContentType === 'multipart/alternative');
+            $this->assertSame('Hello', $proxy->Subject);
+            $this->assertSame('<b>World</b>', $proxy->Body);
+            $this->assertSame('Alt body', $proxy->AltBody);
+            $this->assertCount(3, $proxy->getAttachments());
+        } finally {
+            if (\is_file($tmpImg)) {
+                \unlink($tmpImg);
+            }
+        }
     }
 
-    /**
-     * Test send text builds message and returns true in test mode.
-     */
+    public function testConsecutiveSendsDoNotLeakHeadersReplyToOrAltBody(): void
+    {
+        $proxy = new MailerProxy(['test_mode' => true], new NullLogger());
+
+        $this->assertTrue($proxy->sendHtml('a@example.com', 'S1', '<b>1</b>', 'from@example.com', 'Alt1', 'r1@example.com'));
+        $this->assertTrue($proxy->sendHtml('b@example.com', 'S2', '<b>2</b>', 'from@example.com', 'Alt2', 'r2@example.com'));
+
+        $headerNames = \array_column($proxy->getCustomHeaders(), 0);
+        $this->assertSame(['X-Atom', 'X-Mailer', 'X-Identity'], $headerNames);
+        $this->assertSame([['r2@example.com', '']], \array_values($proxy->getReplyToAddresses()));
+
+        $this->assertTrue($proxy->sendText('c@example.com', 'S3', 'Plain', 'from@example.com'));
+        $this->assertSame('', $proxy->AltBody);
+        $this->assertSame([], $proxy->getReplyToAddresses());
+    }
+
+    public function testInvalidAddressReturnsFalseWithoutEchoingAndMasksSecretsInLogs(): void
+    {
+        $logger = new class extends AbstractLogger {
+            /** @var list<array{level: string, message: string, context: array<string, mixed>}> */
+            public array $records = [];
+
+            #[\Override]
+            public function log($level, \Stringable|string $message, array $context = []): void
+            {
+                $this->records[] = [
+                    'level' => (string) $level,
+                    'message' => (string) $message,
+                    'context' => $context,
+                ];
+            }
+        };
+
+        \ob_start();
+        try {
+            $proxy = new MailerProxy(
+                [
+                    'test_mode' => true,
+                    'smtp' => [
+                        'host' => 'smtp.example.com',
+                        'password' => 'SuperSecretSmtpPass123',
+                        'dsn' => 'smtp://user:DsnSecretPass999@smtp.example.com:587',
+                    ],
+                ],
+                $logger,
+            );
+            $ok = $proxy->sendHtml('not-an-email', 'Subject', '<b>Body</b>', 'from@example.com');
+            $output = \ob_get_clean();
+        } catch (\Throwable $e) {
+            \ob_end_clean();
+            throw $e;
+        }
+
+        $this->assertFalse($ok);
+        $this->assertSame('', $output);
+        $this->assertNotNull($proxy->getLastError());
+        $this->assertStringContainsString('Invalid address', (string) $proxy->getLastError());
+
+        $serializedLogs = \json_encode($logger->records, \JSON_THROW_ON_ERROR);
+        $this->assertStringNotContainsString('SuperSecretSmtpPass123', $serializedLogs);
+        $this->assertStringNotContainsString('DsnSecretPass999', $serializedLogs);
+        $this->assertStringContainsString('Supe*', $serializedLogs);
+    }
+
     public function testSendTextBuildsMessageAndReturnsTrueInTestMode(): void
     {
         $proxy = new MailerProxy(
             [
-            'test_mode' => true,
-            'from' => [
-                'address' => 'from@example.com',
-                'name' => 'From Name'
-                ]
+                'test_mode' => true,
+                'from' => [
+                    'address' => 'from@example.com',
+                    'name' => 'From Name',
+                ],
             ],
-            new NullLogger()
+            new NullLogger(),
         );
-
-        $proxy->setTestMode(true);
 
         $ok = $proxy->sendText(
             'john@example.com',
@@ -166,7 +229,7 @@ final class MailerProxyTest extends PHPUnitTestCase
             'Plain text body',
             null,
             null,
-            'reply@example.com'
+            'reply@example.com',
         );
 
         $this->assertTrue($ok);
@@ -175,36 +238,44 @@ final class MailerProxyTest extends PHPUnitTestCase
         $this->assertSame('text/plain', $proxy->ContentType);
     }
 
-    /**
-     * Test send loop counts ok and failed.
-     */
-    public function testSendLoopCountsOkAndFailed(): void
+    public function testSendLoopIsolatesFailedEnvelopesAndRestoresDefaultSender(): void
     {
-        $proxy = new MailerProxy(['test_mode' => true], new NullLogger());
-        $proxy->setTestMode(true);
+        $proxy = new MailerProxy(
+            [
+                'test_mode' => true,
+                'from' => ['address' => 'default@example.com', 'name' => 'Default'],
+            ],
+            new NullLogger(),
+        );
 
         $result = $proxy->sendLoop([
             [
+                'from' => 'override@example.com',
                 'to' => ['A User <a@example.com>'],
                 'subject' => 'S1',
-                'body' => 'B1',
-                'is_html' => false,
+                'body' => '<b>B1</b>',
+                'alt' => 'Alt1',
+                'is_html' => true,
                 'headers' => ['X-Loop' => '1'],
+            ],
+            [
+                'to' => ['invalid-email-address'],
+                'subject' => 'Bad',
+                'body' => 'Should fail without aborting loop',
             ],
             [
                 'to' => ['b@example.com', ['c@example.com', 'C User']],
                 'subject' => 'S2',
-                'body' => '<b>B2</b>',
-                'is_html' => true,
+                'body' => 'Plain B2',
+                'is_html' => false,
             ],
         ]);
 
-        $this->assertSame(['ok' => 2, 'failed' => 0], $result);
+        $this->assertSame(['ok' => 2, 'failed' => 1], $result);
+        $this->assertSame('default@example.com', $proxy->From);
+        $this->assertSame('', $proxy->AltBody);
     }
 
-    /**
-     * Test split address and name parses correctly.
-     */
     public function testSplitAddressAndNameParsesCorrectly(): void
     {
         $ref = new \ReflectionClass(MailerProxy::class);
@@ -219,16 +290,41 @@ final class MailerProxyTest extends PHPUnitTestCase
         $this->assertSame(['plain@example.com', ''], $r2);
     }
 
-    /**
-     * Test get to addresses safe call.
-     */
-    public function testGetToAddressesSafeCall(): void
+    public function testGetToAddressesIsNotOverridden(): void
+    {
+        $method = new \ReflectionMethod(MailerProxy::class, 'getToAddresses');
+
+        $this->assertSame(PHPMailer::class, $method->getDeclaringClass()->getName());
+    }
+
+    public function testInheritedGetToAddressesKeepsPHPMailerContract(): void
     {
         $proxy = new MailerProxy(['test_mode' => true], new NullLogger());
-        $proxy->setTestMode(true);
 
-        $proxy->sendText('to@example.com', 'S', 'B', 'from@example.com');
-        $list = $proxy->getToAddresses();
-        $this->assertIsArray($list);
+        $proxy->sendText('John Doe <to@example.com>', 'S', 'B', 'from@example.com');
+
+        $this->assertSame([['to@example.com', 'John Doe']], $proxy->getToAddresses());
+    }
+
+    public function testGetToEmailsReturnsPlainAddresses(): void
+    {
+        $proxy = new MailerProxy(null, new NullLogger());
+        $proxy->addAddress('a@example.com', 'A User');
+        $proxy->addAddress('b@example.com');
+        $proxy->addCC('cc@example.com');
+
+        $this->assertSame(['a@example.com', 'b@example.com'], $proxy->getToEmails());
+    }
+
+    #[RequiresFunction('idn_to_ascii')]
+    public function testGetToEmailsIncludesQueuedIdnAddressesOnDemand(): void
+    {
+        $proxy = new MailerProxy(null, new NullLogger());
+        $proxy->addAddress('a@example.com');
+        $proxy->addAddress('user@bücher.example');
+        $proxy->addCC('cc@bücher.example');
+
+        $this->assertSame(['a@example.com'], $proxy->getToEmails());
+        $this->assertSame(['a@example.com', 'user@bücher.example'], $proxy->getToEmails(includeQueued: true));
     }
 }

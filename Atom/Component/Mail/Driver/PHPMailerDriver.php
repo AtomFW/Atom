@@ -5,25 +5,44 @@ declare(strict_types=1);
 namespace Atom\Component\Mail\Driver;
 
 use Atom\Component\Mail\Interface\MailerDriverInterface;
+use Atom\Component\Mail\Support\PHPMailerSmtpConfigurator;
+use PHPMailer\PHPMailer\Exception as PHPMailerException;
 use PHPMailer\PHPMailer\PHPMailer;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use SensitiveParameter;
 use Throwable;
 
 /**
  * PHPMailer-backed MailerDriverInterface implementation.
+ *
+ * Builder methods never throw: PHPMailer validation errors are remembered and reported by send()/getErrorInfo().
+ * SMTP debug output is always routed to the PSR-3 logger (never echoed).
  */
 final class PHPMailerDriver implements MailerDriverInterface
 {
-    private PHPMailer $mail;
-    private ?string $error = null;
+    private const int DEFAULT_TIMEOUT = 60;
 
-    public function __construct()
+    private readonly PHPMailer $mail;
+    private readonly LoggerInterface $logger;
+    private ?string $error = null;
+    private ?string $buildError = null;
+    private string $defaultFrom;
+    private string $defaultFromName;
+    private bool $explicitFrom = false;
+
+    public function __construct(?LoggerInterface $logger = null, ?PHPMailer $mail = null)
     {
-        $this->mail = new PHPMailer(true);
+        $this->logger = $logger ?? new NullLogger();
+        $this->mail = $mail ?? new PHPMailer(true);
         $this->mail->CharSet = 'UTF-8';
         $this->mail->SMTPAutoTLS = true;
         $this->mail->SMTPKeepAlive = false;
-        $this->mail->Timeout = 60;
+        $this->mail->Timeout = self::DEFAULT_TIMEOUT;
+        $this->mail->Debugoutput = $this->logger;
+
+        $this->defaultFrom = $this->mail->From;
+        $this->defaultFromName = $this->mail->FromName;
     }
 
     #[\Override]
@@ -33,33 +52,45 @@ final class PHPMailerDriver implements MailerDriverInterface
     }
 
     #[\Override]
+    public function setDefaultFrom(string $address, string $name = ''): void
+    {
+        $this->defaultFrom = $address;
+        $this->defaultFromName = $name;
+
+        if (!$this->explicitFrom) {
+            $this->guard($this->mail->setFrom(...), $address, $name, false);
+        }
+    }
+
+    #[\Override]
     public function setFrom(string $address, string $name = ''): void
     {
-        $this->mail->setFrom($address, $name);
+        $this->explicitFrom = true;
+        $this->guard($this->mail->setFrom(...), $address, $name);
     }
 
     #[\Override]
     public function addAddress(string $address, string $name = ''): void
     {
-        $this->mail->addAddress($address, $name);
+        $this->guard($this->mail->addAddress(...), $address, $name);
     }
 
     #[\Override]
     public function addReplyTo(string $address, string $name = ''): void
     {
-        $this->mail->addReplyTo($address, $name);
+        $this->guard($this->mail->addReplyTo(...), $address, $name);
     }
 
     #[\Override]
     public function addCC(string $address, string $name = ''): void
     {
-        $this->mail->addCC($address, $name);
+        $this->guard($this->mail->addCC(...), $address, $name);
     }
 
     #[\Override]
     public function addBCC(string $address, string $name = ''): void
     {
-        $this->mail->addBCC($address, $name);
+        $this->guard($this->mail->addBCC(...), $address, $name);
     }
 
     #[\Override]
@@ -89,15 +120,14 @@ final class PHPMailerDriver implements MailerDriverInterface
     #[\Override]
     public function addAttachment(string $path, ?string $name = null): void
     {
-        $this->mail->addAttachment($path, $name ?? '');
+        $this->guard($this->mail->addAttachment(...), $path, $name ?? '');
     }
 
     #[\Override]
     public function clearAddresses(): void
     {
-        $this->mail->clearAddresses();
-        $this->mail->clearCCs();
-        $this->mail->clearBCCs();
+        $this->mail->clearAllRecipients();
+        $this->mail->clearReplyTos();
     }
 
     #[\Override]
@@ -109,7 +139,7 @@ final class PHPMailerDriver implements MailerDriverInterface
     #[\Override]
     public function addCustomHeader(string $name, string $value): void
     {
-        $this->mail->addCustomHeader($name, $value);
+        $this->guard($this->mail->addCustomHeader(...), $name, $value);
     }
 
     #[\Override]
@@ -127,59 +157,79 @@ final class PHPMailerDriver implements MailerDriverInterface
     #[\Override]
     public function setDKIM(#[SensitiveParameter] array $options): void
     {
-        if (!empty($options['private_key_file']) && !empty($options['domain']) && !empty($options['selector'])) {
-            $this->mail->DKIM_domain = (string) $options['domain'];
-            $this->mail->DKIM_private = (string) $options['private_key_file'];
-            $this->mail->DKIM_selector = (string) $options['selector'];
-            if (!empty($options['passphrase'])) {
-                $this->mail->DKIM_passphrase = (string) $options['passphrase'];
-            }
+        if (empty($options['private_key_file']) || empty($options['domain']) || empty($options['selector'])) {
+            return;
+        }
+
+        $this->mail->DKIM_domain = (string) $options['domain'];
+        $this->mail->DKIM_private = (string) $options['private_key_file'];
+        $this->mail->DKIM_selector = (string) $options['selector'];
+        if (!empty($options['passphrase'])) {
+            $this->mail->DKIM_passphrase = (string) $options['passphrase'];
+        }
+        if (!empty($options['identity'])) {
+            $this->mail->DKIM_identity = (string) $options['identity'];
         }
     }
 
+    /**
+     * Accepts the `config/mail.php` choice arrays: `driver` (`smtp` | `native` | `local`) selects the transport
+     * (legacy `isSMTP => true` still works), the remaining keys are mapped by {@see PHPMailerSmtpConfigurator}.
+     */
     #[\Override]
     public function setMailerOptions(#[SensitiveParameter] array $options): void
     {
-        if (($options['isSMTP'] ?? false) === true) {
-            $this->mail->isSMTP();
-        }
-        if (!empty($options['host'])) {
-            $this->mail->Host = (string) $options['host'];
-        }
-        if (isset($options['smtpAuth'])) {
-            $this->mail->SMTPAuth = (bool) $options['smtpAuth'];
-        }
-        if (!empty($options['username'])) {
-            $this->mail->Username = (string) $options['username'];
-        }
-        if (!empty($options['password'])) {
-            $this->mail->Password = (string) $options['password'];
-        }
-        if (!empty($options['port'])) {
-            $this->mail->Port = \clamp((int) $options['port'], 1, 65535);
-        }
-        if (!empty($options['encryption'])) {
-            $this->mail->SMTPSecure = (string) $options['encryption'];
-        }
-        if (isset($options['timeout'])) {
-            $this->mail->Timeout = \clamp((int) $options['timeout'], 1, 3600);
-        }
-        if (isset($options['smtpOptions']) && \is_array($options['smtpOptions'])) {
-            $this->mail->SMTPOptions = $options['smtpOptions'];
-        }
-        if (!empty($options['debug'])) {
-            $this->mail->SMTPDebug = (int) $options['debug'];
-        }
+        $driver = \is_string($options['driver'] ?? null) ? \strtolower($options['driver']) : null;
+
+        match (true) {
+            ($options['isSMTP'] ?? false) === true, $driver === 'smtp' => $this->mail->isSMTP(),
+            $driver === 'local', $driver === 'sendmail' => $this->mail->isSendmail(),
+            $driver === 'native', $driver === 'mail' => $this->mail->isMail(),
+            default => null,
+        };
+
+        PHPMailerSmtpConfigurator::apply($this->mail, $options);
+    }
+
+    #[\Override]
+    public function reset(): void
+    {
+        $this->mail->clearAllRecipients();
+        $this->mail->clearReplyTos();
+        $this->mail->clearAttachments();
+        $this->mail->clearCustomHeaders();
+        $this->mail->Subject = '';
+        $this->mail->Body = '';
+        $this->mail->AltBody = '';
+        $this->mail->Ical = '';
+        $this->mail->Sender = '';
+        $this->mail->Priority = null;
+        $this->mail->isHTML(false);
+
+        $this->explicitFrom = false;
+        $this->mail->From = $this->defaultFrom;
+        $this->mail->FromName = $this->defaultFromName;
+
+        $this->mail->ErrorInfo = '';
+        $this->error = null;
+        $this->buildError = null;
     }
 
     #[\Override]
     public function send(): bool
     {
         $this->error = null;
+
+        if ($this->buildError !== null) {
+            $this->error = $this->buildError;
+            return false;
+        }
+
         try {
             return (bool) $this->mail->send();
         } catch (Throwable $e) {
             $this->error = $e->getMessage();
+            $this->logger->warning('PHPMailerDriver send failed', ['error' => $this->error]);
             return false;
         }
     }
@@ -189,8 +239,20 @@ final class PHPMailerDriver implements MailerDriverInterface
     {
         return $this->error ?? ($this->mail->ErrorInfo !== '' ? $this->mail->ErrorInfo : null);
     }
-}
 
-if (!\class_exists('Atom\\Mail\\Driver\\PHPMailerDriver', false)) {
-    \class_alias(PHPMailerDriver::class, 'Atom\\Mail\\Driver\\PHPMailerDriver');
+    /**
+     * Runs a PHPMailer builder call and converts its validation exception into a deferred build error.
+     */
+    private function guard(\Closure $operation, mixed ...$arguments): void
+    {
+        try {
+            // PHPMailer created with `$exceptions = false` reports failures through `false` + ErrorInfo.
+            if ($operation(...$arguments) === false && $this->mail->ErrorInfo !== '') {
+                $this->buildError ??= $this->mail->ErrorInfo;
+            }
+        } catch (PHPMailerException | \ValueError $e) {
+            $this->buildError ??= $e->getMessage();
+            $this->logger->warning('PHPMailerDriver rejected message input', ['error' => $e->getMessage()]);
+        }
+    }
 }

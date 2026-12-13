@@ -16,5 +16,6 @@ final readonly class EmailTask implements TaskInterface
         public string $subject,
         public string $body,
         public ?string $from = null,
+        public bool $isHtml = false,
     ) {}
 }

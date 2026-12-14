@@ -19,6 +19,7 @@ use Atom\DataBase\Database;
 use Atom\DateTime\DateTime;
 use Atom\Detect\BotDetector;
 use Atom\Dom\Dom;
+use Atom\Exception\NotFoundException;
 use Atom\Exception\TooManyRequestsException;
 use Atom\FileSytem\FileSystem;
 use Atom\FileSytem\ResourcesPath;
@@ -283,10 +284,14 @@ class Atom
         }
 
         if (!empty($appConfig['botDetection']['on'])) {
+            $configuredIsBotFile = $appConfig['botDetection']['isBotFile'] ?? null;
             $this->botDetector = new BotDetector(
                 logger: $this->log,
-                isBotFile: self::$ROOT_DIR . 'Atom/Lib/Is_bot/is_bot.php',
+                userAgent: $this->request->getUserAgent(),
                 extends: (bool) ($appConfig['botDetection']['extension'] ?? false),
+                isBotFile: \is_string($configuredIsBotFile) && $configuredIsBotFile !== ''
+                    ? $configuredIsBotFile
+                    : BotDetector::DEFAULT_IS_BOT_FILE,
             );
         }
 
@@ -431,8 +436,18 @@ class Atom
         $this->resourcesPath = new ResourcesPath(self::$ROOT_DIR, $shrinkConfig);
         $this->webResourcesPath = new WebResourcesPath($appConfig['uri'], $shrinkConfig);
 
+        $skipInitialUiBuild = $this->isAtpi
+            || $this->isLiveData
+            || (
+                !$this->runtime->isSwooleMode()
+                && (
+                    $this->request->wantsEventStream()
+                    || $this->atpi->shouldSkipUiOnBoot($this->request)
+                )
+            );
+
         // Skip HTML DOM, CSS/JS minification, WebManifest, JSON-LD Scheme, and HTML <head> generation in ATPI & LiveData modes!
-        if (!$this->isAtpi && !$this->isLiveData) {
+        if (!$skipInitialUiBuild) {
             if (!empty($appConfig['dom']['on'])) {
                 $this->dom = new Dom();
             }
@@ -522,7 +537,7 @@ class Atom
         $templateCfg = \is_array($appConfig['templateData'] ?? null) ? $appConfig['templateData'] : [];
         $this->data = new DataRegistry();
         $this->view = new View(
-            autoInterpolate: !$this->isAtpi && !$this->isLiveData && (bool) ($templateCfg['on'] ?? true),
+            autoInterpolate: !$skipInitialUiBuild && (bool) ($templateCfg['on'] ?? true),
             escapeInterpolatedHtml: (bool) ($templateCfg['escapeHtml'] ?? true),
         );
         $this->modul->boot($this);
@@ -702,14 +717,24 @@ class Atom
 
         $requestStartedNs = \hrtime(true);
 
-        if ($this->isAtpi && isset($this->atpi)) {
-            $this->response->lockFormat($this->atpi->defaultFormat(), $this->atpi->isStrictFormat());
-        } elseif ($this->isLiveData) {
-            $this->response->lockFormat(ResponseFormat::EventStream, strict: true);
-        }
+        $routeAtpiMeta = isset($this->router) ? $this->router->matchAtpiMeta($this->request) : null;
+        $routeFormatOverride = $routeAtpiMeta['format'] ?? null;
+        $isRouteAtpi = $routeAtpiMeta !== null && $routeAtpiMeta['atpi'];
 
-        $enforceAtpi = isset($this->atpi) && $this->atpi->shouldEnforceForRequest($this->request, $this->isAtpi);
-        $isSseRequest = $this->isLiveData || $this->request->wantsEventStream();
+        $enforceAtpi = isset($this->atpi) && (
+            ($isRouteAtpi && $this->atpi->isEnabled())
+            || $this->atpi->shouldEnforceForRequest($this->request, $this->isAtpi)
+        );
+        $isSseRequest = $this->isLiveData || ($routeFormatOverride === null && $this->request->wantsEventStream());
+
+        if ($isSseRequest) {
+            $this->response->lockFormat(ResponseFormat::EventStream, strict: true);
+        } elseif ($enforceAtpi && isset($this->atpi)) {
+            $this->response->lockFormat(
+                $this->atpi->resolveFormat($routeFormatOverride),
+                $this->atpi->isStrictFormat(),
+            );
+        }
 
         $probe = $this->probe;
         $rootSpanId = '';
@@ -738,7 +763,16 @@ class Atom
             $this->triggerEvent(self::EVENT_BEFORE_REQUEST);
 
             if ($enforceAtpi && isset($this->atpi)) {
-                $preflight = $this->atpi->prepareRequest($this->request, $this->response, enforceRateLimit: true);
+                $this->headTag = '';
+                $this->scheme = '';
+                $this->response->markAtpiManaged(true);
+
+                $preflight = $this->atpi->prepareRequest(
+                    request: $this->request,
+                    response: $this->response,
+                    enforceRateLimit: true,
+                    formatOverride: $routeFormatOverride,
+                );
                 if ($preflight !== null) {
                     $finalOutput = $preflight;
                 } else {
@@ -792,6 +826,11 @@ class Atom
             $durationMs = \round((\hrtime(true) - $requestStartedNs) / 1_000_000, 3);
 
             $enforcedFmt = $this->response->getEnforcedFormat();
+            $isAtpiPrefixNotFound = $e instanceof NotFoundException
+                && isset($this->atpi)
+                && $this->atpi->isEnabled()
+                && $this->atpi->prefix() !== ''
+                && $this->request->isAtpiRequest($this->atpi->prefix());
 
             if ($isSseRequest || $enforcedFmt === ResponseFormat::EventStream) {
                 $this->response->unlockFormat();
@@ -802,8 +841,24 @@ class Atom
                     code: $e instanceof ResponseFormatViolationException ? 'format_violation' : 'stream_error',
                     extra: ['status' => $resolvedStatus],
                 )->toFrame();
-            } elseif (isset($this->atpi) && ($enforceAtpi || $this->request->wantsJson() || $enforcedFmt === ResponseFormat::Json || $e instanceof ResponseFormatViolationException)) {
-                $finalOutput = $this->atpi->renderThrowable($e, $this->request, $this->response, $isDebug, $durationMs);
+            } elseif (
+                isset($this->atpi)
+                && (
+                    $enforceAtpi
+                    || $isAtpiPrefixNotFound
+                    || $this->request->wantsJson()
+                    || $enforcedFmt->isDataFormat()
+                    || $e instanceof ResponseFormatViolationException
+                )
+            ) {
+                $finalOutput = $this->atpi->renderThrowable(
+                    throwable: $e,
+                    request: $this->request,
+                    response: $this->response,
+                    debug: $isDebug,
+                    durationMs: $durationMs,
+                    format: $enforcedFmt->isDataFormat() ? null : $routeFormatOverride,
+                );
             } else {
                 $debugger = isset($this->modul) ? $this->modul->get('ErrorDebugger') : null;
                 if ($isDebug && $debugger instanceof ErrorDebugger) {

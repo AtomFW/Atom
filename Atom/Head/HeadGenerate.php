@@ -30,9 +30,10 @@ final readonly class HeadGenerate
         $imageBase = (string) ($data->image ?? '');
         $uri = (string) ($data->uri ?? '');
         $canonical = (string) ($data->canonical ?? '');
-        $colorScheme = $option['colorScheme'] instanceof ColorScheme
-            ? $option['colorScheme']
-            : (ColorScheme::tryFrom((string) ($option['colorScheme'] ?? 'light')) ?? ColorScheme::LIGHT);
+        $rawColorScheme = $option['colorScheme'] ?? null;
+        $colorScheme = $rawColorScheme instanceof ColorScheme
+            ? $rawColorScheme
+            : (ColorScheme::tryFrom((string) ($rawColorScheme ?? 'light')) ?? ColorScheme::LIGHT);
 
         $head->charset()
             ->viewport()

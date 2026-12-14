@@ -200,4 +200,53 @@ final class PerformanceProfilerTest extends TestCase
         self::assertSame(['PerformanceProfiler:pp0001_create_profiler_traces'], $runner->migrateUp('PerformanceProfiler'));
         self::assertSame(['PerformanceProfiler:pp0001_create_profiler_traces'], $runner->migrateDown('PerformanceProfiler', 1));
     }
+
+    public function testSampleEngineStatusAndTerminalBannerHandleOpcacheRestrictApiWithoutErrorException(): void
+    {
+        $autoloadPath = \dirname(__DIR__, 3) . '/vendor/autoload.php';
+        $probeScript = $this->tempDir . '/restrict_api_probe.php';
+
+        $code = <<<'PHP'
+<?php
+declare(strict_types=1);
+
+require %s;
+
+$debugger = new \Atom\Modules\ErrorDebugger\ErrorDebugger();
+$debugger->registerPhpErrorPromotion();
+
+$status = \Atom\Modules\PerformanceProfiler\ResourceSnapshot::sampleEngineStatus();
+$banner = (new \Atom\Terminal\Terminal(colorsEnabled: false))->renderBanner();
+
+echo \json_encode([
+    'status' => $status,
+    'hasBanner' => \str_contains($banner, 'ATOM TERMINAL'),
+], \JSON_THROW_ON_ERROR | \JSON_PRESERVE_ZERO_FRACTION);
+PHP;
+
+        \file_put_contents($probeScript, \sprintf($code, \var_export($autoloadPath, true)));
+
+        $cmd = \sprintf(
+            '%s -d opcache.enable=1 -d opcache.enable_cli=1 -d opcache.restrict_api=%s %s 2>&1',
+            \escapeshellarg(\PHP_BINARY),
+            \escapeshellarg('/__atom_restricted_opcache_api_prefix__'),
+            \escapeshellarg($probeScript),
+        );
+
+        $outputLines = [];
+        $exitCode = 0;
+        \exec($cmd, $outputLines, $exitCode);
+        $rawOutput = \trim(\implode("\n", $outputLines));
+
+        self::assertSame(0, $exitCode, 'Subprocess failed under opcache.restrict_api: ' . $rawOutput);
+        $decoded = \json_decode($rawOutput, true, 16, \JSON_THROW_ON_ERROR);
+        self::assertIsArray($decoded);
+        self::assertTrue($decoded['hasBanner']);
+        self::assertSame([
+            'opcacheEnabled' => false,
+            'jitEnabled' => false,
+            'hitRatePercent' => 0.0,
+            'usedMemoryBytes' => 0,
+        ], $decoded['status']);
+    }
 }

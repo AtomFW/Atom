@@ -29,14 +29,22 @@ return [
     'version' => (string) env('ATPI_VERSION', 'v1'),
 
     /**
-     * Default output format enforced for ATPI responses ('json', 'problem+json', 'ndjson').
+     * Default output format enforced for ATPI responses unless overridden by a specific route or controller.
+     * Allowed values: 'json', 'xml', 'problem+json', 'ndjson', 'text', 'binary'.
      *
      * @var string
      */
     'defaultFormat' => (string) env('ATPI_DEFAULT_FORMAT', 'json'),
 
     /**
-     * Strictly forbid HTML view rendering and non-JSON payloads in `APP_ATOM_ROLE=atpi` mode
+     * Root XML element name used when serializing `AtpiEnvelope` or structured arrays in `xml` mode.
+     *
+     * @var string
+     */
+    'xmlRootElement' => (string) env('ATPI_XML_ROOT', 'response'),
+
+    /**
+     * Strictly forbid HTML view rendering and non-conforming markup in `APP_ATOM_ROLE=atpi` mode
      * and on all ATPI routes (throws `ResponseFormatViolationException` on mismatch).
      *
      * @var bool
@@ -44,12 +52,20 @@ return [
     'strictFormat' => (bool) env('ATPI_STRICT_FORMAT', true),
 
     /**
-     * Automatically activate strict ATPI JSON mode for any request URL starting with `prefix`
-     * even when registered through standard `$app->router` methods.
+     * Automatically activate strict ATPI mode for any request URL matching `prefix`
+     * even when registered through standard `$app->router` methods without `atpi: true`.
      *
      * @var bool
      */
     'enforceOnPrefix' => (bool) env('ATPI_ENFORCE_ON_PREFIX', false),
+
+    /**
+     * Automatically skip HTML DOM, CSS/JS Shrink, WebManifest, JSON-LD Scheme, and `<head>` construction
+     * during `Atom::__construct()` when the incoming request targets the ATPI `prefix`.
+     *
+     * @var bool
+     */
+    'skipUiOnPrefix' => (bool) env('ATPI_SKIP_UI_ON_PREFIX', true),
 
     /**
      * Standardized JSON envelope settings (`AtpiEnvelope`).

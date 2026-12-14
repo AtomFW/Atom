@@ -10,6 +10,7 @@ use Atom\Config\Config;
 use Atom\HttpFoundation\Exception\ResponseFormatViolationException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
+use Atom\HttpFoundation\ResponseFormat;
 use Atom\Model;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
@@ -65,6 +66,19 @@ final class SampleProductAtpiController extends AtpiController
     {
         self::$invocationCount++;
         return $this->ok(['id' => $request->getRouteParam('id')]);
+    }
+
+    public function dynamicFormat(Request $request): string
+    {
+        $fmt = $request->str('fmt', '');
+        if ($fmt === 'text') {
+            return $this->text('PONG_TEXT');
+        }
+        if ($fmt !== '') {
+            $this->withFormat($fmt);
+        }
+
+        return $this->ok(['mode' => $fmt !== '' ? $fmt : 'default']);
     }
 }
 
@@ -256,7 +270,219 @@ final class AtpiSystemTest extends TestCase
         self::assertSame(2, SampleProductAtpiController::$invocationCount);
     }
 
-    private function writeAtpiSandboxConfigs(int $globalMaxAttempts): void
+    public function testHybridWebsiteIndexRoutesWithAtpiFlagSkipUiBlockViewsAndSupportFormatOverrides(): void
+    {
+        \mkdir($this->sandboxRoot . '/resources/Views/Layouts', 0777, true);
+        \file_put_contents(
+            $this->sandboxRoot . '/resources/Views/Layouts/main.php',
+            '<!doctype html><html><body><main>{{content}}</main></body></html>',
+        );
+        \file_put_contents(
+            $this->sandboxRoot . '/resources/Views/home.php',
+            '<h1>Website UI Home</h1>',
+        );
+
+        // 1. Verify non-Swoole per-request boot (`index.php` FPM style) skips Head/Dom/Scheme when URL targets `/atpi/`
+        $this->writeAtpiSandboxConfigs(
+            globalMaxAttempts: 50,
+            atomRole: 'website',
+            defaultFormat: 'json',
+            swooleMode: false,
+        );
+        $prevUri = $_SERVER['REQUEST_URI'] ?? null;
+        $_SERVER['REQUEST_URI'] = '/newatom/public/atpi/upload';
+        try {
+            $fpmAtpiBootApp = new Atom($this->sandboxRoot);
+            self::assertFalse($fpmAtpiBootApp->isAtpiMode());
+            self::assertSame('', $fpmAtpiBootApp->headTag);
+            self::assertSame('', $fpmAtpiBootApp->scheme);
+            self::assertFalse(isset($fpmAtpiBootApp->dom));
+        } finally {
+            if ($prevUri === null) {
+                unset($_SERVER['REQUEST_URI']);
+            } else {
+                $_SERVER['REQUEST_URI'] = $prevUri;
+            }
+        }
+
+        $ref = new ReflectionClass(Config::class);
+        $ref->getProperty('from')->setValue(null, []);
+
+        // 2. Hybrid Website + ATPI routes registered in `index.php` via `$app->router` (`atpi: true`) and `$app->atpi`
+        $this->writeAtpiSandboxConfigs(
+            globalMaxAttempts: 50,
+            atomRole: 'website',
+            defaultFormat: 'json',
+            swooleMode: true,
+        );
+        $app = new Atom($this->sandboxRoot);
+
+        $app->router->get('/home', 'home');
+        $app->router->post(
+            '/newatom/public/atpi/upload',
+            static fn(): array => ['uploaded' => true, 'files' => 2],
+            atpi: true,
+        );
+        $app->router->get('/custom/blocked-ui', 'home', ['atpi' => true]);
+        $app->router->group('/integrations', static function ($r): void {
+            $r->get('/feed', static fn(): array => [
+                'channel' => 'timonix',
+                'items' => [['sku' => 'A-1'], ['sku' => 'A-2']],
+            ]);
+            $r->get('/feed.json', static fn(): array => ['channel' => 'timonix'], format: 'json');
+        }, atpi: true, format: ResponseFormat::Xml);
+
+        // Normal website route still builds and renders full HTML UI
+        $htmlRes = Response::createIsolated();
+        $htmlOut = $app->handle(
+            Request::create(server: ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/home']),
+            $htmlRes,
+        );
+        self::assertSame(200, $htmlRes->getStatusCode());
+        self::assertStringContainsString('<h1>Website UI Home</h1>', $htmlOut);
+
+        // Router route with `atpi: true` automatically wraps array in JSON AtpiEnvelope + supports OPTIONS preflight
+        $optRes = Response::createIsolated();
+        $app->handle(
+            Request::create(server: ['REQUEST_METHOD' => 'OPTIONS', 'REQUEST_URI' => '/newatom/public/atpi/upload']),
+            $optRes,
+        );
+        self::assertSame(204, $optRes->getStatusCode());
+        self::assertSame('*', $optRes->getHeader('Access-Control-Allow-Origin'));
+
+        $uploadRes = Response::createIsolated();
+        $uploadJson = $app->handle(
+            Request::create(server: ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/newatom/public/atpi/upload']),
+            $uploadRes,
+        );
+        $uploadDecoded = \json_decode($uploadJson, true);
+        self::assertSame(200, $uploadRes->getStatusCode());
+        self::assertStringContainsString('application/json', (string) $uploadRes->getHeader('Content-Type'));
+        self::assertTrue($uploadDecoded['ok']);
+        self::assertSame(['uploaded' => true, 'files' => 2], $uploadDecoded['data']);
+
+        // Router route with `['atpi' => true]` attempting to render a `View` ('home') is strictly blocked (406 JSON, zero HTML!)
+        $blockedUiRes = Response::createIsolated();
+        $blockedUiJson = $app->handle(
+            Request::create(server: ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/custom/blocked-ui']),
+            $blockedUiRes,
+        );
+        $blockedUiDecoded = \json_decode($blockedUiJson, true);
+        self::assertSame(406, $blockedUiRes->getStatusCode());
+        self::assertSame('FORMAT_VIOLATION', $blockedUiDecoded['code']);
+        self::assertStringNotContainsString('Website UI Home', $blockedUiJson);
+
+        // Router group with `atpi: true, format: ResponseFormat::Xml` serializes to XML unless child route overrides to JSON!
+        $xmlRes = Response::createIsolated();
+        $xmlBody = $app->handle(
+            Request::create(server: ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/integrations/feed']),
+            $xmlRes,
+        );
+        self::assertSame(200, $xmlRes->getStatusCode());
+        self::assertStringContainsString('application/xml', (string) $xmlRes->getHeader('Content-Type'));
+        $parsedXml = \simplexml_load_string($xmlBody);
+        self::assertNotFalse($parsedXml);
+        self::assertSame('true', (string) $parsedXml->ok);
+        self::assertSame('timonix', (string) $parsedXml->data->channel);
+        self::assertSame('A-1', (string) $parsedXml->data->items->item[0]->sku);
+        self::assertSame('A-2', (string) $parsedXml->data->items->item[1]->sku);
+
+        $overrideJsonRes = Response::createIsolated();
+        $overrideJsonBody = $app->handle(
+            Request::create(server: ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/integrations/feed.json']),
+            $overrideJsonRes,
+        );
+        self::assertStringContainsString('application/json', (string) $overrideJsonRes->getHeader('Content-Type'));
+        self::assertSame('timonix', \json_decode($overrideJsonBody, true)['data']['channel']);
+    }
+
+    public function testAtpiXmlDefaultFormatAutoSerializesDataAndErrorsUnlessRouteOrControllerOverridesIt(): void
+    {
+        $this->writeAtpiSandboxConfigs(
+            globalMaxAttempts: 50,
+            atomRole: 'atpi',
+            defaultFormat: 'xml',
+            xmlRootElement: 'atpi_envelope',
+        );
+        $app = new Atom($this->sandboxRoot);
+
+        $app->atpi->get('/status', static fn(): array => ['node' => 'n1', 'ready' => true]);
+        $app->atpi->get('/status.json', static fn(): array => ['node' => 'n1', 'ready' => true], format: 'json');
+        $app->atpi->get('/rogue-html', static fn(): string => '<!doctype html><html><body>No UI</body></html>');
+        $app->atpi->get('/dynamic', [SampleProductAtpiController::class, 'dynamicFormat']);
+
+        // 1. Default format is XML (`<atpi_envelope>`)
+        $xmlRes = Response::createIsolated();
+        $xmlOut = $app->handle(
+            Request::create(server: ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/atpi/status']),
+            $xmlRes,
+        );
+        self::assertSame(200, $xmlRes->getStatusCode());
+        self::assertStringContainsString('application/xml', (string) $xmlRes->getHeader('Content-Type'));
+        $xmlDoc = \simplexml_load_string($xmlOut);
+        self::assertNotFalse($xmlDoc);
+        self::assertSame('atpi_envelope', $xmlDoc->getName());
+        self::assertSame('n1', (string) $xmlDoc->data->node);
+        self::assertSame('true', (string) $xmlDoc->data->ready);
+
+        // 2. Rogue HTML under XML default format -> blocked with 406 XML error envelope!
+        $errRes = Response::createIsolated();
+        $errXmlOut = $app->handle(
+            Request::create(server: ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/atpi/rogue-html']),
+            $errRes,
+        );
+        self::assertSame(406, $errRes->getStatusCode());
+        self::assertStringContainsString('application/xml', (string) $errRes->getHeader('Content-Type'));
+        $errDoc = \simplexml_load_string($errXmlOut);
+        self::assertNotFalse($errDoc);
+        self::assertSame('false', (string) $errDoc->ok);
+        self::assertSame('FORMAT_VIOLATION', (string) $errDoc->code);
+
+        // 3. Declarative route-level override (`format: 'json'`) overrides XML default
+        $jsonRes = Response::createIsolated();
+        $jsonOut = $app->handle(
+            Request::create(server: ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/atpi/status.json']),
+            $jsonRes,
+        );
+        self::assertSame(200, $jsonRes->getStatusCode());
+        self::assertStringContainsString('application/json', (string) $jsonRes->getHeader('Content-Type'));
+        self::assertTrue(\json_decode($jsonOut, true)['data']['ready']);
+
+        // 4. Runtime controller-level override (`withFormat('json')` / `text()`) works while `withFormat('html')` is rejected!
+        $ctrlJsonRes = Response::createIsolated();
+        $ctrlJsonOut = $app->handle(
+            Request::create(query: ['fmt' => 'json'], server: ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/atpi/dynamic']),
+            $ctrlJsonRes,
+        );
+        self::assertSame(200, $ctrlJsonRes->getStatusCode());
+        self::assertStringContainsString('application/json', (string) $ctrlJsonRes->getHeader('Content-Type'));
+        self::assertSame('json', \json_decode($ctrlJsonOut, true)['data']['mode']);
+
+        $ctrlTextRes = Response::createIsolated();
+        $ctrlTextOut = $app->handle(
+            Request::create(query: ['fmt' => 'text'], server: ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/atpi/dynamic']),
+            $ctrlTextRes,
+        );
+        self::assertSame(200, $ctrlTextRes->getStatusCode());
+        self::assertStringContainsString('text/plain', (string) $ctrlTextRes->getHeader('Content-Type'));
+        self::assertSame('PONG_TEXT', $ctrlTextOut);
+
+        $ctrlHtmlRes = Response::createIsolated();
+        $ctrlHtmlOut = $app->handle(
+            Request::create(query: ['fmt' => 'html'], server: ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/atpi/dynamic']),
+            $ctrlHtmlRes,
+        );
+        self::assertSame(406, $ctrlHtmlRes->getStatusCode());
+        self::assertStringContainsString('FORMAT_VIOLATION', $ctrlHtmlOut);
+    }
+
+    private function writeAtpiSandboxConfigs(
+        int $globalMaxAttempts,
+        string $atomRole = 'atpi',
+        string $defaultFormat = 'json',
+        string $xmlRootElement = 'response',
+        bool $swooleMode = true,
+    ): void
     {
         $configs = [
             'app' => [
@@ -271,7 +497,7 @@ final class AtpiSystemTest extends TestCase
                 'timeFormat' => 'H:i',
                 'locale' => 'pl',
                 'fallbackLocale' => 'en',
-                'atomRole' => 'atpi',
+                'atomRole' => $atomRole,
                 'noDB' => true,
                 'browserDetector' => true,
                 'connectionInformation' => ['on' => false],
@@ -295,7 +521,12 @@ final class AtpiSystemTest extends TestCase
                         'enforceInCli' => true,
                     ],
                 ],
-                'stateless' => ['on' => true, 'runtimeEngine' => 'openswoole', 'openswoole' => ['on' => true], 'microservice' => ['on' => false]],
+                'stateless' => [
+                    'on' => $swooleMode,
+                    'runtimeEngine' => $swooleMode ? 'openswoole' : 'fpm',
+                    'openswoole' => ['on' => $swooleMode],
+                    'microservice' => ['on' => false],
+                ],
             ],
             'database' => ['noDB' => true, 'default' => 'mysql', 'choices' => ['mysql' => ['driver' => 'mysql']]],
             'cache' => ['prefix' => 'atpi_', 'default' => 'memory', 'choices' => ['memory' => ['driver' => 'memory']]],
@@ -318,8 +549,10 @@ final class AtpiSystemTest extends TestCase
                 'on' => true,
                 'prefix' => '/atpi',
                 'version' => 'v1',
-                'defaultFormat' => 'json',
+                'defaultFormat' => $defaultFormat,
+                'xmlRootElement' => $xmlRootElement,
                 'strictFormat' => true,
+                'skipUiOnPrefix' => true,
                 'auth' => ['hmacSecret' => 'test-hmac-secret-key-2026'],
             ],
             'updater' => [

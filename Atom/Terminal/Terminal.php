@@ -360,7 +360,7 @@ final class Terminal
         $author = (string) ($about['author'] ?? 'Timonix');
         $description = (string) ($about['description'] ?? 'Atom high-performance stateless PHP 8.6+ framework');
         $tsrStatus = \PHP_ZTS === 1 ? 'ZTS Enabled (TSR Thread-Safe)' : 'NTS (Single-Thread SAPI)';
-        $jitStatus = function_exists('opcache_get_status') && is_array($st = \opcache_get_status(false)) && !empty($st['jit']['enabled'])
+        $jitStatus = self::isOpcacheJitActive()
             ? 'JIT Active'
             : 'OPcache Standard';
         $ramDrivers = implode('/', MemoryCacheManager::availableDrivers());
@@ -2375,10 +2375,36 @@ BASH,
             return false;
         }
 
-        if (\defined('STDOUT') && is_resource(\STDOUT) && function_exists('stream_isatty')) {
+        if (\defined('STDOUT') && \is_resource(\STDOUT) && \function_exists('stream_isatty')) {
             return \stream_isatty(\STDOUT);
         }
 
         return true;
+    }
+
+    /**
+     * Checks whether OPcache JIT is active without throwing or emitting `E_WARNING` under `opcache.restrict_api`.
+     */
+    private static function isOpcacheJitActive(): bool
+    {
+        if (!\function_exists('opcache_get_status')) {
+            return false;
+        }
+
+        $cliDisabled = \PHP_SAPI === 'cli' && !\filter_var(\ini_get('opcache.enable_cli'), \FILTER_VALIDATE_BOOL);
+        if ($cliDisabled || !\filter_var(\ini_get('opcache.enable'), \FILTER_VALIDATE_BOOL)) {
+            return false;
+        }
+
+        \set_error_handler(static fn(): bool => true);
+        try {
+            $st = \opcache_get_status(false);
+        } catch (Throwable) {
+            $st = false;
+        } finally {
+            \restore_error_handler();
+        }
+
+        return \is_array($st) && !empty($st['jit']['enabled']);
     }
 }

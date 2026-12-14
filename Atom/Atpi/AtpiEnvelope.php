@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace Atom\Atpi;
 
 use Atom\HttpFoundation\HttpStatus;
+use Atom\HttpFoundation\Response;
 use JsonSerializable;
 use Override;
 
 /**
- * Immutable, standardized JSON payload envelope for the Atom ATPI subsystem (`final readonly`).
+ * Immutable, standardized payload envelope for the Atom ATPI subsystem (`final readonly`, JSON & XML capable).
  */
 final readonly class AtpiEnvelope implements JsonSerializable
 {
@@ -187,5 +188,10 @@ final readonly class AtpiEnvelope implements JsonSerializable
     public function toJson(int $flags = \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR): string
     {
         return \json_encode($this->toArray(), $flags);
+    }
+
+    public function toXml(string $rootElement = 'response'): string
+    {
+        return Response::encodeXml($this->toArray(), $rootElement);
     }
 }

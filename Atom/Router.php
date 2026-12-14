@@ -5,10 +5,15 @@ declare(strict_types=1);
 namespace Atom;
 
 use Atom\Exception\NotFoundException;
+use Atom\HttpFoundation\Exception\ResponseFormatViolationException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\HttpFoundation\ResponseFormat;
 use Atom\LiveData\LiveData;
+use Closure;
+use ReflectionClass;
+use ReflectionFunction;
+use Throwable;
 use Time\Duration;
 
 class Router
@@ -16,51 +21,157 @@ class Router
     /** @var array<string, array<string, callable|array{0: class-string<Controller>|Controller, 1: string}|string>> */
     private array $routeMap = [];
 
+    /** @var array<string, array<string, array{atpi: bool, format: ?ResponseFormat}>> */
+    private array $routeAtpiMeta = [];
+
+    private string $currentGroupPrefix = '';
+    private bool $currentGroupAtpi = false;
+    private ?ResponseFormat $currentGroupFormat = null;
+
     public function __construct(
         private Request $request,
         private Response $response,
     ) {}
 
-    public function get(string $url, callable|array|string $callback): void
-    {
-        $this->routeMap['get'][$url] = $callback;
+    /**
+     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     */
+    public function get(
+        string $url,
+        callable|array|string $callback,
+        array|bool $options = [],
+        ?bool $atpi = null,
+        ResponseFormat|string|null $format = null,
+    ): void {
+        $this->registerRoute('get', $url, $callback, $options, $atpi, $format);
     }
 
-    public function post(string $url, callable|array|string $callback): void
-    {
-        $this->routeMap['post'][$url] = $callback;
+    /**
+     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     */
+    public function post(
+        string $url,
+        callable|array|string $callback,
+        array|bool $options = [],
+        ?bool $atpi = null,
+        ResponseFormat|string|null $format = null,
+    ): void {
+        $this->registerRoute('post', $url, $callback, $options, $atpi, $format);
     }
 
-    public function put(string $url, callable|array|string $callback): void
-    {
-        $this->routeMap['put'][$url] = $callback;
+    /**
+     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     */
+    public function put(
+        string $url,
+        callable|array|string $callback,
+        array|bool $options = [],
+        ?bool $atpi = null,
+        ResponseFormat|string|null $format = null,
+    ): void {
+        $this->registerRoute('put', $url, $callback, $options, $atpi, $format);
     }
 
-    public function patch(string $url, callable|array|string $callback): void
-    {
-        $this->routeMap['patch'][$url] = $callback;
+    /**
+     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     */
+    public function patch(
+        string $url,
+        callable|array|string $callback,
+        array|bool $options = [],
+        ?bool $atpi = null,
+        ResponseFormat|string|null $format = null,
+    ): void {
+        $this->registerRoute('patch', $url, $callback, $options, $atpi, $format);
     }
 
-    public function delete(string $url, callable|array|string $callback): void
-    {
-        $this->routeMap['delete'][$url] = $callback;
+    /**
+     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     */
+    public function delete(
+        string $url,
+        callable|array|string $callback,
+        array|bool $options = [],
+        ?bool $atpi = null,
+        ResponseFormat|string|null $format = null,
+    ): void {
+        $this->registerRoute('delete', $url, $callback, $options, $atpi, $format);
     }
 
-    public function options(string $url, callable|array|string $callback): void
-    {
-        $this->routeMap['options'][$url] = $callback;
+    /**
+     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     */
+    public function options(
+        string $url,
+        callable|array|string $callback,
+        array|bool $options = [],
+        ?bool $atpi = null,
+        ResponseFormat|string|null $format = null,
+    ): void {
+        $this->registerRoute('options', $url, $callback, $options, $atpi, $format);
     }
 
-    public function head(string $url, callable|array|string $callback): void
-    {
-        $this->routeMap['head'][$url] = $callback;
+    /**
+     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     */
+    public function head(
+        string $url,
+        callable|array|string $callback,
+        array|bool $options = [],
+        ?bool $atpi = null,
+        ResponseFormat|string|null $format = null,
+    ): void {
+        $this->registerRoute('head', $url, $callback, $options, $atpi, $format);
     }
 
-    public function any(string $url, callable|array|string $callback): void
-    {
+    /**
+     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     */
+    public function any(
+        string $url,
+        callable|array|string $callback,
+        array|bool $options = [],
+        ?bool $atpi = null,
+        ResponseFormat|string|null $format = null,
+    ): void {
         foreach (['get', 'post', 'put', 'patch', 'delete', 'options', 'head'] as $method) {
-            $this->routeMap[$method][$url] = $callback;
+            $this->registerRoute($method, $url, $callback, $options, $atpi, $format);
         }
+    }
+
+    /**
+     * Groups routes under a shared URL prefix and optional ATPI / response-format settings.
+     *
+     * @param callable(self): void $registrar
+     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     */
+    public function group(
+        string $prefix,
+        callable $registrar,
+        array|bool $options = [],
+        ?bool $atpi = null,
+        ResponseFormat|string|null $format = null,
+    ): self {
+        [$groupAtpi, $groupFmt] = $this->resolveRouteOptions($options, $atpi, $format);
+
+        $prevPrefix = $this->currentGroupPrefix;
+        $prevAtpi = $this->currentGroupAtpi;
+        $prevFormat = $this->currentGroupFormat;
+
+        $cleanSub = '/' . \trim($prefix, '/');
+        $this->currentGroupPrefix = \rtrim($prevPrefix, '/') . ($cleanSub === '/' ? '' : $cleanSub);
+        $this->currentGroupAtpi = $groupAtpi;
+        $this->currentGroupFormat = $groupFmt;
+
+        try {
+            $registrar($this);
+        } finally {
+            $this->currentGroupPrefix = $prevPrefix;
+            $this->currentGroupAtpi = $prevAtpi;
+            $this->currentGroupFormat = $prevFormat;
+        }
+
+        return $this;
     }
 
     /**
@@ -70,7 +181,9 @@ class Router
      */
     public function sse(string $url, callable $producer, int|Duration|null $retry = null): void
     {
-        $this->routeMap['get'][$url] = static function (Request $req, Response $res) use ($producer, $retry): string {
+        $fullUrl = $this->applyGroupPrefix($url);
+
+        $this->routeMap['get'][$fullUrl] = static function (Request $req, Response $res) use ($producer, $retry): string {
             $res->lockFormat(ResponseFormat::EventStream, strict: true);
             $engine = isset(Atom::$app) && isset(Atom::$app->liveData) ? Atom::$app->liveData : new LiveData();
             $out = $producer($req, $res, $engine);
@@ -95,6 +208,38 @@ class Router
         return $this->routeMap[\strtolower($method)] ?? [];
     }
 
+    /**
+     * Checks if `$request` matches a route explicitly configured with ATPI mode (`atpi: true`),
+     * returning `['atpi' => true, 'format' => ?ResponseFormat]` or `null`.
+     *
+     * @return array{atpi: bool, format: ?ResponseFormat}|null
+     */
+    public function matchAtpiMeta(?Request $request = null): ?array
+    {
+        $req = $request ?? $this->request;
+        $method = \strtolower($req->getMethod());
+        $rawUrl = $req->getUrl();
+
+        $found = $this->findAtpiMetaForMethod($method, $rawUrl);
+        if ($found !== null) {
+            return $found;
+        }
+
+        if ($method === 'options') {
+            foreach (\array_keys($this->routeAtpiMeta) as $registeredMethod) {
+                if ($registeredMethod === 'options') {
+                    continue;
+                }
+                $alt = $this->findAtpiMetaForMethod($registeredMethod, $rawUrl);
+                if ($alt !== null) {
+                    return $alt;
+                }
+            }
+        }
+
+        return null;
+    }
+
     public function getCallback(?Request $request = null): callable|array|string|false
     {
         $req = $request ?? $this->request;
@@ -105,6 +250,9 @@ class Router
         foreach ($routes as $route => $callback) {
             $trimmedRoute = \trim($route, '/');
             if ($trimmedRoute === '') {
+                if ($url === '') {
+                    return $callback;
+                }
                 continue;
             }
 
@@ -113,11 +261,7 @@ class Router
                 $routeNames = $matches[1];
             }
 
-            $routeRegex = '@^' . \preg_replace_callback(
-                '/\{\w+(:([^}]+))?}/',
-                static fn(array $m): string => isset($m[2]) ? "({$m[2]})" : '(\w+)',
-                $trimmedRoute
-            ) . '$@';
+            $routeRegex = self::compileRouteRegex($trimmedRoute);
 
             if (\preg_match_all($routeRegex, $url, $valueMatches)) {
                 $values = [];
@@ -125,8 +269,10 @@ class Router
                 for ($i = 1; $i < $matchCount; $i++) {
                     $values[] = $valueMatches[$i][0];
                 }
-                $routeParams = \array_combine($routeNames, $values);
-                $req->setRouteParams($routeParams);
+                if (\count($routeNames) === \count($values)) {
+                    $routeParams = \array_combine($routeNames, $values);
+                    $req->setRouteParams($routeParams);
+                }
                 return $callback;
             }
         }
@@ -138,7 +284,31 @@ class Router
     {
         $req = $request ?? $this->request;
         $res = $response ?? $this->response;
-        $method = $req->getMethod();
+
+        // If `Router::resolve()` is called directly outside `Atom::handle()`, still enforce route-level ATPI mode
+        if (!$res->isAtpiManaged() && isset(Atom::$app, Atom::$app->atpi)) {
+            $atpiMeta = $this->matchAtpiMeta($req);
+            if ($atpiMeta !== null && $atpiMeta['atpi']) {
+                $res->markAtpiManaged(true);
+                $startedNs = \hrtime(true);
+                $preflight = Atom::$app->atpi->prepareRequest(
+                    request: $req,
+                    response: $res,
+                    enforceRateLimit: true,
+                    formatOverride: $atpiMeta['format'],
+                );
+                if ($preflight !== null) {
+                    return $preflight;
+                }
+
+                $rawResult = $this->resolve($req, $res);
+                $durationMs = \round((\hrtime(true) - $startedNs) / 1_000_000, 3);
+
+                return Atom::$app->atpi->normalizeReturnValue($rawResult, $req, $res, $durationMs);
+            }
+        }
+
+        $method = \strtolower($req->getMethod());
         $url = $req->getUrl();
         $probe = isset(Atom::$app) ? Atom::$app->probe : null;
 
@@ -306,5 +476,130 @@ class Router
     public function renderViewOnly(string $view, array $params = []): string
     {
         return Atom::$app->view->renderViewOnly($view, $params);
+    }
+
+    /**
+     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     */
+    private function registerRoute(
+        string $method,
+        string $url,
+        callable|array|string $callback,
+        array|bool $options = [],
+        ?bool $atpi = null,
+        ResponseFormat|string|null $format = null,
+    ): void {
+        $normMethod = \strtolower($method);
+        $fullUrl = $this->applyGroupPrefix($url);
+        [$isAtpi, $resolvedFormat] = $this->resolveRouteOptions($options, $atpi, $format);
+
+        $this->routeMap[$normMethod][$fullUrl] = $callback;
+
+        if ($isAtpi) {
+            $meta = ['atpi' => true, 'format' => $resolvedFormat];
+            $this->routeAtpiMeta[$normMethod][$fullUrl] = $meta;
+
+            if ($normMethod !== 'options' && !isset($this->routeMap['options'][$fullUrl])) {
+                $this->routeMap['options'][$fullUrl] = static function (Request $req, Response $res): string {
+                    if (isset(Atom::$app, Atom::$app->atpi)) {
+                        Atom::$app->atpi->applyCorsHeaders($res);
+                    }
+                    return $res->noContent();
+                };
+                $this->routeAtpiMeta['options'][$fullUrl] = $meta;
+            }
+        }
+    }
+
+    private function applyGroupPrefix(string $url): string
+    {
+        if ($this->currentGroupPrefix === '') {
+            return $url;
+        }
+
+        $cleanUrl = '/' . \trim($url, '/');
+        $combined = $this->currentGroupPrefix . ($cleanUrl === '/' ? '' : $cleanUrl);
+
+        return $combined === '' ? '/' : $combined;
+    }
+
+    /**
+     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     * @return array{0: bool, 1: ?ResponseFormat}
+     */
+    private function resolveRouteOptions(
+        array|bool $options,
+        ?bool $atpi,
+        ResponseFormat|string|null $format,
+    ): array {
+        $optAtpi = \is_bool($options) ? $options : ($options['atpi'] ?? null);
+        $optFormat = \is_array($options) ? ($options['format'] ?? null) : null;
+
+        $effectiveAtpi = (bool) ($atpi ?? $optAtpi ?? $this->currentGroupAtpi);
+        $rawFormat = $format ?? $optFormat;
+
+        $resolvedFormat = $rawFormat !== null
+            ? ResponseFormat::fromName($rawFormat)
+            : $this->currentGroupFormat;
+
+        if ($effectiveAtpi && $resolvedFormat === ResponseFormat::Html) {
+            throw new ResponseFormatViolationException(
+                ResponseFormat::Json,
+                'html',
+                'HTML format cannot be assigned to an ATPI route; ATPI strictly blocks UI/HTML building.',
+            );
+        }
+
+        if ($resolvedFormat === ResponseFormat::Any) {
+            $resolvedFormat = null;
+        }
+
+        return [$effectiveAtpi, $resolvedFormat];
+    }
+
+    /**
+     * @return array{atpi: bool, format: ?ResponseFormat}|null
+     */
+    private function findAtpiMetaForMethod(string $method, string $rawUrl): ?array
+    {
+        $methodMeta = $this->routeAtpiMeta[$method] ?? [];
+        if ($methodMeta === []) {
+            return null;
+        }
+
+        if (isset($methodMeta[$rawUrl])) {
+            return $methodMeta[$rawUrl];
+        }
+
+        $trimmedUrl = \trim($rawUrl, '/');
+        foreach ($methodMeta as $pattern => $meta) {
+            $trimmedPattern = \trim($pattern, '/');
+            if ($trimmedPattern === '') {
+                if ($trimmedUrl === '') {
+                    return $meta;
+                }
+                continue;
+            }
+
+            if ($trimmedPattern === $trimmedUrl) {
+                return $meta;
+            }
+
+            $regex = self::compileRouteRegex($trimmedPattern);
+            if (\preg_match($regex, $trimmedUrl) === 1) {
+                return $meta;
+            }
+        }
+
+        return null;
+    }
+
+    private static function compileRouteRegex(string $trimmedRoute): string
+    {
+        return '@^' . \preg_replace_callback(
+            '/\{\w+(:([^}]+))?}/',
+            static fn(array $m): string => isset($m[2]) ? "({$m[2]})" : '(\w+)',
+            $trimmedRoute,
+        ) . '$@';
     }
 }

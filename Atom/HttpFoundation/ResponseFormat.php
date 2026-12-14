@@ -19,6 +19,11 @@ enum ResponseFormat: string
     case Text = 'text';
     case Binary = 'binary';
 
+    public function isDataFormat(): bool
+    {
+        return $this !== self::Any && $this !== self::Html;
+    }
+
     public function contentType(): string
     {
         return match ($this) {

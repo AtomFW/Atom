@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Atom\Modules\PerformanceProfiler;
 
+use Throwable;
+
 /**
  * Immutable low-overhead hardware & PHP engine resource snapshot (monotonic clock, CPU user/sys microseconds,
  * Zend memory & real allocator peak, disk I/O counters, and volume capacity).
@@ -89,6 +91,7 @@ final readonly class ResourceSnapshot
 
     /**
      * Samples OPcache & JIT status in PHP 8.6 without scanning scripts (`opcache_get_status(false)`).
+     * Safely guards against `E_WARNING` / promoted `ErrorException` when `opcache.restrict_api` is active.
      *
      * @return array{opcacheEnabled: bool, jitEnabled: bool, hitRatePercent: float, usedMemoryBytes: int}
      */
@@ -103,7 +106,25 @@ final readonly class ResourceSnapshot
             ];
         }
 
-        $st = \opcache_get_status(false);
+        $cliDisabled = \PHP_SAPI === 'cli' && !\filter_var(\ini_get('opcache.enable_cli'), \FILTER_VALIDATE_BOOL);
+        if ($cliDisabled || !\filter_var(\ini_get('opcache.enable'), \FILTER_VALIDATE_BOOL)) {
+            return [
+                'opcacheEnabled' => false,
+                'jitEnabled' => false,
+                'hitRatePercent' => 0.0,
+                'usedMemoryBytes' => 0,
+            ];
+        }
+
+        \set_error_handler(static fn(): bool => true);
+        try {
+            $st = \opcache_get_status(false);
+        } catch (Throwable) {
+            $st = false;
+        } finally {
+            \restore_error_handler();
+        }
+
         if (!\is_array($st)) {
             return [
                 'opcacheEnabled' => false,

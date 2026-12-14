@@ -34,11 +34,28 @@ abstract class AtpiController extends Controller
     #[Override]
     public function render(string $view, array $params = []): never
     {
+        $expected = ResponseFormat::Json;
+        if (isset(Atom::$app, Atom::$app->response) && Atom::$app->response->getEnforcedFormat()->isDataFormat()) {
+            $expected = Atom::$app->response->getEnforcedFormat();
+        } elseif (isset(Atom::$app, Atom::$app->atpi)) {
+            $expected = Atom::$app->atpi->defaultFormat();
+        }
+
         throw new ResponseFormatViolationException(
-            ResponseFormat::Json,
+            $expected,
             "AtpiController::render('{$view}')",
-            'HTML view rendering is strictly forbidden in AtpiController; return structured API data via ok(), created(), paginated(), or fail().',
+            'HTML view rendering is strictly forbidden in AtpiController; return structured API data via ok(), created(), xml(), paginated(), or fail().',
         );
+    }
+
+    /**
+     * Dynamically overrides the active ATPI output format for this action (e.g. `ResponseFormat::Xml`, `'json'`, `'text'`)
+     * while keeping HTML/UI rendering strictly forbidden.
+     */
+    protected function withFormat(ResponseFormat|string $format): Response
+    {
+        $this->atpi()->overrideResponseFormat($this->response(), $format);
+        return $this->response();
     }
 
     /**
@@ -132,7 +149,29 @@ abstract class AtpiController extends Controller
      */
     protected function ndjson(iterable $records, int|HttpStatus $status = HttpStatus::Ok): string
     {
+        $this->atpi()->overrideResponseFormat($this->response(), ResponseFormat::NdJson);
         return $this->response()->ndjson($records, $status);
+    }
+
+    /**
+     * Emits an XML response (overriding the active ATPI format to `ResponseFormat::Xml` for this endpoint).
+     */
+    protected function xml(
+        mixed $data,
+        int|HttpStatus $status = HttpStatus::Ok,
+        ?string $rootElement = null,
+    ): string {
+        $this->atpi()->overrideResponseFormat($this->response(), ResponseFormat::Xml);
+        return $this->response()->xml($data, $status, $rootElement ?? $this->atpi()->xmlRootElement());
+    }
+
+    /**
+     * Emits a plain-text response (overriding the active ATPI format to `ResponseFormat::Text` for this endpoint).
+     */
+    protected function text(string $content, int|HttpStatus $status = HttpStatus::Ok): string
+    {
+        $this->atpi()->overrideResponseFormat($this->response(), ResponseFormat::Text);
+        return $this->response()->text($content, $status);
     }
 
     /**
@@ -145,6 +184,7 @@ abstract class AtpiController extends Controller
         string $type = 'about:blank',
         array $extensions = [],
     ): string {
+        $this->atpi()->overrideResponseFormat($this->response(), ResponseFormat::ProblemJson);
         return $this->response()->problem($status, $title, $detail, $type, $extensions);
     }
 

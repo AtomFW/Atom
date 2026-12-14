@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Detect;
 
+use Atom\Atom;
 use Atom\Log\T4LOG;
 use Jaybizzle\CrawlerDetect\CrawlerDetect;
 use ReflectionFunction;
@@ -16,6 +17,8 @@ use Throwable;
  */
 final class BotDetector
 {
+    public const string DEFAULT_IS_BOT_FILE = __DIR__ . '/../Lib/Is_bot/is_bot.php';
+
     private const array HEURISTIC_TOKENS = [
         'bot',
         'crawler',
@@ -55,6 +58,7 @@ final class BotDetector
     private static bool $crawlerDetectTried = false;
     private static ?object $crawlerDetectInstance = null;
     private static bool $isBotFileTried = false;
+    private static ?string $lastAttemptedIsBotPath = null;
     private static ?string $isBotFilePath = null;
 
     /** @var callable(?string): bool|null */
@@ -64,10 +68,10 @@ final class BotDetector
         T4LOG $logger,
         ?string $userAgent = null,
         bool $extends = false,
-        ?string $isBotFile = 'Lib/is_bot.php',
+        ?string $isBotFile = self::DEFAULT_IS_BOT_FILE,
     ) {
         $this->logger = $logger;
-        $this->userAgent = $userAgent ?? (string) ($_SERVER['HTTP_USER_AGENT'] ?? '');
+        $this->userAgent = $userAgent ?? ((isset(Atom::$app, Atom::$app->request)) ? Atom::$app->request->getUserAgent() : '');
         $this->extends = $extends;
 
         if ($isBotFile !== null) {
@@ -81,21 +85,35 @@ final class BotDetector
 
     private function loadIsBotFile(string $path, ?string $functionName = 'is_bot'): bool
     {
-        if (self::$isBotFileTried && self::$isBotFilePath === $path && self::$isBotCallable !== null) {
-            return true;
+        $isOptionalDefault = $path === self::DEFAULT_IS_BOT_FILE;
+        $candidatePath = $isOptionalDefault
+            ? \dirname(__DIR__) . \DIRECTORY_SEPARATOR . 'Lib' . \DIRECTORY_SEPARATOR . 'Is_bot' . \DIRECTORY_SEPARATOR . 'is_bot.php'
+            : $path;
+
+        $resolvedPath = \realpath($candidatePath);
+        $targetPath = $resolvedPath !== false ? $resolvedPath : $candidatePath;
+
+        if (self::$isBotFileTried && self::$lastAttemptedIsBotPath === $targetPath) {
+            return self::$isBotCallable !== null;
         }
 
         self::$isBotFileTried = true;
+        self::$lastAttemptedIsBotPath = $targetPath;
 
-        if (!\is_file($path) || !\is_readable($path)) {
+        // Avoid is_readable() before require_once: on Windows SMB/UNC shares (e.g. \\timonix\*),
+        // PHP's Win32 AccessCheck returns false for readable Samba-owned files even when is_file() is true.
+        if (!\is_file($targetPath)) {
             self::$isBotFilePath = null;
             self::$isBotCallable = null;
-            $this->logger->warning("BotDetector: is_bot file not found or not readable at path: {$path}");
+            if (!$isOptionalDefault) {
+                $this->logger->warning("BotDetector: is_bot file not found or not readable at path: {$path}");
+            }
             return false;
         }
 
+        \set_error_handler(static fn(): bool => true);
         try {
-            require_once $path;
+            require_once $targetPath;
         } catch (Throwable $th) {
             self::$isBotFilePath = null;
             self::$isBotCallable = null;
@@ -104,15 +122,17 @@ final class BotDetector
                 ['exception' => $th]
             );
             return false;
+        } finally {
+            \restore_error_handler();
         }
 
         if ($functionName !== null && $functionName !== '' && \function_exists($functionName)) {
             $rf = new ReflectionFunction($functionName);
             $params = $rf->getNumberOfParameters();
             self::$isBotCallable = $params >= 1
-                ? static fn(?string $ua = null): bool => (bool) $functionName($ua)
+                ? static fn(?string $ua = null): bool => $ua !== null && $ua !== '' && (bool) $functionName($ua)
                 : static fn(?string $ua = null): bool => (bool) $functionName();
-            self::$isBotFilePath = $path;
+            self::$isBotFilePath = $targetPath;
             return true;
         }
 
@@ -272,6 +292,7 @@ final class BotDetector
         if ($forceReload) {
             self::$crawlerDetectTried = false;
             self::$isBotFileTried = false;
+            self::$lastAttemptedIsBotPath = null;
             self::$isBotCallable = null;
             self::$isBotFilePath = null;
             self::$crawlerDetectInstance = null;

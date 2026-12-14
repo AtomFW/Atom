@@ -22,7 +22,6 @@ use Atom\Model;
 use Atom\Router;
 use Atom\Security\RateLimiter;
 use Atom\Uuid\UidFactory;
-use Closure;
 use JsonSerializable;
 use SensitiveParameter;
 use Throwable;
@@ -32,8 +31,9 @@ use Time\Duration;
  * Core ATPI (Atom API) subsystem (`Atom::$app->atpi`).
  *
  * Provides pure-data API routing (`get`, `post`, `put`, `patch`, `delete`, `group`, `versionGroup`, `resource`, `sse`),
- * zero-HTML overhead execution, strict output format enforcement (`ResponseFormat::Json`), automatic DTO/Model/array
- * envelope serialization, CORS preflight handling, per-API rate limiting, and HMAC-SHA256 inter-Atom request signing.
+ * zero-HTML overhead execution, strict output format enforcement (`Json`, `Xml`, `ProblemJson`, `NdJson`, `Text`, `Binary`),
+ * per-route and per-controller format overrides, automatic DTO/Model/array envelope serialization,
+ * CORS preflight handling, per-API rate limiting, and HMAC-SHA256 inter-Atom request signing.
  */
 final class Atpi
 {
@@ -45,6 +45,8 @@ final class Atpi
     private ResponseFormat $defaultFormat;
     private bool $strictFormat;
     private bool $enforceOnPrefix;
+    private bool $skipUiOnPrefix;
+    private string $xmlRootElement;
 
     private bool $wrapAutoData;
     private bool $includeMeta;
@@ -68,6 +70,7 @@ final class Atpi
 
     private bool $rateLimitEnabled;
     private string $currentGroupPrefix = '';
+    private ?ResponseFormat $currentGroupFormat = null;
 
     public function __construct(
         private readonly Router $router,
@@ -82,11 +85,14 @@ final class Atpi
         $this->prefix = $rawPrefix === '' || $rawPrefix === '/' ? '' : ('/' . \trim($rawPrefix, '/'));
         $this->apiVersion = (string) ($config['version'] ?? 'v1');
         $this->defaultFormat = ResponseFormat::fromName((string) ($config['defaultFormat'] ?? 'json'));
-        if ($this->defaultFormat === ResponseFormat::Any) {
+        if (!$this->defaultFormat->isDataFormat()) {
             $this->defaultFormat = ResponseFormat::Json;
         }
         $this->strictFormat = (bool) ($config['strictFormat'] ?? true);
         $this->enforceOnPrefix = (bool) ($config['enforceOnPrefix'] ?? false);
+        $this->skipUiOnPrefix = (bool) ($config['skipUiOnPrefix'] ?? true);
+        $rawXmlRoot = \trim((string) ($config['xmlRootElement'] ?? 'response'));
+        $this->xmlRootElement = $rawXmlRoot !== '' ? $rawXmlRoot : 'response';
 
         $envCfg = \is_array($config['envelope'] ?? null) ? $config['envelope'] : [];
         $this->wrapAutoData = (bool) ($envCfg['wrapAutoData'] ?? true);
@@ -139,9 +145,51 @@ final class Atpi
         return $this->defaultFormat;
     }
 
+    public function xmlRootElement(): string
+    {
+        return $this->xmlRootElement;
+    }
+
     public function isStrictFormat(): bool
     {
         return $this->strictFormat;
+    }
+
+    /**
+     * Resolves an explicit ATPI route/controller format override, falling back to the active group or global default format.
+     * Strictly rejects `ResponseFormat::Html`.
+     */
+    public function resolveFormat(ResponseFormat|string|null $formatOverride = null): ResponseFormat
+    {
+        if ($formatOverride !== null) {
+            $resolved = ResponseFormat::fromName($formatOverride);
+            if ($resolved === ResponseFormat::Html) {
+                throw new ResponseFormatViolationException(
+                    $this->defaultFormat,
+                    'html',
+                    'HTML format cannot be assigned to an ATPI route; ATPI strictly blocks UI/HTML building.',
+                );
+            }
+            if ($resolved !== ResponseFormat::Any) {
+                return $resolved;
+            }
+        }
+
+        return $this->currentGroupFormat ?? $this->defaultFormat;
+    }
+
+    /**
+     * Dynamically overrides the active ATPI output format for the current request while keeping HTML/UI rendering forbidden.
+     */
+    public function overrideResponseFormat(
+        Response $response,
+        ResponseFormat|string $format,
+        ?bool $strict = null,
+    ): ResponseFormat {
+        $resolved = $this->resolveFormat($format);
+        $response->switchDataFormat($resolved, $strict ?? $this->strictFormat);
+
+        return $resolved;
     }
 
     public function shouldEnforceForRequest(Request $request, bool $isDedicatedAtpiKernel = false): bool
@@ -163,61 +211,101 @@ final class Atpi
     }
 
     /**
+     * Determines whether early UI construction (`Dom`, `Shrink`, `Head`, `Scheme`, `WebAppManifest`)
+     * can be skipped during `Atom::__construct()` for the incoming request.
+     */
+    public function shouldSkipUiOnBoot(Request $request): bool
+    {
+        if (!$this->enabled) {
+            return false;
+        }
+        if ($this->shouldEnforceForRequest($request, false)) {
+            return true;
+        }
+        if ($this->skipUiOnPrefix && $this->prefix !== '' && $request->isAtpiRequest($this->prefix)) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
      * Registers an ATPI `GET` endpoint (prefixed with `$this->prefix` + active group prefix).
      *
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
      */
-    public function get(string $path, callable|array $handler): self
-    {
-        return $this->registerRoute(['get'], $path, $handler);
+    public function get(
+        string $path,
+        callable|array $handler,
+        ResponseFormat|string|null $format = null,
+    ): self {
+        return $this->registerRoute(['get'], $path, $handler, $format);
     }
 
     /**
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
      */
-    public function post(string $path, callable|array $handler): self
-    {
-        return $this->registerRoute(['post'], $path, $handler);
+    public function post(
+        string $path,
+        callable|array $handler,
+        ResponseFormat|string|null $format = null,
+    ): self {
+        return $this->registerRoute(['post'], $path, $handler, $format);
     }
 
     /**
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
      */
-    public function put(string $path, callable|array $handler): self
-    {
-        return $this->registerRoute(['put'], $path, $handler);
+    public function put(
+        string $path,
+        callable|array $handler,
+        ResponseFormat|string|null $format = null,
+    ): self {
+        return $this->registerRoute(['put'], $path, $handler, $format);
     }
 
     /**
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
      */
-    public function patch(string $path, callable|array $handler): self
-    {
-        return $this->registerRoute(['patch'], $path, $handler);
+    public function patch(
+        string $path,
+        callable|array $handler,
+        ResponseFormat|string|null $format = null,
+    ): self {
+        return $this->registerRoute(['patch'], $path, $handler, $format);
     }
 
     /**
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
      */
-    public function delete(string $path, callable|array $handler): self
-    {
-        return $this->registerRoute(['delete'], $path, $handler);
+    public function delete(
+        string $path,
+        callable|array $handler,
+        ResponseFormat|string|null $format = null,
+    ): self {
+        return $this->registerRoute(['delete'], $path, $handler, $format);
     }
 
     /**
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
      */
-    public function head(string $path, callable|array $handler): self
-    {
-        return $this->registerRoute(['head'], $path, $handler);
+    public function head(
+        string $path,
+        callable|array $handler,
+        ResponseFormat|string|null $format = null,
+    ): self {
+        return $this->registerRoute(['head'], $path, $handler, $format);
     }
 
     /**
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
      */
-    public function any(string $path, callable|array $handler): self
-    {
-        return $this->registerRoute(['get', 'post', 'put', 'patch', 'delete', 'head'], $path, $handler);
+    public function any(
+        string $path,
+        callable|array $handler,
+        ResponseFormat|string|null $format = null,
+    ): self {
+        return $this->registerRoute(['get', 'post', 'put', 'patch', 'delete', 'head'], $path, $handler, $format);
     }
 
     /**
@@ -260,34 +348,46 @@ final class Atpi
     }
 
     /**
-     * Groups multiple ATPI routes under a shared sub-prefix (e.g. `$app->atpi->group('/admin', fn(Atpi $api) => ...)`).
+     * Groups multiple ATPI routes under a shared sub-prefix and optional format override.
      *
      * @param callable(self): void $registrar
      */
-    public function group(string $subPrefix, callable $registrar): self
-    {
-        $previous = $this->currentGroupPrefix;
+    public function group(
+        string $subPrefix,
+        callable $registrar,
+        ResponseFormat|string|null $format = null,
+    ): self {
+        $previousPrefix = $this->currentGroupPrefix;
+        $previousFormat = $this->currentGroupFormat;
+
         $cleanSub = '/' . \trim($subPrefix, '/');
-        $this->currentGroupPrefix = \rtrim($previous, '/') . ($cleanSub === '/' ? '' : $cleanSub);
+        $this->currentGroupPrefix = \rtrim($previousPrefix, '/') . ($cleanSub === '/' ? '' : $cleanSub);
+        if ($format !== null) {
+            $this->currentGroupFormat = $this->resolveFormat($format);
+        }
 
         try {
             $registrar($this);
         } finally {
-            $this->currentGroupPrefix = $previous;
+            $this->currentGroupPrefix = $previousPrefix;
+            $this->currentGroupFormat = $previousFormat;
         }
 
         return $this;
     }
 
     /**
-     * Groups ATPI routes under a version segment (e.g. `/atpi/v1/...`).
+     * Groups ATPI routes under a version segment (e.g. `/atpi/v1/...`) and optional format override.
      *
      * @param callable(self): void $registrar
      */
-    public function versionGroup(?string $version, callable $registrar): self
-    {
+    public function versionGroup(
+        ?string $version,
+        callable $registrar,
+        ResponseFormat|string|null $format = null,
+    ): self {
         $ver = $version !== null && \trim($version) !== '' ? \trim($version, '/') : $this->apiVersion;
-        return $this->group('/' . $ver, $registrar);
+        return $this->group('/' . $ver, $registrar, $format);
     }
 
     /**
@@ -295,26 +395,30 @@ final class Atpi
      *
      * @param class-string<Controller> $controllerClass
      */
-    public function resource(string $resourcePath, string $controllerClass, string $idPattern = '\\w+'): self
-    {
+    public function resource(
+        string $resourcePath,
+        string $controllerClass,
+        string $idPattern = '\\w+',
+        ResponseFormat|string|null $format = null,
+    ): self {
         $base = '/' . \trim($resourcePath, '/');
         $itemPath = $base . '/{id:' . $idPattern . '}';
 
         if (\method_exists($controllerClass, 'index')) {
-            $this->get($base, [$controllerClass, 'index']);
+            $this->get($base, [$controllerClass, 'index'], $format);
         }
         if (\method_exists($controllerClass, 'store')) {
-            $this->post($base, [$controllerClass, 'store']);
+            $this->post($base, [$controllerClass, 'store'], $format);
         }
         if (\method_exists($controllerClass, 'show')) {
-            $this->get($itemPath, [$controllerClass, 'show']);
+            $this->get($itemPath, [$controllerClass, 'show'], $format);
         }
         if (\method_exists($controllerClass, 'update')) {
-            $this->put($itemPath, [$controllerClass, 'update']);
-            $this->patch($itemPath, [$controllerClass, 'update']);
+            $this->put($itemPath, [$controllerClass, 'update'], $format);
+            $this->patch($itemPath, [$controllerClass, 'update'], $format);
         }
         if (\method_exists($controllerClass, 'destroy')) {
-            $this->delete($itemPath, [$controllerClass, 'destroy']);
+            $this->delete($itemPath, [$controllerClass, 'destroy'], $format);
         }
 
         return $this;
@@ -324,8 +428,12 @@ final class Atpi
      * Prepares `$response` for ATPI execution (CORS, correlation `X-Request-ID`, format lock, rate limiting).
      * Returns an immediate preflight body string (`''` with `204`) if `$request` is an `OPTIONS` preflight, or `null` to continue.
      */
-    public function prepareRequest(Request $request, Response $response, bool $enforceRateLimit = true): ?string
-    {
+    public function prepareRequest(
+        Request $request,
+        Response $response,
+        bool $enforceRateLimit = true,
+        ResponseFormat|string|null $formatOverride = null,
+    ): ?string {
         $this->applyCorsHeaders($response);
 
         $requestId = $this->resolveOrCreateRequestId($request, $response);
@@ -341,25 +449,90 @@ final class Atpi
             $this->rateLimiter->enforceRequest($request, $response, 'atpi');
         }
 
-        if (!$request->wantsEventStream()) {
-            $response->lockFormat($this->defaultFormat, $this->strictFormat);
+        $targetFormat = $this->resolveFormat($formatOverride);
+        if ($formatOverride === null && $request->wantsEventStream()) {
+            $response->lockFormat(ResponseFormat::EventStream, $this->strictFormat);
+        } else {
+            $response->lockFormat($targetFormat, $this->strictFormat);
         }
 
         return null;
     }
 
     /**
-     * Serializes an `AtpiEnvelope` onto `$response` with standard metadata (`version`, `request_id`, `timestamp`, `duration_ms`).
+     * Serializes an `AtpiEnvelope` onto `$response` in the active ATPI format (`Json`, `Xml`, `ProblemJson`, `NdJson`, `Text`).
      */
     public function sendEnvelope(
         Response $response,
         AtpiEnvelope $envelope,
         ?Request $request = null,
         ?float $durationMs = null,
+        ResponseFormat|string|null $format = null,
     ): string {
         $enriched = $this->includeMeta
             ? $envelope->withMeta($this->buildMeta($request, $response, $durationMs))
             : $envelope;
+
+        $targetFmt = $format !== null
+            ? $this->resolveFormat($format)
+            : ($response->getEnforcedFormat()->isDataFormat() ? $response->getEnforcedFormat() : $this->defaultFormat);
+
+        if ($targetFmt === ResponseFormat::Xml) {
+            $response->assertFormatAllowed(ResponseFormat::Xml, 'Atpi::sendEnvelope()');
+            $response->statusCode($enriched->status);
+            $response->setHeader('Content-Type', ResponseFormat::Xml->contentType());
+
+            return $enriched->toXml($this->xmlRootElement);
+        }
+
+        if ($targetFmt === ResponseFormat::ProblemJson) {
+            $response->assertFormatAllowed(ResponseFormat::ProblemJson, 'Atpi::sendEnvelope()');
+            if (!$enriched->ok) {
+                $extensions = ['code' => $enriched->code];
+                if ($enriched->errors !== null) {
+                    $extensions['errors'] = $enriched->errors;
+                }
+                if ($enriched->meta !== []) {
+                    $extensions['meta'] = $enriched->meta;
+                }
+
+                return $response->problem(
+                    status: $enriched->status,
+                    title: $enriched->code,
+                    detail: $enriched->message ?? '',
+                    extensions: $extensions,
+                );
+            }
+
+            $response->statusCode($enriched->status);
+            $response->setHeader('Content-Type', ResponseFormat::Json->contentType());
+
+            return $enriched->toJson();
+        }
+
+        if ($targetFmt === ResponseFormat::NdJson) {
+            $response->assertFormatAllowed(ResponseFormat::NdJson, 'Atpi::sendEnvelope()');
+            $response->statusCode($enriched->status);
+            $response->setHeader('Content-Type', ResponseFormat::NdJson->contentType());
+
+            return $enriched->toJson() . "\n";
+        }
+
+        if ($targetFmt === ResponseFormat::Text) {
+            $response->assertFormatAllowed(ResponseFormat::Text, 'Atpi::sendEnvelope()');
+            $response->statusCode($enriched->status);
+            $response->setHeader('Content-Type', ResponseFormat::Text->contentType());
+
+            if (!$enriched->ok) {
+                return "ERROR {$enriched->status} [{$enriched->code}]: " . ($enriched->message ?? '');
+            }
+
+            if ($enriched->data === null || \is_scalar($enriched->data)) {
+                return (string) ($enriched->data ?? ($enriched->message ?? 'OK'));
+            }
+
+            return \json_encode($enriched->data, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
+        }
 
         $response->assertFormatAllowed(ResponseFormat::Json, 'Atpi::sendEnvelope()');
         $response->statusCode($enriched->status);
@@ -370,13 +543,14 @@ final class Atpi
 
     /**
      * Normalizes any route/controller return value (`array`, `Model`, `AtpiEnvelope`, `JsonSerializable`, scalar, or `string`)
-     * into a strict ATPI response string!
+     * into a strict ATPI response string in the active format (`Json`, `Xml`, `NdJson`, `ProblemJson`, `Text`, `Binary`)!
      */
     public function normalizeReturnValue(
         mixed $value,
         Request $request,
         Response $response,
         ?float $durationMs = null,
+        ResponseFormat|string|null $format = null,
     ): string {
         if ($response->hasStream()) {
             return \is_string($value) ? $value : '';
@@ -386,32 +560,57 @@ final class Atpi
             return '';
         }
 
+        $activeFormat = $format !== null
+            ? $this->resolveFormat($format)
+            : ($response->getEnforcedFormat()->isDataFormat() ? $response->getEnforcedFormat() : $this->defaultFormat);
+
         if ($value instanceof AtpiEnvelope) {
-            return $this->sendEnvelope($response, $value, $request, $durationMs);
+            return $this->sendEnvelope($response, $value, $request, $durationMs, $activeFormat);
         }
 
         if (\is_string($value)) {
             $response->assertPayloadConformsToFormat($value);
+            if (!$response->hasHeader('Content-Type')) {
+                $response->setHeader('Content-Type', $activeFormat->contentType());
+            }
+
             return $value;
         }
 
         $normalizedData = self::extractSerializableData($value);
 
-        if ($this->wrapAutoData) {
+        if ($activeFormat === ResponseFormat::NdJson && \is_array($normalizedData) && \array_is_list($normalizedData)) {
+            return $response->ndjson($normalizedData, $response->getStatusCode());
+        }
+
+        if ($this->wrapAutoData && $activeFormat !== ResponseFormat::Binary) {
             $status = $response->getStatusCode();
             $isOk = $status >= 200 && $status < 400;
             $envelope = $isOk
                 ? AtpiEnvelope::success($normalizedData, $status)
                 : AtpiEnvelope::error(AtpiErrorCode::BadRequest, $response->getStatusReason(), $status, \is_array($normalizedData) ? $normalizedData : null);
 
-            return $this->sendEnvelope($response, $envelope, $request, $durationMs);
+            return $this->sendEnvelope($response, $envelope, $request, $durationMs, $activeFormat);
         }
 
-        return $response->json($normalizedData, $response->getStatusCode());
+        return match ($activeFormat) {
+            ResponseFormat::Xml => $response->xml($normalizedData, $response->getStatusCode(), $this->xmlRootElement),
+            ResponseFormat::NdJson => $response->ndjson(
+                \is_array($normalizedData) && \array_is_list($normalizedData) ? $normalizedData : [$normalizedData],
+                $response->getStatusCode(),
+            ),
+            ResponseFormat::Text => $response->text(
+                \is_scalar($normalizedData) || $normalizedData === null
+                    ? (string) ($normalizedData ?? '')
+                    : \json_encode($normalizedData, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR),
+                $response->getStatusCode(),
+            ),
+            default => $response->json($normalizedData, $response->getStatusCode()),
+        };
     }
 
     /**
-     * Renders any `Throwable` strictly as a redacted JSON `AtpiEnvelope` (never HTML!).
+     * Renders any `Throwable` strictly as a redacted structured `AtpiEnvelope` in the active ATPI format (never HTML!).
      */
     public function renderThrowable(
         Throwable $throwable,
@@ -419,12 +618,25 @@ final class Atpi
         Response $response,
         bool $debug = false,
         ?float $durationMs = null,
+        ResponseFormat|string|null $format = null,
     ): string {
         $this->applyCorsHeaders($response);
 
-        // Unlock conflicting format if e.g. a format violation occurred so JSON error envelope can be emitted cleanly
-        if ($response->getEnforcedFormat() !== ResponseFormat::Any && !$response->getEnforcedFormat()->isCompatibleWith(ResponseFormat::Json)) {
+        $currentEnforced = $response->getEnforcedFormat();
+        $targetFmt = $format !== null
+            ? $this->resolveFormat($format)
+            : (
+                $currentEnforced->isDataFormat()
+                && $currentEnforced !== ResponseFormat::EventStream
+                && $currentEnforced !== ResponseFormat::Binary
+                    ? $currentEnforced
+                    : $this->defaultFormat
+            );
+
+        if ($currentEnforced !== ResponseFormat::Any && !$currentEnforced->isCompatibleWith($targetFmt)) {
             $response->unlockFormat();
+            $response->removeHeader('Content-Type');
+            $response->lockFormat($targetFmt, $this->strictFormat);
         }
 
         [$code, $status, $message, $details] = $this->classifyThrowable($throwable, $response, $debug);
@@ -440,7 +652,7 @@ final class Atpi
             errors: $details,
         );
 
-        return $this->sendEnvelope($response, $envelope, $request, $durationMs);
+        return $this->sendEnvelope($response, $envelope, $request, $durationMs, $targetFmt);
     }
 
     /**
@@ -545,68 +757,31 @@ final class Atpi
      * @param list<string> $methods
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
      */
-    private function registerRoute(array $methods, string $path, callable|array $handler): self
-    {
+    private function registerRoute(
+        array $methods,
+        string $path,
+        callable|array $handler,
+        ResponseFormat|string|null $format = null,
+    ): self {
         $fullUrl = $this->buildRoutePath($path);
-
-        $this->router->options($fullUrl, function (Request $req, Response $res): string {
-            $this->applyCorsHeaders($res);
-            return $res->noContent();
-        });
-
-        $wrapped = function (Request $req, Response $res) use ($handler): string {
-            $startedNs = \hrtime(true);
-            $preflight = $this->prepareRequest($req, $res);
-            if ($preflight !== null) {
-                return $preflight;
-            }
-
-            $rawResult = $this->invokeRouteTarget($handler, $req, $res);
-            $durationMs = \round((\hrtime(true) - $startedNs) / 1_000_000, 3);
-
-            return $this->normalizeReturnValue($rawResult, $req, $res, $durationMs);
-        };
+        $explicitOverride = ($format !== null || $this->currentGroupFormat !== null)
+            ? $this->resolveFormat($format)
+            : null;
 
         foreach ($methods as $method) {
             $m = \strtolower($method);
             match ($m) {
-                'get' => $this->router->get($fullUrl, $wrapped),
-                'post' => $this->router->post($fullUrl, $wrapped),
-                'put' => $this->router->put($fullUrl, $wrapped),
-                'patch' => $this->router->patch($fullUrl, $wrapped),
-                'delete' => $this->router->delete($fullUrl, $wrapped),
-                'head' => $this->router->head($fullUrl, $wrapped),
+                'get' => $this->router->get($fullUrl, $handler, atpi: true, format: $explicitOverride),
+                'post' => $this->router->post($fullUrl, $handler, atpi: true, format: $explicitOverride),
+                'put' => $this->router->put($fullUrl, $handler, atpi: true, format: $explicitOverride),
+                'patch' => $this->router->patch($fullUrl, $handler, atpi: true, format: $explicitOverride),
+                'delete' => $this->router->delete($fullUrl, $handler, atpi: true, format: $explicitOverride),
+                'head' => $this->router->head($fullUrl, $handler, atpi: true, format: $explicitOverride),
                 default => null,
             };
         }
 
         return $this;
-    }
-
-    /**
-     * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
-     */
-    private function invokeRouteTarget(callable|array $handler, Request $req, Response $res): mixed
-    {
-        if (\is_array($handler) && isset($handler[0], $handler[1])) {
-            $ctrlOrCls = $handler[0];
-            /** @var Controller $controller */
-            $controller = \is_string($ctrlOrCls) ? new $ctrlOrCls() : $ctrlOrCls;
-            $action = (string) $handler[1];
-            $controller->action = $action;
-            if (isset(Atom::$app)) {
-                Atom::$app->controller = $controller;
-            }
-
-            foreach ($controller->getMiddlewares() as $middleware) {
-                $middleware->execute();
-            }
-
-            return $controller->{$action}($req, $res);
-        }
-
-        /** @var Closure|callable $handler */
-        return $handler($req, $res);
     }
 
     private function buildRoutePath(string $path): string

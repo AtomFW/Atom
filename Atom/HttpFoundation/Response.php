@@ -8,6 +8,8 @@ use Atom\Atom;
 use Atom\HttpFoundation\Exception\ResponseFormatViolationException;
 use Closure;
 use Generator;
+use JsonSerializable;
+use SimpleXMLElement;
 use Stringable;
 use Time\Duration;
 
@@ -47,6 +49,7 @@ class Response
 
     private ResponseFormat $enforcedFormat = ResponseFormat::Any;
     private bool $strictFormat = false;
+    private bool $atpiManaged = false;
 
     /** @var (Closure(): iterable<int, string|Stringable>)|null */
     private ?Closure $streamFactory = null;
@@ -122,6 +125,38 @@ class Response
         return $this->strictFormat && $this->enforcedFormat !== ResponseFormat::Any;
     }
 
+    public function markAtpiManaged(bool $managed = true): self
+    {
+        $this->atpiManaged = $managed;
+        return $this;
+    }
+
+    public function isAtpiManaged(): bool
+    {
+        return $this->atpiManaged;
+    }
+
+    /**
+     * Switches an active strict data format lock to another non-HTML data format (used by per-endpoint ATPI overrides).
+     */
+    public function switchDataFormat(ResponseFormat|string $format, bool $strict = true): self
+    {
+        $resolved = ResponseFormat::fromName($format);
+        if (!$resolved->isDataFormat()) {
+            throw new ResponseFormatViolationException(
+                $this->enforcedFormat !== ResponseFormat::Any ? $this->enforcedFormat : ResponseFormat::Json,
+                $resolved->value,
+                'Cannot switch an ATPI data response to HTML/UI mode.',
+            );
+        }
+
+        $this->enforcedFormat = $resolved;
+        $this->strictFormat = $strict;
+        $this->setHeaderInternal('Content-Type', $resolved->contentType());
+
+        return $this;
+    }
+
     /**
      * Verifies that `$attempted` format is allowed under the active format lock; throws `ResponseFormatViolationException` otherwise.
      */
@@ -148,18 +183,25 @@ class Response
 
         $trimmedLeft = \ltrim($payload);
 
-        if ($this->enforcedFormat === ResponseFormat::Json) {
+        if ($this->enforcedFormat->isDataFormat()) {
             if (\stripos($trimmedLeft, '<!doctype html') === 0 || \stripos($trimmedLeft, '<html') === 0) {
                 throw new ResponseFormatViolationException(
                     $this->enforcedFormat,
                     'HTML document markup',
-                    'HTML rendering is strictly forbidden when JSON / ATPI response format is active.',
+                    "HTML rendering is strictly forbidden when '{$this->enforcedFormat->value}' / ATPI response format is active.",
                 );
             }
+        }
 
+        if ($this->enforcedFormat === ResponseFormat::Json || $this->enforcedFormat === ResponseFormat::ProblemJson) {
             $activeMime = \strtolower((string) ($this->getHeader('Content-Type') ?? 'application/json'));
             $isNdJson = \str_contains($activeMime, 'application/x-ndjson');
-            if (!$isNdJson && !\json_validate($payload)) {
+            if ($isNdJson) {
+                $this->assertValidNdJsonPayload($payload);
+                return;
+            }
+
+            if (!\json_validate($payload)) {
                 throw new ResponseFormatViolationException(
                     $this->enforcedFormat,
                     'non-JSON string payload',
@@ -169,12 +211,17 @@ class Response
             return;
         }
 
-        if ($this->enforcedFormat === ResponseFormat::EventStream) {
-            if (\stripos($trimmedLeft, '<!doctype html') === 0 || \stripos($trimmedLeft, '<html') === 0) {
+        if ($this->enforcedFormat === ResponseFormat::NdJson) {
+            $this->assertValidNdJsonPayload($payload);
+            return;
+        }
+
+        if ($this->enforcedFormat === ResponseFormat::Xml) {
+            if (!self::isValidXmlDocument($payload)) {
                 throw new ResponseFormatViolationException(
                     $this->enforcedFormat,
-                    'HTML document markup',
-                    'HTML rendering is strictly forbidden in LiveData (text/event-stream) mode.',
+                    'non-XML string payload',
+                    'Strict XML / ATPI format requires a well-formed XML payload; received invalid or non-XML text.',
                 );
             }
         }
@@ -430,6 +477,42 @@ class Response
     }
 
     /**
+     * Emits a UTF-8 XML response (`application/xml; charset=utf-8`) from structured data or a raw `<?xml ...` document.
+     */
+    public function xml(
+        mixed $data,
+        int|HttpStatus $status = HttpStatus::Ok,
+        string $rootElement = 'response',
+    ): string {
+        $this->assertFormatAllowed(ResponseFormat::Xml, 'Response::xml()');
+        $this->statusCode($status);
+        $this->setHeader('Content-Type', ResponseFormat::Xml->contentType());
+
+        if (\is_string($data) && \str_starts_with(\ltrim($data), '<?xml')) {
+            if (!self::isValidXmlDocument($data)) {
+                throw new ResponseFormatViolationException(
+                    ResponseFormat::Xml,
+                    'malformed XML string',
+                    'Response::xml() received malformed XML markup.',
+                );
+            }
+
+            return $data;
+        }
+
+        return self::encodeXml($data, $rootElement);
+    }
+
+    /**
+     * Deterministically encodes arrays, DTOs, `JsonSerializable` instances, and scalars into UTF-8 XML 1.0.
+     */
+    public static function encodeXml(mixed $data, string $rootElement = 'response'): string
+    {
+        $safeRoot = self::sanitizeXmlTagName($rootElement, 'response');
+        return '<?xml version="1.0" encoding="UTF-8"?>' . self::renderXmlElement($safeRoot, $data);
+    }
+
+    /**
      * Emits a plain-text response (`text/plain; charset=utf-8`).
      */
     public function text(string $content, int|HttpStatus $status = HttpStatus::Ok): string
@@ -654,7 +737,7 @@ class Response
      */
     public function redirect(string $url, int|HttpStatus $statusCode = 302): void
     {
-        if ($this->isStrictFormat() && ($this->enforcedFormat === ResponseFormat::Json || $this->enforcedFormat === ResponseFormat::EventStream)) {
+        if ($this->isStrictFormat() && $this->enforcedFormat->isDataFormat()) {
             throw new ResponseFormatViolationException(
                 $this->enforcedFormat,
                 "HTTP Redirect -> {$url}",
@@ -730,5 +813,99 @@ class Response
         if ($this->emitNativeHeaders && !\headers_sent()) {
             \header("{$safeName}: {$safeValue}");
         }
+    }
+
+    private function assertValidNdJsonPayload(string $payload): void
+    {
+        foreach (\explode("\n", $payload) as $line) {
+            $trimmed = \trim($line);
+            if ($trimmed !== '' && !\json_validate($trimmed)) {
+                throw new ResponseFormatViolationException(
+                    $this->enforcedFormat,
+                    'invalid NDJSON line',
+                    'Strict NDJSON format requires every non-empty line to be valid JSON.',
+                );
+            }
+        }
+    }
+
+    private static function isValidXmlDocument(string $payload): bool
+    {
+        $trimmed = \ltrim($payload);
+        if ($trimmed === '' || $trimmed[0] !== '<') {
+            return false;
+        }
+        if (\stripos($trimmed, '<!doctype html') === 0 || \stripos($trimmed, '<html') === 0) {
+            return false;
+        }
+
+        $previous = \libxml_use_internal_errors(true);
+        try {
+            $parsed = \simplexml_load_string(
+                $payload,
+                SimpleXMLElement::class,
+                \LIBXML_NONET | \LIBXML_NOERROR | \LIBXML_NOWARNING,
+            );
+            return $parsed instanceof SimpleXMLElement;
+        } finally {
+            \libxml_clear_errors();
+            \libxml_use_internal_errors($previous);
+        }
+    }
+
+    private static function sanitizeXmlTagName(string $rawName, string $fallback = 'item'): string
+    {
+        $clean = \preg_replace('/[^a-zA-Z0-9_.\-]/', '_', \trim($rawName)) ?? '';
+        if ($clean === '') {
+            return $fallback;
+        }
+
+        if (\preg_match('/^(?:[^a-zA-Z_]|xml)/i', $clean) === 1) {
+            return '_' . $clean;
+        }
+
+        return $clean;
+    }
+
+    private static function renderXmlElement(string $tag, mixed $value): string
+    {
+        if ($value instanceof JsonSerializable) {
+            $value = $value->jsonSerialize();
+        } elseif (\is_object($value)) {
+            $value = \method_exists($value, 'toArray') ? $value->toArray() : \get_object_vars($value);
+        }
+
+        if ($value === null) {
+            return "<{$tag} null=\"true\"/>";
+        }
+
+        if (\is_bool($value)) {
+            return '<' . $tag . '>' . ($value ? 'true' : 'false') . '</' . $tag . '>';
+        }
+
+        if (\is_int($value) || \is_float($value)) {
+            return '<' . $tag . '>' . (string) $value . '</' . $tag . '>';
+        }
+
+        if (\is_string($value)) {
+            $escaped = \htmlspecialchars($value, \ENT_XML1 | \ENT_QUOTES | \ENT_SUBSTITUTE, 'UTF-8');
+            return "<{$tag}>{$escaped}</{$tag}>";
+        }
+
+        if (\is_array($value)) {
+            if ($value === []) {
+                return "<{$tag}/>";
+            }
+
+            $inner = '';
+            foreach ($value as $k => $child) {
+                $childTag = \is_int($k) ? 'item' : self::sanitizeXmlTagName((string) $k, 'item');
+                $inner .= self::renderXmlElement($childTag, $child);
+            }
+
+            return "<{$tag}>{$inner}</{$tag}>";
+        }
+
+        return "<{$tag}/>";
     }
 }

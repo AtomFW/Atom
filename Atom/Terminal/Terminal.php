@@ -137,6 +137,7 @@ final class Terminal
     private string $outputBuffer = '';
     private mixed $lastReturnValue = null;
     private ?PDO $customPdo = null;
+    private ?string $customTablePrefix = null;
 
     /**
      * @param array<string, callable> $commands Custom command map (`fn(list<string> $args): int`)
@@ -149,12 +150,14 @@ final class Terminal
         mixed $outputStream = false,
         bool $registerBuiltins = true,
         ?PDO $pdo = null,
+        ?string $tablePrefix = null,
     ) {
         $resolvedRoot = $projectRoot ?? dirname(__DIR__, 2);
         $real = realpath($resolvedRoot);
         $this->projectRoot = $real !== false ? $real : rtrim($resolvedRoot, '/\\');
         $this->colorsEnabled = $colorsEnabled ?? true;
         $this->customPdo = $pdo;
+        $this->customTablePrefix = $tablePrefix !== null ? Database::sanitizePrefix($tablePrefix) : null;
 
         if ($outputStream === null) {
             $this->outputStream = \defined('STDOUT') && is_resource(\STDOUT) ? \STDOUT : null;
@@ -208,12 +211,23 @@ final class Terminal
     }
 
     /**
-     * Returns a new `Terminal` configured with a specific PDO connection (used for module/core migrations).
+     * Returns a new `Terminal` configured with a specific PDO connection (and optional table prefix) for migrations.
      */
-    public function withPdo(PDO $pdo): self
+    public function withPdo(PDO $pdo, ?string $tablePrefix = null): self
     {
         $clone = clone $this;
         $clone->customPdo = $pdo;
+        if ($tablePrefix !== null) {
+            $clone->customTablePrefix = Database::sanitizePrefix($tablePrefix);
+        }
+
+        return $clone;
+    }
+
+    public function withTablePrefix(?string $tablePrefix): self
+    {
+        $clone = clone $this;
+        $clone->customTablePrefix = $tablePrefix !== null ? Database::sanitizePrefix($tablePrefix) : null;
 
         return $clone;
     }
@@ -1026,32 +1040,17 @@ BASH,
                 $includeApp = true;
             }
 
-            $prefix = '';
-            $domainUri = 'http://localhost';
-
-            if ($this->customPdo !== null) {
-                $dt = new DateTime();
-                $db = Database::fromExistingPdo($this->customPdo);
-                $db->pdo = $this->customPdo;
-            } else {
-                Config::autoLoad($this->projectRoot, false);
-                $appCfg = Config::get('app');
-                $dbCfg = Config::get('database');
-
-                if (\Atom\Atom::resolveMicroserviceMode($appCfg) || \Atom\Atom::resolveFlag($appCfg['noDB'] ?? false) || \Atom\Atom::resolveFlag($dbCfg['noDB'] ?? false)) {
-                    $this->warn('Database SQL migrations skipped because Atom is configured in noDB / microservice mode.');
-                    $this->lastReturnValue = [];
-                    if ($json) {
-                        $this->writeJsonOutput(['applied' => [], 'core' => [], 'modules' => [], 'app' => []], $pretty);
-                    }
-                    return 0;
+            $ctx = $this->resolveCliDatabaseContext();
+            if ($ctx === null) {
+                $this->warn('Database SQL migrations skipped because Atom is configured in noDB / microservice mode.');
+                $this->lastReturnValue = [];
+                if ($json) {
+                    $this->writeJsonOutput(['applied' => [], 'core' => [], 'modules' => [], 'app' => []], $pretty);
                 }
-
-                $prefix = (string) ($dbCfg['driver']['prefix'] ?? '');
-                $domainUri = (string) ($appCfg['uri'] ?? $appCfg['url'] ?? 'http://localhost');
-                $dt = new DateTime();
-                $db = new Database($dt, [...$dbCfg['driver'], 'uri' => $domainUri]);
+                return 0;
             }
+
+            ['db' => $db, 'dt' => $dt, 'prefix' => $prefix, 'domainUri' => $domainUri] = $ctx;
 
             \Atom\Atom::$ROOT_DIR = $this->projectRoot . \DIRECTORY_SEPARATOR;
             $migrations = new Migrations($db, $dt);
@@ -1106,32 +1105,17 @@ BASH,
         $this->bindCommand('migrate:status', function (array $args): int {
             $json = in_array('--json', $args, true);
             $pretty = in_array('--pretty', $args, true);
-            $prefix = '';
-            $domainUri = 'http://localhost';
-
-            if ($this->customPdo !== null) {
-                $dt = new DateTime();
-                $db = Database::fromExistingPdo($this->customPdo);
-                $db->pdo = $this->customPdo;
-            } else {
-                Config::autoLoad($this->projectRoot, false);
-                $appCfg = Config::get('app');
-                $dbCfg = Config::get('database');
-
-                if (\Atom\Atom::resolveMicroserviceMode($appCfg) || \Atom\Atom::resolveFlag($appCfg['noDB'] ?? false) || \Atom\Atom::resolveFlag($dbCfg['noDB'] ?? false)) {
-                    $this->warn('Database SQL migrations disabled in noDB / microservice mode.');
-                    $this->lastReturnValue = [];
-                    if ($json) {
-                        $this->writeJsonOutput([], $pretty);
-                    }
-                    return 0;
+            $ctx = $this->resolveCliDatabaseContext();
+            if ($ctx === null) {
+                $this->warn('Database SQL migrations disabled in noDB / microservice mode.');
+                $this->lastReturnValue = [];
+                if ($json) {
+                    $this->writeJsonOutput([], $pretty);
                 }
-
-                $prefix = (string) ($dbCfg['driver']['prefix'] ?? '');
-                $domainUri = (string) ($appCfg['uri'] ?? $appCfg['url'] ?? 'http://localhost');
-                $dt = new DateTime();
-                $db = new Database($dt, [...$dbCfg['driver'], 'uri' => $domainUri]);
+                return 0;
             }
+
+            ['db' => $db, 'dt' => $dt, 'prefix' => $prefix, 'domainUri' => $domainUri] = $ctx;
 
             \Atom\Atom::$ROOT_DIR = $this->projectRoot . \DIRECTORY_SEPARATOR;
             $migrations = new Migrations($db, $dt);
@@ -1203,16 +1187,11 @@ BASH,
                 }
             }
 
-            if ($this->customPdo !== null) {
-                $dt = new DateTime();
-                $db = Database::fromExistingPdo($this->customPdo);
-                $db->pdo = $this->customPdo;
-            } else {
-                Config::autoLoad($this->projectRoot, false);
-                $dbCfg = Config::get('database');
-                $dt = new DateTime();
-                $db = new Database($dt, $dbCfg['driver']);
+            $ctx = $this->resolveCliDatabaseContext(enforceNoDbCheck: false);
+            if ($ctx === null) {
+                return 0;
             }
+            ['db' => $db, 'dt' => $dt] = $ctx;
 
             \Atom\Atom::$ROOT_DIR = $this->projectRoot . \DIRECTORY_SEPARATOR;
             $migrations = new Migrations($db, $dt);
@@ -1592,43 +1571,125 @@ BASH,
         return new Modul($modulConfig, new FileSystem(), new T4LOG(['logRootDir' => $logDir]), $modulesDir);
     }
 
+    /**
+     * Resolves the effective SQL table prefix from explicit `$customTablePrefix` or `config/database.php`.
+     */
+    private function resolveConfiguredTablePrefix(): string
+    {
+        if ($this->customTablePrefix !== null) {
+            return $this->customTablePrefix;
+        }
+
+        if (Config::isLoaded('database')) {
+            $dbCfg = Config::get('database');
+            if (is_array($dbCfg) && is_array($dbCfg['driver'] ?? null)) {
+                return Database::sanitizePrefix((string) ($dbCfg['driver']['prefix'] ?? ''));
+            }
+        }
+
+        $dbFile = $this->projectRoot . \DIRECTORY_SEPARATOR . 'config' . \DIRECTORY_SEPARATOR . 'database.php';
+        if (is_file($dbFile)) {
+            $envFile = $this->projectRoot . \DIRECTORY_SEPARATOR . '.env';
+            if (is_file($envFile)) {
+                try {
+                    Config::autoLoad($this->projectRoot, false);
+                    $dbCfg = Config::get('database');
+                    if (is_array($dbCfg) && is_array($dbCfg['driver'] ?? null)) {
+                        return Database::sanitizePrefix((string) ($dbCfg['driver']['prefix'] ?? ''));
+                    }
+                } catch (Throwable) {
+                    // Fall back to direct config evaluation when optional env keys are absent
+                }
+            }
+
+            try {
+                $rawDb = require $dbFile;
+                if (is_array($rawDb)) {
+                    $def = (string) ($rawDb['default'] ?? 'mysql');
+                    $choice = is_array($rawDb['choices'][$def] ?? null) ? $rawDb['choices'][$def] : [];
+                    return Database::sanitizePrefix((string) ($choice['prefix'] ?? $rawDb['prefix'] ?? ''));
+                }
+            } catch (Throwable) {
+                return '';
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * @return array{db: Database, dt: DateTime, prefix: string, domainUri: string}|null
+     */
+    private function resolveCliDatabaseContext(bool $enforceNoDbCheck = true): ?array
+    {
+        $dt = new DateTime();
+
+        if ($this->customPdo !== null) {
+            $prefix = $this->resolveConfiguredTablePrefix();
+            $domainUri = Config::isLoaded('app') && is_array($a = Config::get('app'))
+                ? (string) ($a['uri'] ?? $a['url'] ?? 'http://localhost')
+                : 'http://localhost';
+            $db = Database::fromExistingPdo($this->customPdo);
+            $db->pdo = $this->customPdo;
+            $db->setTablePrefix($prefix);
+
+            return ['db' => $db, 'dt' => $dt, 'prefix' => $prefix, 'domainUri' => $domainUri];
+        }
+
+        Config::autoLoad($this->projectRoot, false);
+        $appCfg = Config::isLoaded('app') && is_array($a = Config::get('app')) ? $a : [];
+        $dbCfg = is_array($d = Config::get('database')) ? $d : [];
+
+        if (
+            $enforceNoDbCheck
+            && (
+                \Atom\Atom::resolveMicroserviceMode($appCfg)
+                || \Atom\Atom::resolveFlag($appCfg['noDB'] ?? false)
+                || \Atom\Atom::resolveFlag($dbCfg['noDB'] ?? false)
+            )
+        ) {
+            return null;
+        }
+
+        $prefix = $this->customTablePrefix ?? Database::sanitizePrefix((string) ($dbCfg['driver']['prefix'] ?? ''));
+        $domainUri = (string) ($appCfg['uri'] ?? $appCfg['url'] ?? 'http://localhost');
+        $dbClass = Database::resolveWrapperClass($dbCfg);
+        $driverParams = is_array($dbCfg['driver'] ?? null) ? $dbCfg['driver'] : [];
+        $driverParams['prefix'] = $prefix;
+        $driverParams['uri'] = $domainUri;
+        $db = new $dbClass($dt, $driverParams);
+
+        return ['db' => $db, 'dt' => $dt, 'prefix' => $prefix, 'domainUri' => $domainUri];
+    }
+
     private function createModuleMigrationRunner(): ModuleMigrationRunner
     {
         $modulesDir = $this->projectRoot . \DIRECTORY_SEPARATOR . 'Atom' . \DIRECTORY_SEPARATOR . 'Modules';
 
         if ($this->customPdo !== null) {
-            return new ModuleMigrationRunner($this->customPdo, '', $modulesDir);
+            $prefix = $this->resolveConfiguredTablePrefix();
+            $domainUri = Config::isLoaded('app') && is_array($a = Config::get('app'))
+                ? (string) ($a['uri'] ?? $a['url'] ?? 'http://localhost')
+                : 'http://localhost';
+
+            return new ModuleMigrationRunner($this->customPdo, $prefix, $modulesDir, $domainUri);
         }
 
-        Config::autoLoad($this->projectRoot, false);
-        $appConfig = Config::isLoaded('app') ? (array) Config::get('app') : [];
-        $dbConfig = Config::get('database');
-        $dt = new DateTime();
-        $db = new Database($dt, $dbConfig['driver']);
-        $prefix = (string) ($dbConfig['driver']['prefix'] ?? '');
-        $domainUri = (string) ($appConfig['uri'] ?? $appConfig['url'] ?? 'http://localhost');
+        $ctx = $this->resolveCliDatabaseContext(enforceNoDbCheck: false);
+        if ($ctx === null) {
+            throw new RuntimeException('Database connection is unavailable for module migrations.');
+        }
 
-        return new ModuleMigrationRunner($db->pdo, $prefix, $modulesDir, $domainUri);
+        return new ModuleMigrationRunner($ctx['db']->pdo, $ctx['prefix'], $modulesDir, $ctx['domainUri']);
     }
 
     private function createUpdateManager(): UpdateManager
     {
-        if ($this->customPdo !== null) {
-            $updaterFile = $this->projectRoot . \DIRECTORY_SEPARATOR . 'config' . \DIRECTORY_SEPARATOR . 'updater.php';
-            $updaterCfg = Config::isLoaded('updater')
-                ? (array) Config::get('updater')
-                : (is_file($updaterFile) ? (array) (require $updaterFile) : []);
-
-            return new UpdateManager(
-                projectRoot: $this->projectRoot,
-                config: $updaterCfg,
-                pdo: $this->customPdo,
-                tablePrefix: '',
-                noDbMode: false,
-            );
-        }
-
-        return UpdateManager::fromProjectRoot($this->projectRoot);
+        return UpdateManager::fromProjectRoot(
+            $this->projectRoot,
+            $this->customPdo,
+            $this->customPdo !== null ? $this->resolveConfiguredTablePrefix() : $this->customTablePrefix,
+        );
     }
 
     private function writeJsonOutput(mixed $payload, bool $pretty = false): void

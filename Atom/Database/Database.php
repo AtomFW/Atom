@@ -129,7 +129,8 @@ class Database extends Connection
 
         /** @var array<string, mixed> $dbConfig */
         $this->config = $dbConfig;
-        $this->tablePrefix = (string) ($dbConfig['prefix'] ?? '');
+        $this->tablePrefix = self::sanitizePrefix((string) ($dbConfig['prefix'] ?? ''));
+        $this->config['prefix'] = $this->tablePrefix;
 
         $dbDsn = (string) ($dbConfig['dsn'] ?? '');
         $username = (string) ($dbConfig['user'] ?? '');
@@ -185,12 +186,38 @@ class Database extends Connection
     }
 
     /**
+     * Sanitizes a raw SQL table prefix so only safe SQL identifier characters (`[a-zA-Z0-9_]`) remain.
+     */
+    public static function sanitizePrefix(string $prefix): string
+    {
+        return preg_replace('/[^a-zA-Z0-9_]/', '', $prefix) ?? '';
+    }
+
+    /**
+     * Resolves a configured `Database` subclass from `config/database.php` (`wrapperClass` or `driver.wrapperClass`).
+     *
+     * @param array<string, mixed> $dbConfig
+     * @return class-string<self>
+     */
+    public static function resolveWrapperClass(array $dbConfig): string
+    {
+        $driverBlock = isset($dbConfig['driver']) && is_array($dbConfig['driver']) ? $dbConfig['driver'] : [];
+        $candidate = $driverBlock['wrapperClass'] ?? $dbConfig['wrapperClass'] ?? static::class;
+
+        if (is_string($candidate) && $candidate !== '' && \is_a($candidate, self::class, true)) {
+            return $candidate;
+        }
+
+        return static::class;
+    }
+
+    /**
      * @param array<string, mixed> $appConfig
      */
     public function boot(array $appConfig): static
     {
         $this->appConfig = $appConfig;
-        $this->tablePrefix = (string) ($appConfig['table_prefix'] ?? $appConfig['prefix'] ?? '');
+        $this->tablePrefix = self::sanitizePrefix((string) ($appConfig['table_prefix'] ?? $appConfig['prefix'] ?? ''));
         $this->autoTranslateTypes = (bool) ($appConfig['auto_translate_types'] ?? true);
 
         if (isset($appConfig['type_map']) && is_array($appConfig['type_map'])) {
@@ -222,13 +249,13 @@ class Database extends Connection
      * Returns the configured table prefix when `$tableName` is `null` or empty,
      * or returns the prefixed table name when `$tableName` is provided.
      */
-    public function prefix(?string $tableName = null): string
+    public function prefix(?string $tableName = null, bool $alreadyPrefixed = false): string
     {
         if ($tableName === null || trim($tableName) === '') {
             return $this->tablePrefix;
         }
 
-        return $this->table($tableName);
+        return $this->table($tableName, alreadyPrefixed: $alreadyPrefixed);
     }
 
     public function hasPrefix(): bool
@@ -241,7 +268,7 @@ class Database extends Connection
      */
     public function stripPrefix(string $tableName, ?string $prefixOverride = null): string
     {
-        $prefix = $prefixOverride ?? $this->tablePrefix;
+        $prefix = $prefixOverride !== null ? self::sanitizePrefix($prefixOverride) : $this->tablePrefix;
         if ($prefix !== '' && str_starts_with($tableName, $prefix)) {
             return substr($tableName, strlen($prefix));
         }
@@ -258,17 +285,19 @@ class Database extends Connection
             return $sql;
         }
 
-        $rawPrefix = $prefixOverride ?? $this->tablePrefix;
-        $safePrefix = preg_replace('/[^a-zA-Z0-9_]/', '', $rawPrefix) ?? '';
+        $safePrefix = $prefixOverride !== null ? self::sanitizePrefix($prefixOverride) : $this->tablePrefix;
 
         return str_replace('{{prefix}}', $safePrefix, $sql);
     }
 
     public function setTablePrefix(string $prefix): static
     {
-        $this->tablePrefix = $prefix;
+        $sanitized = self::sanitizePrefix($prefix);
+        $this->tablePrefix = $sanitized;
+        $this->config['prefix'] = $sanitized;
         if (isset($this->smartConnection) && $this->smartConnection !== $this) {
-            $this->smartConnection->tablePrefix = $prefix;
+            $this->smartConnection->tablePrefix = $sanitized;
+            $this->smartConnection->config['prefix'] = $sanitized;
         }
 
         return $this;
@@ -296,11 +325,11 @@ class Database extends Connection
         return self::fromAppConfig($merged);
     }
 
-    public function table(string $tableName, ?string $prefixOverride = null): string
+    public function table(string $tableName, ?string $prefixOverride = null, bool $alreadyPrefixed = false): string
     {
-        $prefix = $prefixOverride ?? $this->tablePrefix;
+        $prefix = $prefixOverride !== null ? self::sanitizePrefix($prefixOverride) : $this->tablePrefix;
 
-        if ($prefix === '' || str_starts_with($tableName, $prefix)) {
+        if ($prefix === '' || $alreadyPrefixed) {
             return $tableName;
         }
 
@@ -427,9 +456,9 @@ class Database extends Connection
     /**
      * Resolves and quotes a prefixed table name (`$db->quotedTable('users')` -> `` `at_users` ``).
      */
-    public function quotedTable(string $tableName, ?string $prefixOverride = null): string
+    public function quotedTable(string $tableName, ?string $prefixOverride = null, bool $alreadyPrefixed = false): string
     {
-        $resolved = $this->table($this->assertSafeIdentifier($tableName), $prefixOverride);
+        $resolved = $this->table($this->assertSafeIdentifier($tableName), $prefixOverride, $alreadyPrefixed);
 
         return $this->quoteIdentifier($this->assertSafeIdentifier($resolved));
     }

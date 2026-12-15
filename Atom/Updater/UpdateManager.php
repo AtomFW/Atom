@@ -69,7 +69,7 @@ final class UpdateManager
     ) {
         $realRoot = \realpath($projectRoot);
         $this->projectRoot = $realRoot !== false ? $realRoot : \rtrim($projectRoot, '/\\');
-        $this->safeTablePrefix = \preg_replace('/[^a-zA-Z0-9_]/', '', $tablePrefix) ?? '';
+        $this->safeTablePrefix = Database::sanitizePrefix($tablePrefix);
         $this->enabled = (bool) ($config['on'] ?? true);
 
         $driverCfg = \is_array($config['driver'] ?? null) ? $config['driver'] : [];
@@ -131,14 +131,14 @@ final class UpdateManager
      * Instantiates an `UpdateManager` directly from a project root directory (loading `config/updater.php`
      * and connecting to the configured database unless `noDB` / `microservice` mode is active).
      */
-    public static function fromProjectRoot(string $projectRoot, ?PDO $pdo = null): self
+    public static function fromProjectRoot(string $projectRoot, ?PDO $pdo = null, ?string $tablePrefix = null): self
     {
         $realRoot = \realpath($projectRoot);
         $normRoot = $realRoot !== false ? $realRoot : \rtrim($projectRoot, '/\\');
 
         $updaterConfig = [];
         $noDb = false;
-        $prefix = '';
+        $prefix = $tablePrefix ?? '';
         $resolvedPdo = $pdo;
 
         $envFile = $normRoot . \DIRECTORY_SEPARATOR . '.env';
@@ -173,13 +173,19 @@ final class UpdateManager
                     || Atom::resolveFlag($dbArr['noDB'] ?? false);
 
                 if (!$noDb && isset($dbArr['driver']) && \is_array($dbArr['driver'])) {
-                    $prefix = (string) ($dbArr['driver']['prefix'] ?? '');
+                    $prefix = $tablePrefix ?? (string) ($dbArr['driver']['prefix'] ?? '');
                     $dt = new DateTime();
-                    $db = new Database($dt, $dbArr['driver']);
+                    $dbClass = Database::resolveWrapperClass($dbArr);
+                    $db = new $dbClass($dt, $dbArr['driver']);
                     $resolvedPdo = $db->pdo;
                 }
             } else {
                 $noDb = true;
+            }
+        } elseif ($tablePrefix === null && Config::isLoaded('database')) {
+            $dbCfg = Config::get('database');
+            if (\is_array($dbCfg) && \is_array($dbCfg['driver'] ?? null)) {
+                $prefix = (string) ($dbCfg['driver']['prefix'] ?? '');
             }
         }
 

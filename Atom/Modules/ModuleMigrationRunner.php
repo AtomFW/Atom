@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules;
 
+use Atom\DataBase\Database;
 use Atom\DataBase\SqlMigrationExecutor;
 use PDO;
 use ReflectionClass;
@@ -28,7 +29,7 @@ final readonly class ModuleMigrationRunner
         string $domainUri = 'http://localhost',
         string $serverAddress = '127.0.0.1',
     ) {
-        $this->safePrefix = \preg_replace('/[^a-zA-Z0-9_]/', '', $tablePrefix) ?? '';
+        $this->safePrefix = Database::sanitizePrefix($tablePrefix);
         $this->modulesBaseDir = $modulesBaseDir !== null
             ? \rtrim($modulesBaseDir, '/\\')
             : __DIR__;
@@ -71,7 +72,7 @@ final readonly class ModuleMigrationRunner
                 `migration` VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
                 `migration_hash` VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
                 `applied_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-                UNIQUE KEY `uniq_module_migration` (`module`, `migration`)
+                UNIQUE KEY `{$this->safePrefix}uniq_module_migration` (`module`, `migration`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin
         ");
     }

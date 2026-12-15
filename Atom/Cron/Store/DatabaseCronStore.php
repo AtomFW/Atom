@@ -6,6 +6,7 @@ namespace Atom\Cron\Store;
 
 use Atom\Cron\Contract\CronStoreInterface;
 use Atom\Cron\CronTaskRecord;
+use Atom\DataBase\Database;
 use Override;
 use PDO;
 
@@ -18,6 +19,7 @@ final class DatabaseCronStore implements CronStoreInterface
 {
     private const string META_TICK_SENTINEL = '__atom_cron_meta_last_tick__';
 
+    private string $safePrefix;
     private string $tableName;
     private bool $schemaEnsured = false;
 
@@ -27,9 +29,9 @@ final class DatabaseCronStore implements CronStoreInterface
         string $prefix = '',
         private readonly bool $autoCreateTable = true,
     ) {
-        $safePrefix = \preg_replace('/[^a-zA-Z0-9_]/', '', $prefix) ?? '';
-        $safeTable = \preg_replace('/[^a-zA-Z0-9_]/', '', $tableName) ?? 'cron_tasks';
-        $this->tableName = $safePrefix . $safeTable;
+        $this->safePrefix = Database::sanitizePrefix($prefix);
+        $safeTable = Database::sanitizePrefix($tableName);
+        $this->tableName = $this->safePrefix . ($safeTable !== '' ? $safeTable : 'cron_tasks');
     }
 
     #[Override]
@@ -368,8 +370,8 @@ final class DatabaseCronStore implements CronStoreInterface
                     `lock_owner` varchar(120) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
                     `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
                     `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-                    UNIQUE KEY `uniq_cron_tasks_name` (`name`),
-                    KEY `idx_cron_tasks_enabled_due` (`enabled`, `next_due_at`)
+                    UNIQUE KEY `{$this->safePrefix}uniq_cron_tasks_name` (`name`),
+                    KEY `{$this->safePrefix}idx_cron_tasks_enabled_due` (`enabled`, `next_due_at`)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin
             ");
         }

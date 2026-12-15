@@ -320,18 +320,18 @@ if (!\function_exists('db_prefix')) {
     /**
      * Returns the configured database table prefix (or prefixes `$tableName` when provided).
      */
-    function db_prefix(?string $tableName = null): string
+    function db_prefix(?string $tableName = null, bool $alreadyPrefixed = false): string
     {
         if (isset(Atom::$app) && Atom::$app->db !== null) {
-            return Atom::$app->db->prefix($tableName);
+            return Atom::$app->db->prefix($tableName, $alreadyPrefixed);
         }
 
-        $configuredPrefix = (string) DotConfig::get('database.driver.prefix', DotConfig::get('database.prefix', ''));
+        $configuredPrefix = Database::sanitizePrefix((string) DotConfig::get('database.driver.prefix', DotConfig::get('database.prefix', '')));
         if ($tableName === null || \trim($tableName) === '') {
             return $configuredPrefix;
         }
 
-        return ($configuredPrefix !== '' && !\str_starts_with($tableName, $configuredPrefix))
+        return ($configuredPrefix !== '' && !$alreadyPrefixed)
             ? $configuredPrefix . $tableName
             : $tableName;
     }

@@ -580,33 +580,42 @@ final class CronScheduler
         string $projectRoot,
         ?PDO $pdo,
     ): CronStoreInterface {
-        $resolvedPdo = $pdo ?? (isset(Atom::$app) && Atom::$app->db !== null ? Atom::$app->db->pdo : null);
+        $activeDb = isset(Atom::$app) ? Atom::$app->db : null;
+        $resolvedPdo = $pdo ?? $activeDb?->pdo;
+        $configuredPrefix = '';
 
-        if ($resolvedPdo === null && Config::isLoaded('database')) {
-            $appCfg = Config::isLoaded('app') && \is_array($a = Config::get('app')) ? $a : [];
+        if (Config::isLoaded('database')) {
             $dbCfg = \is_array($d = Config::get('database')) ? $d : [];
-            $noDb = Atom::resolveMicroserviceMode($appCfg)
-                || Atom::resolveFlag($appCfg['noDB'] ?? false)
-                || Atom::resolveFlag($dbCfg['noDB'] ?? false);
+            $configuredPrefix = \is_array($dbCfg['driver'] ?? null)
+                ? (string) ($dbCfg['driver']['prefix'] ?? '')
+                : '';
 
-            if (!$noDb && isset($dbCfg['driver']) && \is_array($dbCfg['driver'])) {
-                $db = new Database(new DateTime(), $dbCfg['driver']);
-                $resolvedPdo = $db->pdo;
-                $prefix = (string) ($dbCfg['driver']['prefix'] ?? '');
-                return new DatabaseCronStore(
-                    pdo: $resolvedPdo,
-                    tableName: (string) ($driverBlock['table'] ?? 'cron_tasks'),
-                    prefix: $prefix,
-                    autoCreateTable: (bool) ($driverBlock['autoCreateTable'] ?? true),
-                );
+            if ($resolvedPdo === null) {
+                $appCfg = Config::isLoaded('app') && \is_array($a = Config::get('app')) ? $a : [];
+                $noDb = Atom::resolveMicroserviceMode($appCfg)
+                    || Atom::resolveFlag($appCfg['noDB'] ?? false)
+                    || Atom::resolveFlag($dbCfg['noDB'] ?? false);
+
+                if (!$noDb && isset($dbCfg['driver']) && \is_array($dbCfg['driver'])) {
+                    $dbClass = Database::resolveWrapperClass($dbCfg);
+                    $db = new $dbClass(new DateTime(), $dbCfg['driver']);
+                    $resolvedPdo = $db->pdo;
+                    $configuredPrefix = $db->getTablePrefix();
+                }
             }
         }
 
         if ($resolvedPdo !== null) {
+            $prefix = \array_key_exists('prefix', $driverBlock) && $driverBlock['prefix'] !== null
+                ? (string) $driverBlock['prefix']
+                : ($activeDb !== null && $activeDb->getTablePrefix() !== ''
+                    ? $activeDb->getTablePrefix()
+                    : $configuredPrefix);
+
             return new DatabaseCronStore(
                 pdo: $resolvedPdo,
                 tableName: (string) ($driverBlock['table'] ?? 'cron_tasks'),
-                prefix: '',
+                prefix: $prefix,
                 autoCreateTable: (bool) ($driverBlock['autoCreateTable'] ?? true),
             );
         }

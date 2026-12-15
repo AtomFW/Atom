@@ -300,7 +300,8 @@ class Atom
         $serverAddr = (string) ($this->request->getServerParams()['SERVER_ADDR'] ?? '127.0.0.1');
 
         if ($this->isDatabaseEnabled()) {
-            $this->db = new Database($this->datetime, [
+            $dbClass = Database::resolveWrapperClass(\is_array($dbConfig) ? $dbConfig : []);
+            $this->db = new $dbClass($this->datetime, [
                 ...$dbConfig['driver'],
                 'uri' => self::$ROOT_URI,
                 'server_addr' => $serverAddr,
@@ -1102,7 +1103,7 @@ class Atom
 
         $appliedModules = [];
         if ($runModules) {
-            $prefix = (string) ($dbConfig['driver']['prefix'] ?? '');
+            $prefix = $this->db->getTablePrefix();
             $runner = $this->modul->migrations($this->db->pdo, $prefix, self::$ROOT_URI, $serverAddr);
             foreach (\array_keys($this->modul->getLoadedModules()) as $moduleName) {
                 $appliedModules = [...$appliedModules, ...$runner->migrateUp($moduleName)];

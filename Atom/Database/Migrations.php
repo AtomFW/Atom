@@ -44,6 +44,34 @@ use function trim;
  */
 final class Migrations
 {
+    /**
+     * Canonical core (`at*`) and `UserAuth` (`ua*`) migration slugs that supersede legacy `a0001..a0019` / `m*` / `0001_*` files.
+     *
+     * @var array<string, true>
+     */
+    private const array CANONICAL_SUPERSEDED_SLUGS = [
+        'create_servers' => true,
+        'create_allowed_values' => true,
+        'create_connections' => true,
+        'create_connections_banned' => true,
+        'create_system_events' => true,
+        'keys_servers' => true,
+        'keys_allowed_values' => true,
+        'keys_connections' => true,
+        'keys_connections_banned' => true,
+        'keys_system_events' => true,
+        'insert_servers' => true,
+        'insert_allowed_values' => true,
+        'constraint_connections' => true,
+        'constraint_connections_banned' => true,
+        'constraint_system_events' => true,
+        'create_cron_tasks' => true,
+        'create_users' => true,
+        'keys_users' => true,
+        'insert_users' => true,
+        'create_password_resets_token' => true,
+    ];
+
     /** @var array<string, mixed> */
     public array $config;
 
@@ -91,11 +119,11 @@ final class Migrations
                 $applied = [];
 
                 if ($includeCore) {
-                    $applied = [...$applied, ...$this->applyDirectoryMigrations($coreDir ?? $this->coreMigrationsDir(), requiredDir: false)];
+                    $applied = [...$applied, ...$this->applyDirectoryMigrations($coreDir ?? $this->coreMigrationsDir(), requiredDir: false, isCoreScope: true)];
                 }
 
                 if ($includeApp) {
-                    $applied = [...$applied, ...$this->applyDirectoryMigrations($appDir ?? $this->appMigrationsDir(), requiredDir: false)];
+                    $applied = [...$applied, ...$this->applyDirectoryMigrations($appDir ?? $this->appMigrationsDir(), requiredDir: false, isCoreScope: false)];
                 }
 
                 if ($applied === []) {
@@ -285,6 +313,9 @@ final class Migrations
 
         if ($includeApp) {
             foreach ($this->discoverMigrationsInDirectory($appDir ?? $this->appMigrationsDir()) as $name => $spec) {
+                if ($this->isSupersededLegacyMigration($name)) {
+                    continue;
+                }
                 $rows[] = [
                     'scope' => 'app',
                     'migration' => $name,
@@ -378,7 +409,7 @@ final class Migrations
     /**
      * @return list<string>
      */
-    private function applyDirectoryMigrations(string $migrationsDir, bool $requiredDir): array
+    private function applyDirectoryMigrations(string $migrationsDir, bool $requiredDir, bool $isCoreScope = false): array
     {
         if (!\is_dir($migrationsDir)) {
             if ($requiredDir) {
@@ -401,6 +432,11 @@ final class Migrations
         $appliedNames = [];
 
         foreach ($available as $name => $spec) {
+            if (!$isCoreScope && $this->isSupersededLegacyMigration($name)) {
+                $this->withdrawMigrationRecord($name, $appliedSet);
+                continue;
+            }
+
             if (isset($appliedSet[$name])) {
                 continue;
             }
@@ -523,14 +559,15 @@ final class Migrations
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin COMMENT='control of all migrations in the instance';
         ");
 
+        $idxName = $this->safePrefix() . 'idx_migrations_server_id';
         $stmt = $this->database->pdo->prepare('
             SELECT COUNT(*)
             FROM information_schema.STATISTICS
             WHERE TABLE_SCHEMA = DATABASE()
               AND TABLE_NAME = :table
-              AND INDEX_NAME = :idx
+              AND COLUMN_NAME = :col
         ');
-        $stmt->execute(['table' => $table, 'idx' => 'server_id']);
+        $stmt->execute(['table' => $table, 'col' => 'server_id']);
         try {
             $exists = (int) $stmt->fetchColumn() > 0;
         } finally {
@@ -538,7 +575,7 @@ final class Migrations
         }
 
         if (!$exists) {
-            $this->database->pdo->exec("ALTER TABLE `{$table}` ADD KEY `server_id` (`server_id`);");
+            $this->database->pdo->exec("ALTER TABLE `{$table}` ADD KEY `{$idxName}` (`server_id`);");
         }
     }
 
@@ -647,23 +684,26 @@ final class Migrations
     }
 
     /**
-     * Marks superseded legacy migration names (e.g. `a0011_insert_servers` or `0011_insert_servers`
-     * replaced by `at0011_insert_servers`) as `withdrawn = 1` once the canonical migration succeeds.
-     *
-     * @param array<string, bool> $appliedSet
+     * Returns true when `$migrationName` is a pre-split legacy migration (`a0001..a0019`, `m0001..`, `0001..`,
+     * with or without `.php`) whose schema responsibility moved into Atom Core (`at*`) or `UserAuth` (`ua*`).
      */
-    private function retireLegacyAliasesFor(string $canonicalName, array &$appliedSet): void
+    private function isSupersededLegacyMigration(string $migrationName): bool
     {
-        if (\preg_match('/^[a-z]{2}(\d{4}_.+)$/', $canonicalName, $m) !== 1) {
-            return;
+        if (\preg_match('/^(?:a|m)?\d{4}_([a-z0-9_]+)(?:\.php)?$/i', $migrationName, $m) !== 1) {
+            return false;
         }
 
-        $numericSlug = $m[1];
-        $candidates = [
-            $numericSlug,
-            'a' . $numericSlug,
-            'm' . $numericSlug,
-        ];
+        return isset(self::CANONICAL_SUPERSEDED_SLUGS[\strtolower($m[1])]);
+    }
+
+    /**
+     * @param array<string, bool> $appliedSet
+     */
+    private function withdrawMigrationRecord(string $legacyName, array &$appliedSet): void
+    {
+        if (!isset($appliedSet[$legacyName])) {
+            return;
+        }
 
         $table = $this->migrationsTableName();
         $datetimeSQL = $this->datetime->utc()->now()->format('Y-m-d H:i:s.u');
@@ -671,17 +711,47 @@ final class Migrations
             ? "UPDATE \"{$table}\" SET \"withdrawn\" = 1, \"updated_at\" = :updated_at WHERE \"migration\" = :legacy AND \"withdrawn\" = 0"
             : "UPDATE `{$table}` SET `withdrawn` = 1, `updated_at` = :updated_at WHERE `migration` = :legacy AND `withdrawn` = 0";
 
-        $stmt = null;
-        foreach ($candidates as $legacyName) {
-            if ($legacyName === $canonicalName || !isset($appliedSet[$legacyName])) {
+        $stmt = $this->database->pdo->prepare($withdrawSql);
+        $stmt->execute([
+            'legacy' => $legacyName,
+            'updated_at' => $datetimeSQL,
+        ]);
+        unset($appliedSet[$legacyName]);
+    }
+
+    /**
+     * Marks superseded legacy migration names (e.g. `a0008_keys_servers.php`, `a0011_insert_servers`, or `0011_insert_servers`
+     * replaced by `at0006_keys_servers` / `at0011_insert_servers`) as `withdrawn = 1` once the canonical migration succeeds.
+     *
+     * @param array<string, bool> $appliedSet
+     */
+    private function retireLegacyAliasesFor(string $canonicalName, array &$appliedSet): void
+    {
+        if (\preg_match('/^[a-z]{2}(\d{4}_([a-z0-9_]+))$/i', $canonicalName, $m) !== 1) {
+            return;
+        }
+
+        $numericSlug = $m[1];
+        $actionSlug = \strtolower($m[2]);
+
+        foreach ([$numericSlug, 'a' . $numericSlug, 'm' . $numericSlug] as $baseCandidate) {
+            foreach ([$baseCandidate, $baseCandidate . '.php'] as $candidate) {
+                if ($candidate !== $canonicalName) {
+                    $this->withdrawMigrationRecord($candidate, $appliedSet);
+                }
+            }
+        }
+
+        foreach (\array_keys($appliedSet) as $appliedName) {
+            if ($appliedName === $canonicalName) {
                 continue;
             }
-            $stmt ??= $this->database->pdo->prepare($withdrawSql);
-            $stmt->execute([
-                'legacy' => $legacyName,
-                'updated_at' => $datetimeSQL,
-            ]);
-            unset($appliedSet[$legacyName]);
+            if (
+                \preg_match('/^(?:a|m)?\d{4}_([a-z0-9_]+)(?:\.php)?$/i', $appliedName, $am) === 1
+                && \strtolower($am[1]) === $actionSlug
+            ) {
+                $this->withdrawMigrationRecord($appliedName, $appliedSet);
+            }
         }
     }
 
@@ -895,8 +965,9 @@ final class Migrations
 
     private function safePrefix(): string
     {
-        $raw = (string) ($this->config['prefix'] ?? '');
-        return \preg_replace('/[^a-zA-Z0-9_]/', '', $raw) ?? '';
+        $configured = (string) ($this->config['prefix'] ?? '');
+
+        return Database::sanitizePrefix($configured !== '' ? $configured : $this->database->getTablePrefix());
     }
 
     private function migrationsTableName(): string

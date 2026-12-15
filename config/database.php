@@ -18,6 +18,18 @@ return [
      */
     'noDB' => (bool) env('DB_NO_DB', (bool) env('APP_NO_DB', false)),
 
+    /**
+     * Custom `Atom\DataBase\Database` subclass instantiated by the Atom kernel on boot.
+     *
+     * Allows applications to extend `Atom\DataBase\Database` BEFORE `APP_AUTO_MIGRATE`,
+     * `ServerDataVariable`, and `SafetyDataStructureVariable` execute.
+     *
+     * Defaults to `\Atom\DataBase\Database::class`.
+     *
+     * @var class-string<\Atom\DataBase\Database>
+     */
+    'wrapperClass' => (string) env('DB_WRAPPER_CLASS', \Atom\DataBase\Database::class),
+
     'default' => env('DB_DRIVER', 'mysql'),
 
     /**

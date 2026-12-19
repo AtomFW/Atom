@@ -99,7 +99,7 @@ use function unlink;
  */
 final class Terminal
 {
-    public const string VERSION = '2.1.0';
+    public const string VERSION = '3.0.0';
 
     /** @var array<string, string> */
     private const array ANSI_CODES = [

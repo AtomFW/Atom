@@ -11,6 +11,6 @@ final readonly class ConsoleKernel
 {
     public function version(): string
     {
-        return 'Atom ATPI 2.1.0 (PHP 8.6.0+)';
+        return 'Atom ATPI 3.0.0 (PHP 8.6.0+)';
     }
 }

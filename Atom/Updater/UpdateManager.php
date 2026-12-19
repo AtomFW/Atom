@@ -1326,7 +1326,7 @@ final class UpdateManager
             }
         }
 
-        return '2.1.0';
+        return '3.0.0';
     }
 
     private function ensureDirectory(string $dir): void

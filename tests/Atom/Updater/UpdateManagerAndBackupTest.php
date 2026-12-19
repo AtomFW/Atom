@@ -150,7 +150,7 @@ final class UpdateManagerAndBackupTest extends TestCase
     {
         $secretKey = UpdaterCrypto::generateSecretKey();
         $this->pdo->exec('CREATE TABLE settings (k TEXT PRIMARY KEY, v TEXT NOT NULL)');
-        $this->pdo->exec("INSERT INTO settings (k, v) VALUES ('theme', 'dark'), ('version', '2.1.0')");
+        $this->pdo->exec("INSERT INTO settings (k, v) VALUES ('theme', 'dark'), ('version', '3.0.0')");
 
         foreach (['zip', 'tar'] as $format) {
             $cfg = $this->buildUpdaterConfig([
@@ -232,7 +232,7 @@ final class UpdateManagerAndBackupTest extends TestCase
 
     public function testCheckpointedUpgradeAndSurgicalDowngradeRollsBackOnlyUpdateMigrationsAndRestoresFiles(): void
     {
-        // 1. Seed pre-existing baseline migrations (v2.1.0)
+        // 1. Seed pre-existing baseline migrations (v3.0.0)
         \file_put_contents(
             $this->sandboxRoot . '/core_migrations/at0001_baseline.up.sql',
             'CREATE TABLE base_nodes (id INTEGER PRIMARY KEY, label TEXT NOT NULL);'
@@ -337,7 +337,7 @@ final class UpdateManagerAndBackupTest extends TestCase
         self::assertContains('config/app.php', $downReport->restoredFiles);
         self::assertStringContainsString('AtomV1', (string) \file_get_contents($this->sandboxRoot . '/config/app.php'));
 
-        // Baseline v2.1.0 tables MUST still exist, while v2.2.0 tables MUST be gone!
+        // Baseline v3.0.0 tables MUST still exist, while v2.2.0 tables MUST be gone!
         $existingTables = $this->pdo
             ->query("SELECT name FROM sqlite_master WHERE type = 'table'")
             ->fetchAll(PDO::FETCH_COLUMN);

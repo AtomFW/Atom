@@ -626,7 +626,7 @@ final class McpServer implements AtomModuleInterface
             handler: function (): array {
                 return [
                     'framework' => DotConfig::get('atom.core.name', 'Atom'),
-                    'version' => DotConfig::get('atom.core.version', '2.1.0'),
+                    'version' => DotConfig::get('atom.core.version', '3.0.0'),
                     'php' => \PHP_VERSION,
                     'zts' => \PHP_ZTS === 1,
                     'memoryUsageMb' => \round(\memory_get_usage(true) / 1_048_576, 2),

@@ -80,7 +80,7 @@ final class DotConfigAndDataRegistryTest extends TestCase
 
     public function testDotConfigResolvesAtomCoreAppShorthandAndNestedFiles(): void
     {
-        self::assertSame('2.1.0', config('atom.core.version'));
+        self::assertSame('3.0.0', config('atom.core.version'));
         self::assertSame('8.6.0', atom_config('atom.core.php'));
         self::assertSame('Timonix', Config::dot('atom.core.author'));
         self::assertTrue(config('connectionInformation.extension'));

@@ -75,7 +75,7 @@ final readonly class BackupManifest implements JsonSerializable
         return new self(
             backupId: (string) ($data['backupId'] ?? ''),
             createdAtUtc: (string) ($data['createdAtUtc'] ?? ''),
-            atomVersion: (string) ($data['atomVersion'] ?? '2.1.0'),
+            atomVersion: (string) ($data['atomVersion'] ?? '3.0.0'),
             profile: BackupProfile::fromInput((string) ($data['profile'] ?? 'essential')),
             archiveFormat: (string) ($data['archiveFormat'] ?? 'zip'),
             archiveFileName: (string) ($data['archiveFileName'] ?? ''),

@@ -4,66 +4,89 @@ declare(strict_types=1);
 
 namespace Atom\DataBase;
 
-use Atom\Atom;
-use Atom\DataBase\Migrations;
 use Atom\DateTime\DateTime;
-use DateTimeInterface;
-use InvalidArgumentException;
-use RuntimeException;
-use Throwable;
-
-use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Driver\PDO\Connection as PDOConnection;
+use Atom\Filter\TypeCaster;
 use Doctrine\DBAL\Configuration;
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Driver as Drivers;
+use Doctrine\DBAL\Driver\PDO\Connection as PDOConnection;
+use Doctrine\DBAL\Driver\PDO\MySQL\Driver as MySQLDriver;
+use Doctrine\DBAL\Driver\PDO\OCI\Driver as OCIDriver;
+use Doctrine\DBAL\Driver\PDO\PgSQL\Driver as PGSQLDriver;
+use Doctrine\DBAL\Driver\PDO\SQLite\Driver as SQLiteDriver;
+use Doctrine\DBAL\Driver\PDO\SQLSrv\Driver as SQLSrvDriver;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Query\QueryBuilder;
 use Doctrine\DBAL\Types\Type;
-use Doctrine\DBAL\Driver\PDO\MySQL\Driver as MySQLDriver;
-use Doctrine\DBAL\Driver\PDO\SQLite\Driver as SQLiteDriver;
-use Doctrine\DBAL\Driver\PDO\SQLSrv\Driver as SQLSrvDriver;
-use Doctrine\DBAL\Driver\PDO\PgSQL\Driver as PGSQLDriver;
-use Doctrine\DBAL\Driver\PDO\OCI\Driver as OCIDriver;
-use Doctrine\DBAL\Driver as Drivers;
+use Generator;
+use InvalidArgumentException;
+use PDO;
+use ReflectionClass;
+use RuntimeException;
+use SortDirection;
 
-use function PHPUnit\Framework\matches;
+use function array_chunk;
+use function array_combine;
+use function array_diff;
+use function array_filter;
+use function array_is_list;
+use function array_key_exists;
+use function array_keys;
+use function array_map;
+use function array_merge;
+use function array_replace_recursive;
+use function array_values;
+use function clamp;
+use function count;
+use function ctype_digit;
+use function implode;
+use function is_array;
+use function is_bool;
+use function is_float;
+use function is_int;
+use function is_string;
+use function lcfirst;
+use function preg_match;
+use function preg_replace;
+use function property_exists;
+use function sprintf;
+use function str_replace;
+use function str_starts_with;
+use function stripos;
+use function strlen;
+use function strtolower;
+use function strtoupper;
+use function substr;
+use function trim;
+use function ucwords;
 
 /**
- * Database class
- *
- * This class is responsible for connecting to the database and
- * running migrations.
- *
- * @final
+ * Database connection & query builder abstraction extending Doctrine DBAL Connection.
  */
 class Database extends Connection
 {
-    /**
-     * The PDO instance for the database connection.
-     *
-     * @var \PDO
-     */
-    public \PDO $pdo;
+    public PDO $pdo;
 
-    /**
-     * The configuration for the database connection.
-     *
-     * @var array
-     */
-    private array $config;
+    /** @var array<string, mixed> */
+    private array $config = [];
 
     private Migrations $migrations;
 
-
-    /**
-     * The SmartConnection instance for the database connection.
-     *
-     * @var Database
-     */
     public Database $smartConnection;
 
+    /** @var array<string, mixed> */
     private array $appConfig = [];
-    private string $tablePrefix = '';
+
+    public string $tablePrefix = '';
+
+    /**
+     * Read-only property hook exposing configured table prefix without allowing mutation via `$db->prefix`.
+     */
+    public string $prefix {
+        get => $this->tablePrefix;
+    }
+
     private bool $autoTranslateTypes = true;
 
     /** @var array<string, string> */
@@ -89,251 +112,224 @@ class Database extends Connection
     ];
 
     /**
-     * Retrieves the current configuration array
-     * 
-     * This public method returns the internal configuration array that contains
-     * all the configuration settings for this database connection. The configuration
-     * typically includes database connection parameters, table prefixes, type mappings,
-     * and other environment-specific settings.
-     * 
-     * @return array Returns the complete configuration array
+     * @param DateTime|array<string, mixed> $datetime
+     * @param array<string, mixed>|Drivers $dbConfig
      */
-    public function getConfig (): array
-    {
-        return $this->config;
-    }
-
-    /**
-     * Constructs a new Database object.
-     *
-     * This object is responsible for connecting to the database and
-     * running migrations.
-     *
-     * @param array $dbConfig The configuration for the database connection.
-     *     The configuration should contain the following keys:
-     *     - dsn: The DSN for the database connection.
-     *     - user: The username for the database connection.
-     *     - password: The password for the database connection.
-     */
-    public function __construct(DateTime|array $datetime, array|Drivers $dbConfig = [], ?Configuration $config = null)
-    {
+    public function __construct(
+        DateTime|array $datetime,
+        #[\SensitiveParameter]
+        array|Drivers $dbConfig = [],
+        ?Configuration $config = null,
+    ) {
         if (!$datetime instanceof DateTime) {
+            /** @var Drivers $dbConfig */
             parent::__construct($datetime, $dbConfig, $config);
             return;
         }
 
+        /** @var array<string, mixed> $dbConfig */
         $this->config = $dbConfig;
+        $this->tablePrefix = self::sanitizePrefix((string) ($dbConfig['prefix'] ?? ''));
+        $this->config['prefix'] = $this->tablePrefix;
 
-        $dbDsn = $dbConfig['dsn'] ?? '';
-        $username = $dbConfig['user'] ?? '';
-        $password = $dbConfig['password'] ?? '';
+        $dbDsn = (string) ($dbConfig['dsn'] ?? '');
+        $username = (string) ($dbConfig['user'] ?? '');
+        $password = (string) ($dbConfig['password'] ?? '');
+        $options = isset($dbConfig['options']) && is_array($dbConfig['options']) ? $dbConfig['options'] : [];
 
-        $this->pdo = new \PDO($dbDsn, $username, $password, (array)$dbConfig['options']);
-        $this->pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $this->pdo = new PDO($dbDsn, $username, $password, $options);
+        $this->pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
         $this->smartConnection = static::fromExistingPdo($this->pdo);
+        $this->smartConnection->setTablePrefix($this->tablePrefix);
 
         $this->migrations = new Migrations($this, $datetime);
     }
 
     /**
-     * Magic getter method that provides dynamic access to properties with lazy loading
-     * 
-     * This public method implements the __get magic method to create and return specific
-     * objects or values when certain property names are accessed. It acts as a simple
-     * factory or proxy method for commonly used database operations.
-     * 
-     * The method handles these special cases:
-     * - 'bulider', 'build', 'sql', 'query' all return the same QueryBuilder instance
-     * - Any other property returns null by default
-     * 
-     * This pattern is useful for creating convenient aliases to frequently used objects
-     * without requiring explicit property declarations or complex getter logic.
-     * 
-     * @param string $name The name of the property being accessed
-     * @return mixed Returns either a QueryBuilder instance, connection object, or null
+     * @return array<string, mixed>
      */
-    public function __get($name)
+    public function getConfig(): array
+    {
+        return $this->config;
+    }
+
+    public function getMigrations(): Migrations
+    {
+        return $this->migrations;
+    }
+
+    public function __get(string $name): mixed
     {
         return match ($name) {
-            'bulider', 'build', 'sql', 'query' => $this->smartConnection->createQueryBuilder(),
-            'connect' => $this->smartConnection,
-            default => null
+            'builder', 'bulider', 'build', 'sql', 'query' => $this->qb(),
+            'connect' => $this->smartConnection ?? $this,
+            default => null,
         };
     }
 
     /**
-     * Creates a new database connection instance from application configuration
-     * 
-     * This public static method serves as a factory method for creating database connection
-     * instances. It takes a configuration array and uses it to establish a connection
-     * with the appropriate database driver, then boots the connection with the provided config.
-     * 
-     * @param array $config The application configuration containing database settings
-     * @return static Returns a new instance of the current class with the configuration applied
+     * @param array<string, mixed> $config
      */
-    public static function fromAppConfig(array $config): static
+    public static function fromAppConfig(#[\SensitiveParameter] array $config): static
     {
         $params = $config;
-
         $params['wrapperClass'] = static::class;
 
         $dbalConfig = new Configuration();
 
         /** @var static $connection */
         $connection = DriverManager::getConnection($params, $dbalConfig);
+        $connection->smartConnection = $connection;
 
         return $connection->boot($config);
     }
+
     /**
-     * Initializes the database connection with application configuration
-     * 
-     * This public method bootstraps the database connection by:
-     * - Storing the application configuration for future reference
-     * - Setting up table prefix from config or defaulting to empty string
-     * - Configuring auto-translation of types based on config or defaulting to true
-     * - Merging any type mappings from configuration with existing type maps
-     * 
-     * @param array $appConfig The application configuration to use for initialization
-     * @return static Returns $this to allow for method chaining
+     * Sanitizes a raw SQL table prefix so only safe SQL identifier characters (`[a-zA-Z0-9_]`) remain.
+     */
+    public static function sanitizePrefix(string $prefix): string
+    {
+        return preg_replace('/[^a-zA-Z0-9_]/', '', $prefix) ?? '';
+    }
+
+    /**
+     * Resolves a configured `Database` subclass from `config/database.php` (`wrapperClass` or `driver.wrapperClass`).
+     *
+     * @param array<string, mixed> $dbConfig
+     * @return class-string<self>
+     */
+    public static function resolveWrapperClass(array $dbConfig): string
+    {
+        $driverBlock = isset($dbConfig['driver']) && is_array($dbConfig['driver']) ? $dbConfig['driver'] : [];
+        $candidate = $driverBlock['wrapperClass'] ?? $dbConfig['wrapperClass'] ?? static::class;
+
+        if (is_string($candidate) && $candidate !== '' && \is_a($candidate, self::class, true)) {
+            return $candidate;
+        }
+
+        return static::class;
+    }
+
+    /**
+     * @param array<string, mixed> $appConfig
      */
     public function boot(array $appConfig): static
     {
         $this->appConfig = $appConfig;
+        $this->tablePrefix = self::sanitizePrefix((string) ($appConfig['table_prefix'] ?? $appConfig['prefix'] ?? ''));
+        $this->autoTranslateTypes = (bool) ($appConfig['auto_translate_types'] ?? true);
 
-        $this->tablePrefix = $appConfig['table_prefix'] ?? '';
-        $this->autoTranslateTypes = $appConfig['auto_translate_types'] ?? true;
-
-        $this->typeMap = [...$this->typeMap, ...$appConfig['type_map'] ?? []];
+        if (isset($appConfig['type_map']) && is_array($appConfig['type_map'])) {
+            $this->typeMap = [...$this->typeMap, ...$appConfig['type_map']];
+        }
 
         return $this;
     }
 
     /**
-     * Retrieves the current application configuration
-     * 
-     * This public method returns the stored application configuration array that was used
-     * to initialize the database connection. It provides access to all configuration values
-     * that were set during bootstrapping.
-     * 
-     * @return array Returns the current application configuration
+     * @return array<string, mixed>
      */
     public function getAppConfig(): array
     {
         return $this->appConfig;
     }
 
-    /**
-     * Retrieves the current table prefix value
-     * 
-     * This public method returns the table prefix that is currently configured for this connection.
-     * The table prefix is used to namespace tables in the database and prevent naming conflicts.
-     * 
-     * @return string Returns the current table prefix as a string
-     */
+    public function getPrefix(): string
+    {
+        return $this->tablePrefix;
+    }
+
     public function getTablePrefix(): string
     {
         return $this->tablePrefix;
     }
 
     /**
-     * Sets a new table prefix value and returns the instance for method chaining
-     * 
-     * This public method allows for dynamically changing the table prefix after object initialization.
-     * It's useful when you need to switch between different database schemas or namespaces.
-     * 
-     * @param string $prefix The new table prefix to use
-     * @return static Returns $this to allow for method chaining
+     * Returns the configured table prefix when `$tableName` is `null` or empty,
+     * or returns the prefixed table name when `$tableName` is provided.
      */
-    public function setTablePrefix(string $prefix): static
+    public function prefix(?string $tableName = null, bool $alreadyPrefixed = false): string
     {
-        $this->tablePrefix = $prefix;
-        return $this;
+        if ($tableName === null || trim($tableName) === '') {
+            return $this->tablePrefix;
+        }
+
+        return $this->table($tableName, alreadyPrefixed: $alreadyPrefixed);
+    }
+
+    public function hasPrefix(): bool
+    {
+        return $this->tablePrefix !== '';
     }
 
     /**
-     * Enables or disables automatic type translation for database operations
-     * 
-     * This public method controls whether the system should automatically translate types
-     * when performing database operations. This is particularly useful for handling
-     * different data type mappings between databases.
-     * 
-     * @param bool $enabled Whether to enable (true) or disable (false) auto-type translation
-     * @return static Returns $this to allow for method chaining
+     * Strips the active (or overridden) table prefix from `$tableName` when present.
      */
+    public function stripPrefix(string $tableName, ?string $prefixOverride = null): string
+    {
+        $prefix = $prefixOverride !== null ? self::sanitizePrefix($prefixOverride) : $this->tablePrefix;
+        if ($prefix !== '' && str_starts_with($tableName, $prefix)) {
+            return substr($tableName, strlen($prefix));
+        }
+
+        return $tableName;
+    }
+
+    /**
+     * Replaces `{{prefix}}` tokens in SQL templates using an identifier-sanitized table prefix.
+     */
+    public function interpolatePrefix(string $sql, ?string $prefixOverride = null): string
+    {
+        if (!\str_contains($sql, '{{prefix}}')) {
+            return $sql;
+        }
+
+        $safePrefix = $prefixOverride !== null ? self::sanitizePrefix($prefixOverride) : $this->tablePrefix;
+
+        return str_replace('{{prefix}}', $safePrefix, $sql);
+    }
+
+    public function setTablePrefix(string $prefix): static
+    {
+        $sanitized = self::sanitizePrefix($prefix);
+        $this->tablePrefix = $sanitized;
+        $this->config['prefix'] = $sanitized;
+        if (isset($this->smartConnection) && $this->smartConnection !== $this) {
+            $this->smartConnection->tablePrefix = $sanitized;
+            $this->smartConnection->config['prefix'] = $sanitized;
+        }
+
+        return $this;
+    }
+
     public function enableAutoTypeTranslation(bool $enabled = true): static
     {
         $this->autoTranslateTypes = $enabled;
         return $this;
     }
 
-    /**
-     * Checks if automatic type translation is currently enabled
-     * 
-     * This public method returns the current state of the auto-type translation setting.
-     * It's used internally by the system to determine whether to apply type conversions
-     * during database operations.
-     * 
-     * @return bool Returns true if auto-type translation is enabled, false otherwise
-     */
     public function isAutoTypeTranslationEnabled(): bool
     {
         return $this->autoTranslateTypes;
     }
 
     /**
-     * Returns a new instance with overridden DB params.
-     * Creates a new instance with overridden database configuration parameters
-     * 
-     * This public method allows for temporary switching of database configurations
-     * by creating a new instance with modified parameters while preserving the
-     * original instance. It's particularly useful for:
-     * - Testing database connections with different credentials
-     * - Switching between multiple databases dynamically
-     * - Applying environment-specific overrides
-     * - Creating temporary configuration changes
-     * 
-     * The method works by:
-     * 1. Retrieving the current application configuration
-     * 2. Merging it with override parameters using array_replace_recursive
-     * 3. Creating a new instance with the merged configuration
-     * 4. Returning the newly created instance with the updated configuration
-     * 
-     * @param array $overrideParams An associative array of configuration parameters to override
-     * @return static Returns a new instance of the current class with the merged configuration
+     * @param array<string, mixed> $overrideParams
      */
-    public function switchDatabase(array $overrideParams): static
+    public function switchDatabase(#[\SensitiveParameter] array $overrideParams): static
     {
-        $config = $this->appConfig;
+        /** @var array<string, mixed> $merged */
+        $merged = array_replace_recursive($this->appConfig, $overrideParams);
 
-        $currentParams = [];
-
-        $merged = array_replace_recursive($currentParams, $overrideParams);
-        $config = $merged;
-
-        return self::fromAppConfig($config);
+        return self::fromAppConfig($merged);
     }
 
-    /**
-     * Generates a qualified table name with optional prefix handling
-     * 
-     * This public method takes a table name and appends the appropriate prefix based on
-     * the current configuration. It ensures that table names are properly namespaced
-     * and handles edge cases like empty prefixes or already-prefixed table names.
-     * 
-     * @param string $tableName The original table name
-     * @param string|null $prefixOverride Optional custom prefix to use instead of default
-     * @return string Returns the fully qualified table name with prefix
-     */
-    public function table(string $tableName, ?string $prefixOverride = null): string
+    public function table(string $tableName, ?string $prefixOverride = null, bool $alreadyPrefixed = false): string
     {
-        $prefix = $prefixOverride ?? $this->tablePrefix;
+        $prefix = $prefixOverride !== null ? self::sanitizePrefix($prefixOverride) : $this->tablePrefix;
 
-        if ($prefix === '') {
-            return $tableName;
-        }
-
-        if (str_starts_with($tableName, $prefix)) {
+        if ($prefix === '' || $alreadyPrefixed) {
             return $tableName;
         }
 
@@ -341,16 +337,7 @@ class Database extends Connection
     }
 
     /**
-     * Creates an associative array with table name and alias for use in queries
-     * 
-     * This public method generates a standardized array containing both the processed
-     * table name (with proper prefixing) and an alias. It's particularly useful when
-     * building complex queries that require both table references and aliases.
-     * 
-     * @param string $tableName The original table name to be aliased
-     * @param string $alias The alias to associate with the table
-     * @param string|null $prefixOverride Optional custom prefix to use instead of default
-     * @return array Returns an associative array with 'table' and 'alias' keys
+     * @return array{table: string, alias: string}
      */
     public function tableAlias(string $tableName, string $alias, ?string $prefixOverride = null): array
     {
@@ -360,261 +347,143 @@ class Database extends Connection
         ];
     }
 
-    /**
-     * Creates and returns a new QueryBuilder instance
-     * 
-     * This public method provides a convenient way to get a configured QueryBuilder
-     * instance for building database queries. It leverages the existing connection
-     * configuration and ensures proper query building capabilities.
-     * 
-     * @return QueryBuilder Returns a new QueryBuilder instance
-     */
     public function qb(): QueryBuilder
     {
-        return $this->smartConnection->createQueryBuilder();
+        return isset($this->smartConnection)
+            ? $this->smartConnection->createQueryBuilder()
+            : $this->createQueryBuilder();
     }
 
     /**
-     * Prepares a SELECT query builder for a specific table
-     * 
-     * This public method creates a SELECT query builder configured with the specified
-     * table, columns, and optional alias. It's designed to simplify the most common
-     * database read operations by providing a standardized way to start SELECT queries.
-     * 
-     * @param string $table The table name to select from
-     * @param array|string $columns The column(s) to select (default: all columns)
-     * @param string|null $alias Optional alias for the table
-     * @param string|null $prefixOverride Optional custom prefix to use instead of default
-     * @return QueryBuilder Returns a configured QueryBuilder instance
+     * @param array<int|string, string>|string $columns
      */
     public function selectFrom(
         string $table,
         array|string $columns = ['*'],
         ?string $alias = null,
-        ?string $prefixOverride = null
+        ?string $prefixOverride = null,
     ): QueryBuilder {
         $qb = $this->qb();
-
-        $qb->select(...(array)$columns);
+        $qb->select(...(array) $columns);
         $qb->from($this->table($table, $prefixOverride), $alias ?? 't');
 
         return $qb;
     }
 
-    /**
-     * Prepares an INSERT query builder for a specific table
-     * 
-     * This public method creates an INSERT query builder configured with the specified
-     * table name. It's designed to simplify the process of building INSERT statements
-     * by setting up the proper table context and returning a ready-to-use QueryBuilder.
-     * 
-     * @param string $table The table name to insert into
-     * @param string|null $prefixOverride Optional custom prefix to use instead of default
-     * @return QueryBuilder Returns a configured QueryBuilder instance for INSERT operations
-     */
     public function insertInto(string $table, ?string $prefixOverride = null): QueryBuilder
     {
-        $gb = $this->qb();
-        $gb->insert($this->table($table, $prefixOverride));
+        $qb = $this->qb();
+        $qb->insert($this->table($table, $prefixOverride));
 
-        return $gb;
+        return $qb;
     }
 
-    /**
-     * Prepares an UPDATE query builder for a specific table
-     * 
-     * This public method creates an UPDATE query builder configured with the specified
-     * table name. It's designed to simplify the process of building UPDATE statements
-     * by setting up the proper table context and returning a ready-to-use QueryBuilder.
-     * 
-     * @param string $table The table name to update
-     * @param string|null $prefixOverride Optional custom prefix to use instead of default
-     * @return QueryBuilder Returns a configured QueryBuilder instance for UPDATE operations
-     */
-    public function updateTable(
-        string $table,
-        ?string $prefixOverride = null
-    ): QueryBuilder {
-        $gb = $this->qb();
-        $gb->update($this->table($table, $prefixOverride));
+    public function updateTable(string $table, ?string $prefixOverride = null): QueryBuilder
+    {
+        $qb = $this->qb();
+        $qb->update($this->table($table, $prefixOverride));
 
-        return $gb;
+        return $qb;
     }
 
-    /**
-     * Prepares a DELETE query builder for a specific table
-     * 
-     * This public method creates a DELETE query builder configured with the specified
-     * table name. It's designed to simplify the process of building DELETE statements
-     * by setting up the proper table context and returning a ready-to-use QueryBuilder.
-     * 
-     * @param string $table The table name to delete from
-     * @param string|null $prefixOverride Optional custom prefix to use instead of default
-     * @return QueryBuilder Returns a configured QueryBuilder instance for DELETE operations
-     */
-    public function deleteFrom(
-        string $table,
-        ?string $prefixOverride = null
-    ): QueryBuilder {
-        $gb = $this->qb();
-        $gb->delete($this->table($table, $prefixOverride));
+    public function deleteFrom(string $table, ?string $prefixOverride = null): QueryBuilder
+    {
+        $qb = $this->qb();
+        $qb->delete($this->table($table, $prefixOverride));
 
-        return $gb;
+        return $qb;
     }
 
-    /**
-     * Executes a callback within a database transaction context
-     * 
-     * This public method provides a convenient way to execute database operations
-     * within a transactional context. It delegates the actual transaction handling
-     * to the underlying transactional method, providing a clean interface for
-     * executing multiple database operations that should either all succeed or all fail.
-     * 
-     * @param callable $callback The callback function to execute within the transaction
-     * @return mixed Returns the result of the callback execution
-     */
     public function transactionalFast(callable $callback): mixed
     {
         return $this->transactional($callback);
     }
 
-    /**
-     * Converts a value from its PHP representation to its database representation
-     * 
-     * This public method handles the conversion of values between PHP space and database space.
-     * It's particularly useful when working with custom data types where special conversion logic
-     * is required. The method checks if the type exists in Doctrine's Type system before attempting
-     * conversion.
-     * 
-     * @param mixed $value The value to be converted
-     * @param string $type The database type to convert to
-     * @return mixed Returns the converted value or original value if type doesn't exist
-     */
     public function convertToDatabaseValue(mixed $value, string $type): mixed
     {
-        if (!Type::hasType($type)) {
-            return $value;
+        $resolvedType = $this->typeMap[$type] ?? $type;
+        if (!Type::hasType($resolvedType)) {
+            return TypeCaster::castToDatabase($value, $type);
         }
 
-        return Type::getType($type)->convertToDatabaseValue($value, $this->getDatabasePlatform());
+        return Type::getType($resolvedType)->convertToDatabaseValue($value, $this->getDatabasePlatform());
     }
 
-    /**
-     * Converts a value from its database representation to its PHP representation
-     * 
-     * This public method handles the conversion of values from the database back to PHP space.
-     * It's used when retrieving data from the database and needs to be properly typed or formatted
-     * according to the application's requirements. The method validates the existence of the type
-     * before attempting conversion.
-     * 
-     * @param mixed $value The value to be converted from database format
-     * @param string $type The PHP type to convert from
-     * @return mixed Returns the converted value or original value if type doesn't exist
-     */
     public function convertToPhpValue(mixed $value, string $type): mixed
     {
-        if (!Type::hasType($type)) {
-            return $value;
+        $resolvedType = $this->typeMap[$type] ?? $type;
+        if (!Type::hasType($resolvedType)) {
+            return TypeCaster::castFromDatabase($value, $type);
         }
 
-        return Type::getType($type)->convertToPHPValue($value, $this->getDatabasePlatform());
+        return Type::getType($resolvedType)->convertToPHPValue($value, $this->getDatabasePlatform());
     }
 
     /**
-     * Translates database row values to their PHP representation based on expected result types
-     * 
-     * This public method processes a row of data by converting each column's value from its
-     * database representation to the appropriate PHP type as specified in the resultTypes mapping.
-     * It's particularly useful when working with custom result sets where columns may need
-     * special handling based on their expected PHP types.
-     * 
-     * @param array $row The row of data to be translated
-     * @param array $resultTypes An array mapping column names to their expected PHP types
-     * @return array Returns the translated row with properly typed values
+     * @param array<string, mixed> $row
+     * @param array<string, string> $resultTypes
+     * @return array<string, mixed>
      */
     public function translateRowToPhp(array $row, array $resultTypes): array
     {
         foreach ($resultTypes as $column => $type) {
-            if (!\array_key_exists($column, $row)) {
+            if (!array_key_exists($column, $row)) {
                 continue;
             }
 
-            $row[$column] = $this->convertToPhpValue($row[$column], (string)$type);
+            $row[$column] = $this->convertToPhpValue($row[$column], (string) $type);
         }
 
         return $row;
     }
 
-    /**
-     * Registers a mapping between a PHP class or scalar type and a database abstraction layer type
-     * 
-     * This public method allows for custom type mappings to be defined, enabling the system to
-     * automatically handle conversion between specific PHP types and their database representations.
-     * It's particularly useful when working with custom data types or when extending existing
-     * type systems with new mapping capabilities.
-     * 
-     * @param string $phpClassOrScalar The PHP class name or scalar type to map
-     * @param string $dbalType The database abstraction layer type name
-     * @return static Returns self for method chaining
-     */
     public function registerPhpTypeMap(string $phpClassOrScalar, string $dbalType): static
     {
         $this->typeMap[$phpClassOrScalar] = $dbalType;
         return $this;
     }
 
-    /**
-     * Quotes a single identifier for use in SQL queries
-     * 
-     * This public method properly escapes and quotes an identifier (such as table names,
-     * column names, or database names) to ensure it's safe for use in SQL statements.
-     * It's part of the database abstraction layer's identifier handling capabilities.
-     * 
-     * @param string $identifier The identifier to be quoted
-     * @return string Returns the properly quoted identifier
-     */
+    #[\Override]
     public function quoteIdentifier(string $identifier): string
     {
+        if (isset($this->smartConnection) && $this->smartConnection !== $this) {
+            return $this->smartConnection->quoteSingleIdentifier($identifier);
+        }
+
         return $this->quoteSingleIdentifier($identifier);
     }
 
     /**
-     * Creates a Database instance from an existing PDO connection
-     * 
-     * This public static method creates and configures a Database instance using an existing
-     * PDO connection object. It detects the appropriate database driver based on the PDO's
-     * attribute settings and sets up the connection properly.
-     * 
-     * @param \PDO $pdo The existing PDO connection to use
-     * @return Database Returns a new Database instance configured with the provided PDO
-     * @throws \Exception If an unsupported database driver is detected
+     * Resolves and quotes a prefixed table name (`$db->quotedTable('users')` -> `` `at_users` ``).
      */
-    public static function fromExistingPdo(\PDO $pdo): Database
+    public function quotedTable(string $tableName, ?string $prefixOverride = null, bool $alreadyPrefixed = false): string
+    {
+        $resolved = $this->table($this->assertSafeIdentifier($tableName), $prefixOverride, $alreadyPrefixed);
+
+        return $this->quoteIdentifier($this->assertSafeIdentifier($resolved));
+    }
+
+    public static function fromExistingPdo(PDO $pdo): Database
     {
         $params = ['pdo' => $pdo];
         $config = new Configuration();
 
-        $driver = match ($pdo->getAttribute(\PDO::ATTR_DRIVER_NAME)) {
-            "mysql" => new MySQLDriver(),
-            "sqlite" => new SQLiteDriver(),
-            "pgsql" => new PGSQLDriver(),
-            "sqlsrv" => new SQLSrvDriver(),
-            "oci" => new OCIDriver(),
-            default => null
+        $driver = match ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME)) {
+            'mysql' => new MySQLDriver(),
+            'sqlite' => new SQLiteDriver(),
+            'pgsql' => new PGSQLDriver(),
+            'sqlsrv' => new SQLSrvDriver(),
+            'oci' => new OCIDriver(),
+            default => throw new RuntimeException('Unsupported PDO database driver.', 1),
         };
 
-        if ($driver == null) {
-            throw new \Exception("Driver not found", 1);
-        }
-
         $instance = new static($params, $driver, $config);
-
+        $instance->pdo = $pdo;
+        $instance->smartConnection = $instance;
         $driverConnection = new PDOConnection($pdo);
 
-        $reflection = new \ReflectionClass(Connection::class);
-        
+        $reflection = new ReflectionClass(Connection::class);
         $propName = property_exists(Connection::class, '_conn') ? '_conn' : 'connection';
-        
         $property = $reflection->getProperty($propName);
         $property->setValue($instance, $driverConnection);
 
@@ -622,328 +491,938 @@ class Database extends Connection
     }
 
     /**
-     * Convert a property name to a column name.
+     * Returns the underlying PDO handle regardless of whether `Database` was booted via DSN, PDO, or DBAL config.
+     */
+    public function getPdo(): PDO
+    {
+        if (isset($this->pdo)) {
+            return $this->pdo;
+        }
+
+        $native = $this->activeDbal()->getNativeConnection();
+        if ($native instanceof PDO) {
+            $this->pdo = $native;
+            return $native;
+        }
+
+        throw new RuntimeException('Underlying PDO connection is not available on this Database instance.');
+    }
+
+    /**
+     * Returns the lowercase database driver name (`'mysql'`, `'sqlite'`, `'pgsql'`, `'sqlsrv'`, `'oci'`).
+     */
+    public function driverName(): string
+    {
+        if (isset($this->pdo)) {
+            return strtolower((string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME));
+        }
+
+        $native = $this->activeDbal()->getNativeConnection();
+        if ($native instanceof PDO) {
+            $this->pdo = $native;
+            return strtolower((string) $native->getAttribute(PDO::ATTR_DRIVER_NAME));
+        }
+
+        $platformClass = strtolower($this->activeDbal()->getDatabasePlatform()::class);
+        return match (true) {
+            \str_contains($platformClass, 'sqlite') => 'sqlite',
+            \str_contains($platformClass, 'postgres'), \str_contains($platformClass, 'pgsql') => 'pgsql',
+            \str_contains($platformClass, 'sqlserver'), \str_contains($platformClass, 'mssql') => 'sqlsrv',
+            \str_contains($platformClass, 'oracle'), \str_contains($platformClass, 'oci') => 'oci',
+            default => 'mysql',
+        };
+    }
+
+    /**
+     * Executes a parameterized SELECT query (interpolating `{{prefix}}`) and returns all associative rows,
+     * deterministically freeing the cursor in `finally`.
      *
-     * This method will take a property name (e.g. "userName") and convert it to a column name (e.g. "user_name").
+     * @param array<int|string, mixed> $params
+     * @return list<array<string, mixed>>
+     */
+    public function rawQuery(string $sql, array $params = []): array
+    {
+        $dbal = $this->activeDbal();
+        $result = $dbal->executeQuery($this->interpolatePrefix($sql), $params, $this->inferDbalParamTypes($params));
+        try {
+            /** @var list<array<string, mixed>> $rows */
+            $rows = $result->fetchAllAssociative();
+        } finally {
+            $result->free();
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Executes a parameterized write statement (interpolating `{{prefix}}`) and returns affected row count.
      *
-     * @param array $propertyName The property name to convert.
-     * @return array The column name.
+     * @param array<int|string, mixed> $params
+     */
+    public function rawExecute(string $sql, array $params = []): int
+    {
+        $dbal = $this->activeDbal();
+
+        return (int) $dbal->executeStatement($this->interpolatePrefix($sql), $params, $this->inferDbalParamTypes($params));
+    }
+
+    /**
+     * Streams associative rows one-by-one (`O(1)` memory) using a PHP `Generator` and frees the DB cursor in `finally`.
+     *
+     * @param array<int|string, mixed> $params
+     * @return Generator<int, array<string, mixed>>
+     */
+    public function stream(string $sql, array $params = []): Generator
+    {
+        $dbal = $this->activeDbal();
+        $result = $dbal->executeQuery($this->interpolatePrefix($sql), $params, $this->inferDbalParamTypes($params));
+
+        try {
+            $index = 0;
+            while (($row = $result->fetchAssociative()) !== false) {
+                yield $index => $row;
+                $index++;
+            }
+        } finally {
+            $result->free();
+        }
+    }
+
+    /**
+     * Streams rows from a prefixed table in `O(1)` memory with criteria, `\SortDirection`, and optional limit/offset.
+     *
+     * @param array<string, mixed> $criteria
+     * @param list<string> $columns
+     * @return Generator<int, array<string, mixed>>
+     */
+    public function streamTable(
+        string $table,
+        array $criteria = [],
+        array $columns = ['*'],
+        ?string $orderBy = null,
+        SortDirection $direction = SortDirection::Ascending,
+        int $limit = 0,
+        int $offset = 0,
+    ): Generator {
+        [$sql, $params] = $this->compileSelectSql($table, $criteria, $columns, $orderBy, $direction, $limit, $offset);
+
+        yield from $this->stream($sql, $params);
+    }
+
+    /**
+     * Fetches a single associative row matching `$criteria` (`LIMIT 1`), or `null` when not found.
+     *
+     * @param array<string, mixed> $criteria
+     * @param list<string> $columns
+     * @return array<string, mixed>|null
+     */
+    public function fetchRow(
+        string $table,
+        array $criteria = [],
+        array $columns = ['*'],
+        ?string $orderBy = null,
+        SortDirection $direction = SortDirection::Ascending,
+    ): ?array {
+        [$sql, $params] = $this->compileSelectSql($table, $criteria, $columns, $orderBy, $direction, 1, 0);
+        $dbal = $this->activeDbal();
+        $result = $dbal->executeQuery($sql, $params, $this->inferDbalParamTypes($params));
+
+        try {
+            $row = $result->fetchAssociative();
+        } finally {
+            $result->free();
+        }
+
+        return $row === false ? null : $row;
+    }
+
+    /**
+     * Fetches multiple associative rows matching `$criteria` with PHP 8.6 `\SortDirection` ordering and clamped limits.
+     *
+     * @param array<string, mixed> $criteria
+     * @param list<string> $columns
+     * @return list<array<string, mixed>>
+     */
+    public function fetchRows(
+        string $table,
+        array $criteria = [],
+        array $columns = ['*'],
+        ?string $orderBy = null,
+        SortDirection $direction = SortDirection::Ascending,
+        int $limit = 1000,
+        int $offset = 0,
+    ): array {
+        $safeLimit = $limit > 0 ? clamp($limit, 1, 50_000) : 0;
+        $safeOffset = clamp($offset, 0, \PHP_INT_MAX);
+        [$sql, $params] = $this->compileSelectSql($table, $criteria, $columns, $orderBy, $direction, $safeLimit, $safeOffset);
+
+        return $this->rawQuery($sql, $params);
+    }
+
+    /**
+     * Fetches a single column value (`LIMIT 1`) or `null` when no row matches.
+     *
+     * @param array<string, mixed> $criteria
+     */
+    public function fetchValue(
+        string $table,
+        string $column,
+        array $criteria = [],
+        ?string $orderBy = null,
+        SortDirection $direction = SortDirection::Ascending,
+    ): mixed {
+        $safeCol = $this->assertSafeIdentifier($column);
+        $row = $this->fetchRow($table, $criteria, [$safeCol], $orderBy, $direction);
+        if ($row === null) {
+            return null;
+        }
+
+        return $row[$safeCol] ?? \array_first($row);
+    }
+
+    /**
+     * Fetches a packed list of values for `$column` (or an associative `$keyColumn => $column` map when `$keyColumn` is set).
+     *
+     * @param array<string, mixed> $criteria
+     * @return array<int|string, mixed>
+     */
+    public function pluck(
+        string $table,
+        string $column,
+        array $criteria = [],
+        ?string $keyColumn = null,
+        ?string $orderBy = null,
+        SortDirection $direction = SortDirection::Ascending,
+        int $limit = 5000,
+    ): array {
+        $valCol = $this->assertSafeIdentifier($column);
+        $cols = $keyColumn !== null && $keyColumn !== ''
+            ? [$this->assertSafeIdentifier($keyColumn), $valCol]
+            : [$valCol];
+
+        $rows = $this->fetchRows($table, $criteria, $cols, $orderBy, $direction, clamp($limit, 1, 50_000));
+        if ($keyColumn === null || $keyColumn === '') {
+            $list = [];
+            foreach ($rows as $row) {
+                $list[] = $row[$valCol] ?? null;
+            }
+            return $list;
+        }
+
+        $kCol = $this->assertSafeIdentifier($keyColumn);
+        $map = [];
+        foreach ($rows as $row) {
+            $key = (string) ($row[$kCol] ?? '');
+            $map[$key] = $row[$valCol] ?? null;
+        }
+
+        return $map;
+    }
+
+    /**
+     * Ultra-fast `SELECT 1 ... LIMIT 1` existence check without scanning or counting full tables.
+     *
+     * @param array<string, mixed> $criteria
+     */
+    public function exists(string $table, array $criteria = []): bool
+    {
+        [$whereSql, $params] = $this->compileWhereClause($criteria);
+        $sql = sprintf('SELECT 1 FROM %s%s LIMIT 1', $this->quotedTable($table), $whereSql);
+        $dbal = $this->activeDbal();
+        $result = $dbal->executeQuery($sql, $params, $this->inferDbalParamTypes($params));
+
+        try {
+            $one = $result->fetchOne();
+        } finally {
+            $result->free();
+        }
+
+        return $one !== false;
+    }
+
+    /**
+     * Counts rows matching `$criteria` using parameterized `SELECT COUNT(*)`.
+     *
+     * @param array<string, mixed> $criteria
+     */
+    public function countRows(string $table, array $criteria = []): int
+    {
+        [$whereSql, $params] = $this->compileWhereClause($criteria);
+        $sql = sprintf('SELECT COUNT(*) FROM %s%s', $this->quotedTable($table), $whereSql);
+        $dbal = $this->activeDbal();
+        $result = $dbal->executeQuery($sql, $params, $this->inferDbalParamTypes($params));
+
+        try {
+            $countVal = $result->fetchOne();
+        } finally {
+            $result->free();
+        }
+
+        return $countVal === false ? 0 : (int) $countVal;
+    }
+
+    /**
+     * Inserts a single associative row into a prefixed table and returns the last insert ID (`int` when numeric, `string` otherwise).
+     *
+     * @param array<string, mixed> $data
+     */
+    public function insertRow(string $table, array $data): int|string
+    {
+        if ($data === []) {
+            throw new InvalidArgumentException('insertRow() requires a non-empty column => value map.');
+        }
+
+        $quotedColumns = [];
+        $placeholders = [];
+        $params = [];
+
+        foreach ($data as $column => $value) {
+            $safeCol = $this->assertSafeIdentifier((string) $column);
+            $quotedColumns[] = $this->quoteIdentifier($safeCol);
+            $placeholders[] = '?';
+            $params[] = $this->normalizeScalarParam($value);
+        }
+
+        $sql = sprintf(
+            'INSERT INTO %s (%s) VALUES (%s)',
+            $this->quotedTable($table),
+            implode(', ', $quotedColumns),
+            implode(', ', $placeholders),
+        );
+
+        $dbal = $this->activeDbal();
+        $dbal->executeStatement($sql, $params, $this->inferDbalParamTypes($params));
+
+        try {
+            $lastId = (string) $dbal->lastInsertId();
+            return $lastId !== '' && ctype_digit($lastId) ? (int) $lastId : $lastId;
+        } catch (\Throwable) {
+            return 0;
+        }
+    }
+
+    /**
+     * High-throughput multi-row batch `INSERT` executing one prepared statement per chunk inside a transaction.
+     *
+     * @param list<array<string, mixed>> $rows
+     */
+    public function insertBatch(string $table, array $rows, int $chunkSize = 500): int
+    {
+        if ($rows === []) {
+            return 0;
+        }
+
+        $firstRow = \array_first($rows);
+        if (!is_array($firstRow) || $firstRow === []) {
+            throw new InvalidArgumentException('insertBatch() expects a non-empty list of associative row arrays.');
+        }
+
+        $columns = [];
+        $quotedColumns = [];
+        foreach (array_keys($firstRow) as $col) {
+            $safeCol = $this->assertSafeIdentifier((string) $col);
+            $columns[] = $safeCol;
+            $quotedColumns[] = $this->quoteIdentifier($safeCol);
+        }
+
+        $colCount = count($columns);
+        // Keep parameter count safely below SQLite's 32766 / MySQL's 65535 prepared placeholder ceiling
+        $maxSafeChunk = \max(1, \intdiv(16_000, $colCount));
+        $effectiveChunk = clamp($chunkSize, 1, $maxSafeChunk);
+        $quotedTable = $this->quotedTable($table);
+        $columnSql = implode(', ', $quotedColumns);
+        $singleTuplePlaceholder = '(' . implode(', ', \array_fill(0, $colCount, '?')) . ')';
+
+        $dbal = $this->activeDbal();
+        $chunks = array_chunk($rows, $effectiveChunk);
+
+        return (int) $dbal->transactional(function () use ($dbal, $chunks, $columns, $quotedTable, $columnSql, $singleTuplePlaceholder): int {
+            $inserted = 0;
+
+            foreach ($chunks as $chunk) {
+                $tuplePlaceholders = [];
+                $params = [];
+
+                foreach ($chunk as $row) {
+                    $tuplePlaceholders[] = $singleTuplePlaceholder;
+                    foreach ($columns as $col) {
+                        $params[] = $this->normalizeScalarParam($row[$col] ?? null);
+                    }
+                }
+
+                $sql = sprintf(
+                    'INSERT INTO %s (%s) VALUES %s',
+                    $quotedTable,
+                    $columnSql,
+                    implode(', ', $tuplePlaceholders),
+                );
+
+                $inserted += (int) $dbal->executeStatement($sql, $params, $this->inferDbalParamTypes($params));
+            }
+
+            return $inserted;
+        });
+    }
+
+    /**
+     * Parameterized `UPDATE` on a prefixed table. Rejects empty `$criteria` to prevent accidental full-table updates.
+     *
+     * @param array<string, mixed> $data
+     * @param array<string, mixed> $criteria
+     */
+    public function updateRows(string $table, array $data, array $criteria): int
+    {
+        if ($data === []) {
+            throw new InvalidArgumentException('updateRows() requires at least one column to update.');
+        }
+        if ($criteria === []) {
+            throw new InvalidArgumentException('updateRows() requires non-empty criteria to prevent accidental full-table updates.');
+        }
+
+        $sets = [];
+        $params = [];
+        foreach ($data as $column => $value) {
+            $safeCol = $this->assertSafeIdentifier((string) $column);
+            $sets[] = $this->quoteIdentifier($safeCol) . ' = ?';
+            $params[] = $this->normalizeScalarParam($value);
+        }
+
+        [$whereSql, $whereParams] = $this->compileWhereClause($criteria);
+        $allParams = [...$params, ...$whereParams];
+
+        $sql = sprintf(
+            'UPDATE %s SET %s%s',
+            $this->quotedTable($table),
+            implode(', ', $sets),
+            $whereSql,
+        );
+
+        return (int) $this->activeDbal()->executeStatement($sql, $allParams, $this->inferDbalParamTypes($allParams));
+    }
+
+    /**
+     * Parameterized `DELETE` on a prefixed table. Rejects empty `$criteria` to prevent accidental full-table wipes.
+     *
+     * @param array<string, mixed> $criteria
+     */
+    public function deleteRows(string $table, array $criteria): int
+    {
+        if ($criteria === []) {
+            throw new InvalidArgumentException('deleteRows() requires non-empty criteria to prevent accidental full-table deletion.');
+        }
+
+        [$whereSql, $params] = $this->compileWhereClause($criteria);
+        $sql = sprintf('DELETE FROM %s%s', $this->quotedTable($table), $whereSql);
+
+        return (int) $this->activeDbal()->executeStatement($sql, $params, $this->inferDbalParamTypes($params));
+    }
+
+    /**
+     * Cross-driver atomic UPSERT supporting MySQL/MariaDB (`ON DUPLICATE KEY UPDATE`) and SQLite/PostgreSQL (`ON CONFLICT`).
+     *
+     * @param array<string, mixed> $data
+     * @param list<string> $uniqueColumns
+     * @param list<string>|null $updateColumns Defaults to all columns in `$data` except `$uniqueColumns`
+     */
+    public function upsertRow(
+        string $table,
+        array $data,
+        array $uniqueColumns,
+        ?array $updateColumns = null,
+    ): int {
+        if ($data === [] || $uniqueColumns === []) {
+            throw new InvalidArgumentException('upsertRow() requires non-empty $data and $uniqueColumns.');
+        }
+
+        $safeColumns = [];
+        $quotedColumns = [];
+        $placeholders = [];
+        $params = [];
+
+        foreach ($data as $col => $val) {
+            $safeCol = $this->assertSafeIdentifier((string) $col);
+            $safeColumns[] = $safeCol;
+            $quotedColumns[] = $this->quoteIdentifier($safeCol);
+            $placeholders[] = '?';
+            $params[] = $this->normalizeScalarParam($val);
+        }
+
+        $safeUnique = [];
+        $quotedUnique = [];
+        foreach ($uniqueColumns as $uCol) {
+            $safeU = $this->assertSafeIdentifier($uCol);
+            $safeUnique[] = $safeU;
+            $quotedUnique[] = $this->quoteIdentifier($safeU);
+        }
+
+        $columnsToUpdate = $updateColumns !== null
+            ? array_map($this->assertSafeIdentifier(...), $updateColumns)
+            : array_values(array_diff($safeColumns, $safeUnique));
+
+        $driver = $this->driverName();
+        $quotedTable = $this->quotedTable($table);
+        $insertHead = sprintf(
+            'INSERT INTO %s (%s) VALUES (%s)',
+            $quotedTable,
+            implode(', ', $quotedColumns),
+            implode(', ', $placeholders),
+        );
+
+        if ($driver === 'mysql') {
+            if ($columnsToUpdate === []) {
+                $firstUnique = $this->quoteIdentifier($safeUnique[0]);
+                $sql = sprintf('%s ON DUPLICATE KEY UPDATE %s = %s', $insertHead, $firstUnique, $firstUnique);
+            } else {
+                $updates = [];
+                foreach ($columnsToUpdate as $uCol) {
+                    $q = $this->quoteIdentifier($uCol);
+                    $updates[] = "{$q} = VALUES({$q})";
+                }
+                $sql = sprintf('%s ON DUPLICATE KEY UPDATE %s', $insertHead, implode(', ', $updates));
+            }
+        } else {
+            $conflictTarget = implode(', ', $quotedUnique);
+            if ($columnsToUpdate === []) {
+                $sql = sprintf('%s ON CONFLICT (%s) DO NOTHING', $insertHead, $conflictTarget);
+            } else {
+                $updates = [];
+                foreach ($columnsToUpdate as $uCol) {
+                    $q = $this->quoteIdentifier($uCol);
+                    $updates[] = "{$q} = EXCLUDED.{$q}";
+                }
+                $sql = sprintf('%s ON CONFLICT (%s) DO UPDATE SET %s', $insertHead, $conflictTarget, implode(', ', $updates));
+            }
+        }
+
+        return (int) $this->activeDbal()->executeStatement($sql, $params, $this->inferDbalParamTypes($params));
+    }
+
+    /**
+     * Atomically increments (or decrements when `$step < 0`) a numeric column in SQL without read-modify-write race conditions.
+     *
+     * @param array<string, mixed> $criteria
+     */
+    public function incrementColumn(string $table, string $column, array $criteria, int|float $step = 1): int
+    {
+        if ($criteria === []) {
+            throw new InvalidArgumentException('incrementColumn() requires non-empty criteria.');
+        }
+
+        $qCol = $this->quoteIdentifier($this->assertSafeIdentifier($column));
+        [$whereSql, $whereParams] = $this->compileWhereClause($criteria);
+        $params = [$step, ...$whereParams];
+
+        $sql = sprintf(
+            'UPDATE %s SET %s = %s + ?%s',
+            $this->quotedTable($table),
+            $qCol,
+            $qCol,
+            $whereSql,
+        );
+
+        return (int) $this->activeDbal()->executeStatement($sql, $params, $this->inferDbalParamTypes($params));
+    }
+
+    /**
+     * Atomically decrements a numeric column in SQL.
+     *
+     * @param array<string, mixed> $criteria
+     */
+    public function decrementColumn(string $table, string $column, array $criteria, int|float $step = 1): int
+    {
+        return $this->incrementColumn($table, $column, $criteria, -$step);
+    }
+
+    /**
+     * Converts camelCase property names to snake_case column names.
+     *
+     * @param array<int|string, string> $propertyName
+     * @return array<int|string, string>
      */
     public function propertyToColumnName(array $propertyName): array
     {
         foreach ($propertyName as $key => $value) {
-            $propertyName[$key] = strtolower(preg_replace(
-                // Match any lowercase letter followed by an uppercase letter
-                // or a digit followed by an uppercase letter
-                '/(?<=[a-z])([A-Z])|(?<=[0-9])([A-Z])/', 
-                '_$1', 
-                $value
-            ));
+            $converted = preg_replace(
+                '/(?<=[a-z])([A-Z])|(?<=[0-9])([A-Z])/',
+                '_$1',
+                (string) $value,
+            );
+            $propertyName[$key] = strtolower($converted ?? (string) $value);
         }
 
         return $propertyName;
     }
 
     /**
-     * Convert a column name to a property name.
+     * Converts snake_case column keys in a row to camelCase property keys.
      *
-     * This method will take a column name (e.g. "user_name") and convert it to a property name (e.g. "userName").
-     *
-     * @param array $input The column name to convert.
-     * @return array The property name.
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
      */
     public function columnNameToProperty(array $input): array
     {
-        /**
-         * Replace underscores with spaces, capitalize the first letter of each word,
-         * and remove the spaces.
-         */
-
-        $temp = [];
+        $mapped = [];
 
         foreach ($input as $key => $value) {
-            $newKey = lcfirst(str_replace(' ', '', ucwords(str_replace('_', ' ', $key))));
-            $temp[$newKey] = $value;
+            $camelKey = $key
+                |> str_replace('_', ' ', ?)
+                |> ucwords(...)
+                |> str_replace(' ', '', ?)
+                |> lcfirst(...);
+
+            $mapped[$camelKey] = $value;
         }
-        return $temp;
+
+        return $mapped;
     }
 
     /**
-     * Retrieves identifiers from an array regardless of the format used.
-     * If the key is a string -> takes the key.
-     * If the key is a number (auto-incremented) -> takes the value.
-     *
-     * @param array $input Mixed array, e.g. ["cosMod" => "table", "obdS"]
-     * @return array Extracted identifiers: ["cosMod", "obdS"]
+     * @param array<int|string, string> $input
+     * @return array<string, string>
      */
     public function resolveKeys(array $input): array
     {
         $identifiers = [];
 
         foreach ($input as $key => $value) {
-            $resolveKey = \is_int($key) ? $value : $key;
-            $identifiers[$resolveKey] = $value;
+            $resolvedKey = is_int($key) ? (string) $value : $key;
+            $identifiers[$resolvedKey] = (string) $value;
         }
 
         return $identifiers;
     }
 
     /**
-     * Converts an array of attributes into a bind parameters array with optional comparison prefix
-     * 
-     * This public method takes an array of attribute names and creates a new associative array
-     * where each key is an attribute name and each value is a string in the format:
-     * "$comparison:{attribute_name}" (e.g., " = :username").
-     * 
-     * @param array $attributes Array of attribute names to be converted
-     * @param string $comparison Optional comparison operator to prefix (default: "")
-     * @return array Returns an associative array with attributes as keys and formatted bind strings as values
+     * @param array<int|string, string> $attributes
+     * @return array<string, string>
      */
-    public function attributesToBindsProperty(array $attributes, string $comparison = ""): array
+    public function attributesToBindsProperty(array $attributes, string $comparison = ''): array
     {
         $binds = [];
         foreach ($attributes as $key => $attribute) {
-            $binds[$attribute] = $comparison . ":$key";
+            $binds[(string) $attribute] = "{$comparison}:{$key}";
         }
 
         return $binds;
     }
 
     /**
-     * Creates a comparison-based bind parameters array for SQL WHERE clauses
-     * 
-     * This method generates bind parameters specifically for equality comparisons by:
-     * 1. First calling attributesToBindsProperty to get the basic bind structure
-     * 2. Then modifying each value to include the attribute name as a prefix
-     * 
-     * This is useful for building WHERE clauses where you need both the column reference
-     * and parameter placeholder (e.g., "users.id = :id").
-     * 
-     * @param array $attributes Array of attribute names to be converted
-     * @return array Returns an associative array with modified bind strings
+     * @param array<int|string, string> $attributes
+     * @return array<int|string, string>
      */
     public function attributesToBindsComparisonsProperty(array $attributes): array
     {
-        foreach (self::attributesToBindsProperty($attributes, ' = ') as $key => $value) {
-            $attributes[$key] = ($key . $value);
+        $comparisons = [];
+        foreach ($this->attributesToBindsProperty($attributes, ' = ') as $key => $value) {
+            $comparisons[$key] = $key . $value;
         }
 
-        return $attributes;
+        return $comparisons;
     }
 
     /**
-     * Creates a comparison-based bind parameters array for "other" or "otherwise" conditions
-     * 
-     * This method generates bind parameters that combine attribute names with their comparison values
-     * without any additional prefixes. It's designed to work with OR clauses in WHERE conditions.
-     * 
-     * @param array $attributes Array of attribute names to be processed
-     * @return array Returns an associative array where keys and values are combined
+     * @param array<int|string, string> $attributes
+     * @return array<int|string, string>
      */
     public function attributesToBindsOtherwisesProperty(array $attributes): array
     {
-        foreach (self::attributesToBindsProperty($attributes, ' = ') as $key => $value) {
-            $attributes[$key] = $key . $value;
-        }
-
-        return $attributes;
+        return $this->attributesToBindsComparisonsProperty($attributes);
     }
 
-    
     /**
-     * Builds WHERE clauses in a QueryBuilder using provided attributes and their comparisons
-     * 
-     * This method takes an existing QueryBuilder instance and appends WHERE conditions to it,
-     * handling the first condition as a simple WHERE and subsequent ones as AND conditions.
-     * It's designed to build complex WHERE clauses programmatically from attribute arrays.
-     * 
-     * @param QueryBuilder $qb The QueryBuilder instance to modify
-     * @param array $attributes Array of attributes to use in WHERE conditions
-     * @return QueryBuilder Returns the modified QueryBuilder instance for chaining
+     * @param array<int|string, string> $attributes
      */
     public function attributesToAutoBindsComparisonsProperty(QueryBuilder $qb, array $attributes): QueryBuilder
     {
-        foreach (self::attributesToBindsComparisonsProperty($attributes) as $key => $value) {
-            if ($key === 0) {
-                $qb->where($value);
+        $isFirst = true;
+        foreach ($this->attributesToBindsComparisonsProperty($attributes) as $condition) {
+            if ($isFirst) {
+                $qb->where($condition);
+                $isFirst = false;
                 continue;
             }
-         
-            $qb->andWhere($value);
+
+            $qb->andWhere($condition);
         }
 
         return $qb;
     }
+
     /**
-     * Builds OR conditions in a QueryBuilder using provided attributes
-     * 
-     * This method takes an existing QueryBuilder instance and appends OR conditions to it,
-     * handling the first condition as an OR clause and subsequent ones as additional OR conditions.
-     * It's designed for building flexible WHERE clauses with OR logic.
-     * 
-     * @param QueryBuilder $qb The QueryBuilder instance to modify
-     * @param array $attributes Array of attributes to use in OR conditions
-     * @return QueryBuilder Returns the modified QueryBuilder instance for chaining
+     * @param array<int|string, string> $attributes
      */
     public function attributesToAutoBindsOtherwisesProperty(QueryBuilder $qb, array $attributes): QueryBuilder
     {
-        foreach (self::attributesToBindsOtherwisesProperty($attributes) as $key => $value) {
-            if ($key === 0) {
-                $qb->orWhere($value);
-                continue;
-            }
-         
-            $qb->orWhere($value);
+        foreach ($this->attributesToBindsOtherwisesProperty($attributes) as $condition) {
+            $qb->orWhere($condition);
         }
 
         return $qb;
     }
 
     /**
-     * Binds an array of property names to their corresponding values by creating a new array
-     * with property names as keys and provided values as values.
-     * 
-     * This method takes a keyed array of properties and an array of values, then combines them
-     * into a new associative array where each property name is paired with its corresponding value
-     * based on their position in the original arrays. It's commonly used for mapping data to
-     * class properties or preparing data for database operations.
-     * 
-     * @param array $bindProperty Associative array of property names and their values
-     * @param array $values Array of values to be bound to properties
-     * @return array Returns a new associative array with property names as keys and values as values
+     * @param array<string, mixed> $bindProperty
+     * @param array<int|string, mixed> $values
+     * @return array<string, mixed>
      */
     public function bindValuesToProperty(array $bindProperty, array $values): array
     {
-        return \array_combine(\array_values(\array_keys($bindProperty)), $values);
+        $keys = array_keys($bindProperty);
+        $vals = array_values($values);
+
+        return array_combine($keys, $vals);
     }
 
     /**
-     * Normalizes an array of attributes by either returning the attribute value directly
-     * or retrieving it from the original attributes array if it's an integer key.
-     * 
-     * This method processes an array of attributes and handles two cases:
-     * 1. When the attribute is not an integer, returns it as-is
-     * 2. When the attribute is an integer, treats it as an index and retrieves the corresponding value
-     *    from the original attributes array
-     * 
-     * This pattern is useful when working with mixed arrays where some elements are indices
-     * and others are actual attribute names, allowing for flexible attribute handling.
-     * 
-     * @param array $attributes The original array of attributes to reference
-     * @return array Returns a new array with normalized attributes
+     * @param array<int|string, string> $attributes
+     * @return list<string>
      */
     public function normalizeAttributes(array $attributes): array
     {
-        return array_map(fn($attr) => \is_int($attr) ? $attributes[$attr] : $attr, array_keys($attributes));
+        $result = [];
+        foreach ($attributes as $key => $val) {
+            $result[] = is_int($key) ? $val : $key;
+        }
+
+        return $result;
     }
 
     /**
-     * Maps column definitions from type specifications by enhancing SQL-style column definitions
-     * 
-     * This public method takes attribute definitions and enhances them with SQL-specific formatting
-     * by prefixing certain column types with "sql_" and applying proper SQL syntax. It's designed
-     * to process attributes that have SQL column type specifications and format them accordingly.
-     * 
-     * The method:
-     * 1. Filters the attributesTypes array to find entries that start with 'sql_' prefix
-     * 2. For each matching attribute, it processes the value to remove the 'sql_' prefix
-     * 3. Converts the remaining part to uppercase
-     * 4. Wraps the original attribute value in parentheses
-     * 5. Appends an alias using the original attribute name
-     * 
-     * This is particularly useful for database schema generation where you need to format
-     * column definitions with proper SQL syntax and aliases.
-     * 
-     * @param array $attributes Associative array of attribute names and their values
-     * @param array $attributesTypes Array of attribute type definitions that may contain SQL prefixes
-     * @return array Returns the modified attributes array with enhanced SQL column definitions
+     * @param array<string, string> $attributes
+     * @param array<string, string|array<int, string>> $attributesTypes
+     * @return array<string, string>
      */
-    public function mapColumnFromTypes(array $attributes,array $attributesTypes):array
+    public function mapColumnFromTypes(array $attributes, array $attributesTypes): array
     {
-        $attributesTypesOnlySQLPrefix = array_filter(
-            $attributesTypes, 
-            fn($value) => str_starts_with(\is_array($value) ? $value[0] : $value, 'sql_'), 
-            ARRAY_FILTER_USE_BOTH
-        );
-        
-        foreach ($attributesTypesOnlySQLPrefix as $key => $value) {
-            if ($attributes[$key]) {
-                $attributes[$key] =
-                    (substr($value, 4)
-                    |> strtoupper(...)) .
-                "({$attributes[$key]}) as {$attributes[$key]}";
+        foreach ($attributesTypes as $key => $spec) {
+            $typeStr = is_array($spec) ? (string) ($spec[0] ?? '') : (string) $spec;
+            if (!str_starts_with($typeStr, 'sql_') || empty($attributes[$key])) {
+                continue;
             }
+
+            $sqlFunc = substr($typeStr, 4) |> strtoupper(...);
+            if (preg_match('/^[A-Z0-9_]+$/', $sqlFunc) !== 1) {
+                continue;
+            }
+
+            $column = $attributes[$key];
+            $attributes[$key] = "{$sqlFunc}({$column}) as {$column}";
         }
 
         return $attributes;
     }
 
     /**
-     * Prioritizes and extracts specific elements from arrays of type definitions
-     * 
-     * This public static method processes an array of attribute types and extracts either
-     * the first element or second element (if available) from each array value, depending
-     * on the getEnd parameter. It's designed to handle nested arrays of type information
-     * and extract the most relevant type specification.
-     * 
-     * The method is particularly useful in scenarios where multiple type options exist for
-     * a property and you need to select the appropriate one based the $getEnd flag:
-     * - When $getEnd is false (default): Returns the first element of each array (index 0)
-     * - When $getEnd is true: Returns the second element of each array (index 1), if it exists
-     * 
-     * @param array $attributesTypes Array of attribute type definitions (can contain nested arrays)
-     * @param bool $getEnd If true, returns the second element of arrays; if false, returns the first element
-     * @return array Returns a new array with processed type information
+     * Extracts either the primary read type (`$getEnd = false`) or write type (`$getEnd = true`)
+     * using a stateless closure optimized by PHP 8.6.
+     *
+     * @param array<int|string, mixed> $attributesTypes
+     * @return array<int|string, mixed>
      */
-    public static function prioritizeTheMoppingArrayOfTypes (array $attributesTypes, bool $getEnd = false): array
+    public static function prioritizeTheMoppingArrayOfTypes(array $attributesTypes, bool $getEnd = false): array
     {
-        return array_map(function ($types) use ($getEnd) {
-            if (\is_array($types)) {
-                if ($getEnd && \count($types) > 1) {
-                    return $types[1];
-                }
+        if (!$getEnd) {
+            return array_map(
+                static fn(mixed $types): mixed => is_array($types) ? ($types[0] ?? null) : $types,
+                $attributesTypes,
+            );
+        }
 
-                return $types[0];
-            }
-
-            return $types;
-        }, $attributesTypes);
+        return array_map(
+            static fn(mixed $types): mixed => is_array($types)
+                ? (count($types) > 1 ? $types[1] : ($types[0] ?? null))
+                : $types,
+            $attributesTypes,
+        );
     }
 
     /**
-     * Filters out attributes and their types that are marked for ignoring
-     * 
-     * This public static method takes two arrays - one containing attribute names and their values,
-     * and another containing corresponding type information. It filters out any attributes that have
-     * "ignore" in their type definition or are null, returning a merged array of the filtered results.
-     * 
-     * The method performs two main filtering operations:
-     * 1. Filters the $attributesTypes array to exclude types containing "ignore" or being null
-     * 2. Filters the $attributes array to exclude keys where the corresponding type is ignored or null
-     * 
-     * This is particularly useful in data mapping scenarios where certain fields should be excluded
-     * from processing based on their ignore flags, such as when generating database queries or API responses.
-     * 
-     * @param array $attributes Associative array of attribute names and their values
-     * @param array $attributesTypes Array mapping attribute names to their type definitions
-     * @return array Returns a merged array with ignored types filtered out
+     * Filters out attributes and type definitions marked with `ignore` or `null`.
+     *
+     * @param array<string, mixed> $attributes
+     * @param array<string, mixed> $attributesTypes
+     * @return array<string, mixed>
      */
     public static function filterIgnoredTypes(array $attributes, array $attributesTypes): array
     {
-        $temp = array_filter(
+        $validTypes = array_filter(
             $attributesTypes,
-            fn($types) =>
-                !stristr($types, "ignore") && $types !== null
+            static fn(mixed $type): bool => $type !== null && (!is_string($type) || stripos($type, 'ignore') === false),
         );
 
-        $attributes = array_filter(
+        $filteredAttributes = array_filter(
             $attributes,
-            fn($key) =>
-                !isset($attributesTypes[$key]) || (!stristr($attributesTypes[$key], "ignore") && $attributesTypes[$key] !== null),
-            ARRAY_FILTER_USE_KEY
+            static fn(string|int $key): bool => !array_key_exists($key, $attributesTypes)
+                || (
+                    $attributesTypes[$key] !== null
+                    && (!is_string($attributesTypes[$key]) || stripos($attributesTypes[$key], 'ignore') === false)
+                ),
+            \ARRAY_FILTER_USE_KEY,
         );
 
-        return \array_merge($temp, $attributes);
+        return array_merge($validTypes, $filteredAttributes);
     }
 
+    private function activeDbal(): Connection
+    {
+        return $this->smartConnection ?? $this;
+    }
+
+    private function assertSafeIdentifier(string $identifier): string
+    {
+        $trimmed = trim($identifier);
+        if ($trimmed === '' || preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $trimmed) !== 1) {
+            throw new InvalidArgumentException("Unsafe or invalid SQL identifier: '{$identifier}'.");
+        }
+
+        return $trimmed;
+    }
+
+    /**
+     * @param list<string> $columns
+     * @param array<string, mixed> $criteria
+     * @return array{0: string, 1: list<mixed>}
+     */
+    private function compileSelectSql(
+        string $table,
+        array $criteria,
+        array $columns,
+        ?string $orderBy,
+        SortDirection $direction,
+        int $limit,
+        int $offset,
+    ): array {
+        $selectParts = [];
+        foreach ($columns as $col) {
+            $trimmed = trim((string) $col);
+            $selectParts[] = $trimmed === '*'
+                ? '*'
+                : $this->quoteIdentifier($this->assertSafeIdentifier($trimmed));
+        }
+
+        if ($selectParts === []) {
+            $selectParts = ['*'];
+        }
+
+        [$whereSql, $params] = $this->compileWhereClause($criteria);
+        $sql = sprintf('SELECT %s FROM %s%s', implode(', ', $selectParts), $this->quotedTable($table), $whereSql);
+
+        if ($orderBy !== null && trim($orderBy) !== '') {
+            $dirSql = $direction === SortDirection::Descending ? 'DESC' : 'ASC';
+            $sql .= sprintf(' ORDER BY %s %s', $this->quoteIdentifier($this->assertSafeIdentifier($orderBy)), $dirSql);
+        }
+
+        if ($limit > 0) {
+            $sql .= ' LIMIT ' . $limit;
+            if ($offset > 0) {
+                $sql .= ' OFFSET ' . $offset;
+            }
+        }
+
+        return [$sql, $params];
+    }
+
+    /**
+     * Compiles an associative `$criteria` map into positional SQL `WHERE ...` conditions + bound parameter list.
+     * Supports `null` (`IS NULL`), non-empty list arrays (`IN (?, ...)`), empty list (`1 = 0`), and scalar equality.
+     *
+     * @param array<string, mixed> $criteria
+     * @return array{0: string, 1: list<mixed>}
+     */
+    private function compileWhereClause(array $criteria): array
+    {
+        if ($criteria === []) {
+            return ['', []];
+        }
+
+        $clauses = [];
+        $params = [];
+
+        foreach ($criteria as $column => $value) {
+            $quotedCol = $this->quoteIdentifier($this->assertSafeIdentifier((string) $column));
+
+            if ($value === null) {
+                $clauses[] = "{$quotedCol} IS NULL";
+                continue;
+            }
+
+            if (is_array($value)) {
+                if ($value === [] || !array_is_list($value)) {
+                    if ($value === []) {
+                        $clauses[] = '1 = 0';
+                        continue;
+                    }
+                    $value = array_values($value);
+                }
+
+                $inPlaceholders = [];
+                foreach ($value as $item) {
+                    $inPlaceholders[] = '?';
+                    $params[] = $this->normalizeScalarParam($item);
+                }
+                $clauses[] = sprintf('%s IN (%s)', $quotedCol, implode(', ', $inPlaceholders));
+                continue;
+            }
+
+            $clauses[] = "{$quotedCol} = ?";
+            $params[] = $this->normalizeScalarParam($value);
+        }
+
+        return [' WHERE ' . implode(' AND ', $clauses), $params];
+    }
+
+    private function normalizeScalarParam(mixed $value): mixed
+    {
+        if ($value === null || is_int($value) || is_float($value) || is_string($value)) {
+            return $value;
+        }
+
+        if (is_bool($value)) {
+            return $value ? 1 : 0;
+        }
+
+        if ($value instanceof \BackedEnum) {
+            return $value->value;
+        }
+
+        if ($value instanceof \UnitEnum) {
+            return $value->name;
+        }
+
+        if ($value instanceof \DateTimeInterface) {
+            return $value->format('Y-m-d H:i:s');
+        }
+
+        if (is_array($value) || $value instanceof \JsonSerializable) {
+            return \json_encode($value, \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES);
+        }
+
+        if ($value instanceof \Stringable) {
+            return (string) $value;
+        }
+
+        throw new InvalidArgumentException('Unsupported SQL parameter value type: ' . \get_debug_type($value));
+    }
+
+    /**
+     * @param array<int|string, mixed> $params
+     * @return array<int|string, ParameterType>
+     */
+    private function inferDbalParamTypes(array $params): array
+    {
+        $types = [];
+        foreach ($params as $key => $val) {
+            if ($val === null) {
+                $types[$key] = ParameterType::NULL;
+            } elseif (is_int($val)) {
+                $types[$key] = ParameterType::INTEGER;
+            } elseif (is_bool($val)) {
+                $types[$key] = ParameterType::BOOLEAN;
+            } else {
+                $types[$key] = ParameterType::STRING;
+            }
+        }
+
+        return $types;
+    }
 }

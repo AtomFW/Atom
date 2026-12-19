@@ -277,4 +277,28 @@ class FileSystemTest extends TestCase
         $path = $this->fileSystem->makePathRelative('/a/b/c/test.txt', '/a/b/c/');
         $this->assertEquals('test.txt', rtrim($path, '/\\'));
     }
+
+    public function testIsReadableHandlesFilesDirectoriesMissingPathsAndMaxPathLen(): void
+    {
+        $runtimeTempDir = \dirname(__DIR__, 3) . '/runtime/temp/fs_readable_' . \bin2hex(\random_bytes(4));
+        $this->fileSystem->mkdir($runtimeTempDir);
+        $readableFile = $runtimeTempDir . '/readable.txt';
+
+        try {
+            $this->fileSystem->dumpFile($readableFile, 'atom-unc-safe');
+
+            $this->assertTrue($this->fileSystem->isReadable($readableFile));
+            $this->assertTrue($this->fileSystem->isReadable($runtimeTempDir));
+            $this->assertFalse($this->fileSystem->isReadable(''));
+            $this->assertFalse($this->fileSystem->isReadable($runtimeTempDir . '/does_not_exist.txt'));
+
+            $tooLong = \str_repeat('a', \PHP_MAXPATHLEN);
+            $this->expectException(IOGenerativeException::class);
+            $this->fileSystem->isReadable($tooLong);
+        } finally {
+            if (\is_dir($runtimeTempDir)) {
+                $this->fileSystem->remove($runtimeTempDir);
+            }
+        }
+    }
 }

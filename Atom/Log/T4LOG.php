@@ -2,444 +2,1183 @@
 
 declare(strict_types=1);
 
-/*
-    the all log | constructor
-    by Timonix
-*/
-
 namespace Atom\Log;
 
-use Atom\Exception\Exception;
-use Countable;
+use Atom\Log\Contract\LogTraceObserverInterface;
+use Closure;
 use ErrorException;
-use TypeError;
+use Override;
 use Psr\Log\LoggerInterface;
+use SensitiveParameter;
+use Stringable;
+use Throwable;
+use TypeError;
+use WeakMap;
+use WeakReference;
 
+/**
+ * PSR-3 logger writing structured application & developer logs into `runtime/log`
+ * with lazy placeholder interpolation, automatic secret redaction, global PHP/Throwable/Shutdown
+ * error capturing, and zero-RAM-leak (`O(1)` memory) trace event streaming for external tools.
+ */
 class T4LOG implements LoggerInterface
 {
-    /**
-     * @readonly
-     * @default LOG_EMERG
-     * @var 0
-     * @return 0
-     */
-    public const PRIORITY_EMERG = 0;
-    /**
-     * @readonly
-     * @var 1
-     * @return 1
-     */
-    public const PRIORITY_ALERT = LOG_ALERT;
-    /**
-     * @readonly
-     * @default LOG_CRIT
-     * @var 2
-     * @return 2
-     */
-    public const PRIORITY_CRIT = 2;
-    /**
-     * @readonly
-     * @var 4
-     * @return 4
-     */
-    public const PRIORITY_ERR = LOG_ERR;
-    /**
-     * @readonly
-     * @var 5
-     * @return 5
-     */
-    public const PRIORITY_WARNING = LOG_WARNING;
-    /**
-     * @readonly
-     * @var 6
-     * @return 6
-     */
-    public const PRIORITY_NOTICE = LOG_NOTICE;
-    /**
-     * @readonly
-     * @var 44
-     * @return 44
-     */
-    public const PRIORITY_DEV = 44;
-    /**
-     * @readonly
-     * @var 1
-     * @return 1
-     */
-    public const PRIORITY_DEFAULT = LOG_ALERT;
-    /**
-     * @readonly
-     * @var 6
-     * @return 6
-     */
-    public const PRIORITY_NORMAL = LOG_NOTICE;
-    /**
-     * @readonly
-     * @var 3
-     * @return 3
-     */
-    public const PRIORITY_INFO = 3;
-    /**
-     * @readonly
-     * @var 40
-     * @return 40
-     */
-    public const PRIORITY_DEBUG = 40;
-    // int(1) int(1) int(1) int(4) int(5) int(6) int(44) int(1) int(6) int(6) int(6)
-    // int(0) int(1) int(2) int(4) int(5) int(6) int(44) int(1) int(6) int(3) int(40)
+    public const int PRIORITY_EMERG = 0;
+    public const int PRIORITY_ALERT = \LOG_ALERT;
+    public const int PRIORITY_CRIT = 2;
+    public const int PRIORITY_ERR = \LOG_ERR;
+    public const int PRIORITY_WARNING = \LOG_WARNING;
+    public const int PRIORITY_NOTICE = \LOG_NOTICE;
+    public const int PRIORITY_DEV = 44;
+    public const int PRIORITY_DEFAULT = \LOG_ALERT;
+    public const int PRIORITY_NORMAL = \LOG_NOTICE;
+    public const int PRIORITY_INFO = 3;
+    public const int PRIORITY_DEBUG = 40;
 
-    private string $datetime = DATE_ATOM;
-    private string $datetimeFile = "d_m_Y";
+    public const string EVENT_GLOBAL_ERROR = 't4log.global_error';
+    public const string EVENT_LOG_TRACE = 't4log.log_trace';
+
+    private const int FATAL_ERROR_MASK = \E_ERROR
+        | \E_PARSE
+        | \E_CORE_ERROR
+        | \E_CORE_WARNING
+        | \E_COMPILE_ERROR
+        | \E_COMPILE_WARNING;
+
+    private const array SENSITIVE_TOKENS = [
+        'password',
+        'passwd',
+        'secret',
+        'token',
+        'api_key',
+        'apikey',
+        'auth',
+        'cookie',
+        'private_key',
+    ];
+
+    private string $datetime = \DATE_ATOM;
+    private string $datetimeFile = 'd_m_Y';
     private int $priority = self::PRIORITY_DEFAULT;
-    public static string $LOG_ROOT_DIR =
-        __DIR__ .
-        "..{{DIRECTORY_SEPARATOR}}..{{DIRECTORY_SEPARATOR}}runtime{{DIRECTORY_SEPARATOR}}log{{DIRECTORY_SEPARATOR}}";
-    public static string $LOG_ROOT_DEV_DIR = "dev{{DIRECTORY_SEPARATOR}}";
-    protected string $after = "";
-    protected string $before = "";
-    protected string $message = "APP:LOG >>";
-    protected string $sepparator = "-";
+
+    public static string $LOG_ROOT_DIR = __DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . 'runtime' . \DIRECTORY_SEPARATOR . 'log' . \DIRECTORY_SEPARATOR;
+    public static string $LOG_ROOT_DEV_DIR = 'dev' . \DIRECTORY_SEPARATOR;
+
+    protected string $after = '';
+    protected string $before = '';
+    protected string $message = 'APP:LOG >>';
+    protected string $sepparator = '-';
     protected string $logScheme =
-        "{{datetime}} {{sepparator}} [{{prefix}}] {{before}} {{message}} {{after}} {{sepparator}} {{file}}::{{line}}" .
-        " |{{ip}}| {{sepparator}} {{php_version}} {{sepparator}} {{system_user}}/{{os}}/{{os_family}}";
-    protected string $logFileScheme = "{{date_file}}_{{php_version}}.log";
-    protected string $logFileDevScheme = "{{date_file}}_{{php_version}}.t4log";
+        '{{datetime}} {{sepparator}} [{{prefix}}] {{before}} {{message}} {{after}} {{sepparator}} {{file}}::{{line}}'
+        . ' |{{ip}}| {{sepparator}} {{php_version}} {{sepparator}} {{system_user}}/{{os}}/{{os_family}}';
+    protected string $logFileScheme = '{{date_file}}_{{php_version}}.log';
+    protected string $logFileDevScheme = '{{date_file}}_{{php_version}}.t4log';
     protected string $startScheme =
-        "{{datetime}} {{sepparator}} [{{prefix}}][START:APP] {{before}} {{message}} {{after}} {{sepparator}} " .
-        "{{php_version}}::{{php_version_id}} {{sepparator}} {{system_user}}/{{os}}/{{os_family}} {{sepparator}} " .
-        "{{php_config_file_path}} {{pear_install_dir}}";
+        '{{datetime}} {{sepparator}} [{{prefix}}][START:APP] {{before}} {{message}} {{after}} {{sepparator}} '
+        . '{{php_version}}::{{php_version_id}} {{sepparator}} {{system_user}}/{{os}}/{{os_family}} {{sepparator}} '
+        . '{{php_config_file_path}} {{pear_install_dir}}';
     protected string $stopScheme =
-        "{{datetime}} {{sepparator}} [{{prefix}}][STOP:APP] {{before}} {{message}} {{after}} {{sepparator}} " .
-        "{{php_version}}::{{php_version_id}} {{sepparator}} {{system_user}}/{{os}}/{{os_family}} {{sepparator}} " .
-        "{{php_config_file_path}} {{pear_install_dir}}";
+        '{{datetime}} {{sepparator}} [{{prefix}}][STOP:APP] {{before}} {{message}} {{after}} {{sepparator}} '
+        . '{{php_version}}::{{php_version_id}} {{sepparator}} {{system_user}}/{{os}}/{{os_family}} {{sepparator}} '
+        . '{{php_config_file_path}} {{pear_install_dir}}';
+
+    /** @var list<array<string, mixed>> */
     private array $params = [];
     private string $nameLogFile;
     private string $nameLogFileT4LOG;
     private bool|string $systemLog = false;
-    private $systemLogSocket;
+    private bool $systemLogOpened = false;
+    private string $driverMode = 'log';
 
     private string $currentLogPath;
     private string $currentDevLogPath;
+    private string $currentAgentLogPath = '';
+    private string $nameLogFileAgent = '';
+    private bool $agentLogEnabled = false;
+    private string $agentLogSubDir = 'agent';
+    private string $agentLogFormat = 'jsonl';
+    private bool $agentIncludeLifecycle = false;
+    private ?LogAnonymizer $agentAnonymizer = null;
 
-    public function __construct(array $params = [])
+    private bool $traceEventsEnabled = true;
+    private int $maxTraceListeners = 32;
+    private int $maxTraceFrames = 12;
+    private int $maxTraceMessageBytes = 2048;
+
+    /**
+     * Bounded named global-error callbacks (`listenerId => static Closure`).
+     * Overwriting by key prevents duplicate registration leaks in long-running workers.
+     *
+     * @var array<string, Closure(GlobalErrorEvent): void>
+     */
+    private array $errorListeners = [];
+
+    /**
+     * Bounded named log-trace callbacks (`listenerId => static Closure`).
+     *
+     * @var array<string, Closure(LogTraceEvent): void>
+     */
+    private array $traceListeners = [];
+
+    /**
+     * Zero-leak WeakMap for object-owned observers (automatically freed by GC when owner dies).
+     *
+     * @var WeakMap<object, LogTraceObserverInterface|Closure>
+     */
+    private WeakMap $weakObservers;
+
+    private bool $dispatchingTrace = false;
+    private bool $errorHandlerInstalled = false;
+    private bool $exceptionHandlerInstalled = false;
+    private ?string $lastCapturedFatalHash = null;
+
+    private static bool $shutdownDispatcherInstalled = false;
+
+    /** @var WeakReference<self>|null */
+    private static ?WeakReference $activeFatalLoggerRef = null;
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    public function __construct(#[SensitiveParameter] array $params = [])
     {
-        if (\array_key_exists("systemLog", $params)) {
-            $this->systemLog = $params["systemLog"];
-            $this->systemLogSocket = openlog($this->message, LOG_ODELAY | LOG_CONS | LOG_PID, LOG_USER);
+        $this->weakObservers = new WeakMap();
+
+        if (\array_key_exists('driver', $params) && \is_string($params['driver'])) {
+            $this->driverMode = \strtolower(\trim($params['driver']));
         }
 
-        if (\array_key_exists("priority", $params)) {
-            $this->priority = $params["priority"];
+        if (\array_key_exists('traceEventsEnabled', $params)) {
+            $this->traceEventsEnabled = (bool) $params['traceEventsEnabled'];
         }
 
-        if (\array_key_exists("logRootDir", $params)) {
-            self::$LOG_ROOT_DIR = $params["logRootDir"];
+        if (\array_key_exists('maxTraceListeners', $params)) {
+            $this->maxTraceListeners = \clamp((int) $params['maxTraceListeners'], 1, 256);
         }
 
-        if (\array_key_exists("logRootDevDir", $params)) {
-            self::$LOG_ROOT_DEV_DIR = $params["logRootDevDir"];
+        if (\array_key_exists('maxTraceFrames', $params)) {
+            $this->maxTraceFrames = \clamp((int) $params['maxTraceFrames'], 1, 64);
         }
 
-        if (\array_key_exists("message", $params)) {
-            $this->message = $params["message"];
+        if (\array_key_exists('maxTraceMessageBytes', $params)) {
+            $this->maxTraceMessageBytes = \clamp((int) $params['maxTraceMessageBytes'], 128, 16_384);
         }
 
-        // $datetimeFile normalize
-        $this->datetimeFile = self::santanizeFileName(date($this->datetimeFile));
-
-        // crate a new log file name
-        if (\array_key_exists("logFileScheme", $params)) {
-            $this->nameLogFile = $params["logFileScheme"];
-        } else {
-            $this->nameLogFile = $this->paramParse($this->logFileScheme);
+        if (\array_key_exists('systemLog', $params)) {
+            $this->systemLog = \is_string($params['systemLog']) ? $params['systemLog'] : (bool) $params['systemLog'];
+            if ($this->systemLog !== false) {
+                $this->systemLogOpened = \openlog($this->message, \LOG_ODELAY | \LOG_CONS | \LOG_PID, \LOG_USER);
+            }
         }
 
-        if (\array_key_exists("logFilesDevCheme", $params)) {
-            $this->nameLogFileT4LOG = $params["logFilesDevCheme"];
-        } else {
-            $this->nameLogFileT4LOG = $this->paramParse($this->logFileDevScheme);
+        if (\array_key_exists('priority', $params)) {
+            $this->priority = (int) $params['priority'];
         }
 
-        $this->currentDevLogPath =
-            self::$LOG_ROOT_DIR .
-            $this->paramParse(self::$LOG_ROOT_DEV_DIR) .
-        self::filterFillName(
-            $this->nameLogFileT4LOG
+        if (\array_key_exists('logRootDir', $params) && \is_string($params['logRootDir']) && $params['logRootDir'] !== '') {
+            self::$LOG_ROOT_DIR = $params['logRootDir'];
+        }
+
+        if (\array_key_exists('logRootDevDir', $params)) {
+            self::$LOG_ROOT_DEV_DIR = (string) $params['logRootDevDir'];
+        }
+
+        if (\array_key_exists('message', $params)) {
+            $this->message = (string) $params['message'];
+        }
+
+        $this->datetimeFile = $this->santanizeFileName(\date($this->datetimeFile));
+
+        $this->nameLogFile = \array_key_exists('logFileScheme', $params)
+            ? (string) $params['logFileScheme']
+            : (string) $this->paramParse($this->logFileScheme);
+
+        $this->nameLogFileT4LOG = \array_key_exists('logFilesDevCheme', $params)
+            ? (string) $params['logFilesDevCheme']
+            : (string) $this->paramParse($this->logFileDevScheme);
+
+        $resolvedRootDir = \rtrim((string) $this->paramParse(self::$LOG_ROOT_DIR), '/\\') . \DIRECTORY_SEPARATOR;
+        $resolvedDevSubDir = \rtrim((string) $this->paramParse(self::$LOG_ROOT_DEV_DIR), '/\\') . \DIRECTORY_SEPARATOR;
+
+        $this->currentDevLogPath = $resolvedRootDir . $resolvedDevSubDir . $this->filterFillName($this->nameLogFileT4LOG);
+        $this->currentLogPath = $resolvedRootDir . $this->filterFillName($this->nameLogFile);
+
+        $agentCfg = \is_array($params['agentLog'] ?? null) ? $params['agentLog'] : [];
+        $this->agentLogEnabled = (bool) ($agentCfg['on'] ?? $params['agentLogEnabled'] ?? false);
+        $this->agentLogSubDir = \trim((string) ($agentCfg['subDir'] ?? $params['agentLogSubDir'] ?? 'agent'), '/\\') ?: 'agent';
+        $this->agentLogFormat = \strtolower(\trim((string) ($agentCfg['format'] ?? $params['agentLogFormat'] ?? 'jsonl')));
+        $this->agentIncludeLifecycle = (bool) ($agentCfg['includeLifecycle'] ?? $params['agentIncludeLifecycle'] ?? false);
+
+        $defaultAgentScheme = $this->agentLogFormat === 'text'
+            ? '{{date_file}}_agent.log'
+            : '{{date_file}}_agent.jsonl';
+        $rawAgentScheme = (string) ($agentCfg['fileScheme'] ?? $params['agentLogFileScheme'] ?? $defaultAgentScheme);
+        $this->nameLogFileAgent = (string) $this->paramParse($rawAgentScheme);
+        $this->currentAgentLogPath = $resolvedRootDir
+            . $this->agentLogSubDir
+            . \DIRECTORY_SEPARATOR
+            . $this->filterFillName($this->nameLogFileAgent);
+
+        $defaultProjectRoot = \realpath(__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..')
+            ?: (__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..');
+        $projectRoot = (string) ($agentCfg['projectRoot'] ?? $params['projectRoot'] ?? $defaultProjectRoot);
+
+        $rawDbCfg = \is_array($params['databaseConfig'] ?? null)
+            ? $params['databaseConfig']
+            : (\is_array($agentCfg['databaseConfig'] ?? null) ? $agentCfg['databaseConfig'] : []);
+        $dbTargets = $rawDbCfg !== [] ? LogAnonymizer::extractDatabaseTargets($rawDbCfg) : ['dbNames' => [], 'dbHosts' => [], 'secrets' => []];
+
+        $extraDbNames = \is_array($agentCfg['knownDbNames'] ?? null) ? $agentCfg['knownDbNames'] : [];
+        $extraDbHosts = \is_array($agentCfg['knownDbHosts'] ?? null) ? $agentCfg['knownDbHosts'] : [];
+        $extraSecrets = \is_array($agentCfg['knownSecrets'] ?? null) ? $agentCfg['knownSecrets'] : [];
+
+        $this->agentAnonymizer = new LogAnonymizer(
+            projectRoot: $projectRoot,
+            salt: (string) ($agentCfg['salt'] ?? $params['agentSalt'] ?? 'atom-agent-telemetry'),
+            relativePaths: (bool) ($agentCfg['relativePaths'] ?? $params['agentRelativePaths'] ?? true),
+            anonymizeSensitive: (bool) ($agentCfg['anonymizeSensitive'] ?? $params['agentAnonymizeSensitive'] ?? true),
+            knownDbNames: [...$dbTargets['dbNames'], ...$extraDbNames],
+            knownDbHosts: [...$dbTargets['dbHosts'], ...$extraDbHosts],
+            knownSecrets: [...$dbTargets['secrets'], ...$extraSecrets],
         );
-        $this->currentLogPath =
-            self::$LOG_ROOT_DIR .
-        self::filterFillName(
-            $this->nameLogFile
-        );
 
-        if (isset($params["autoLogStartStopConnection"]) && $params["autoLogStartStopConnection"] === true) {
-            // call a T4LOG looger;
-            $this->t4LOGLooger("START");
+        if (($params['autoLogStartStopConnection'] ?? false) === true) {
+            $this->t4LOGLooger('START');
         }
 
-        // run startScheme
-        $this->saveLog(self::PRIORITY_INFO, "", [], $this->startScheme);
+        $this->saveLog(self::PRIORITY_INFO, '', [], $this->startScheme);
+
+        if (($params['captureGlobalErrors'] ?? false) === true) {
+            $this->registerGlobalErrorHandler(
+                captureExceptions: true,
+                capturePhpErrors: true,
+                captureFatalShutdown: (bool) ($params['captureFatalShutdown'] ?? true),
+                chainPrevious: true,
+            );
+        }
     }
 
     /**
-     * @param int $priority
-     * @param string $message
-     * @return T4LOG
+     * Installs memory-safe global PHP error, uncaught Throwable, and fatal shutdown handlers backed by `WeakReference`.
+     *
+     * Holding only `WeakReference::create($this)` inside global PHP handler closures ensures `T4LOG` instances
+     * are never pinned in RAM after destruction and never leak across worker reloads or test runs.
      */
-    public function logT(int $priority, string $message)
+    public function registerGlobalErrorHandler(
+        bool $captureExceptions = true,
+        bool $capturePhpErrors = true,
+        bool $captureFatalShutdown = true,
+        bool $chainPrevious = true,
+    ): self {
+        $weakSelf = WeakReference::create($this);
+
+        if ($capturePhpErrors && !$this->errorHandlerInstalled) {
+            $previousErrorHandler = null;
+            $previousErrorHandler = \set_error_handler(
+                static function (int $severity, string $errMessage, string $errFile = '', int $errLine = 0) use ($weakSelf, &$previousErrorHandler, $chainPrevious): bool {
+                    $logger = $weakSelf->get();
+                    if ($logger !== null) {
+                        $logger->capturePhpError($severity, $errMessage, $errFile, $errLine);
+                    }
+
+                    if ($chainPrevious && \is_callable($previousErrorHandler)) {
+                        return (bool) $previousErrorHandler($severity, $errMessage, $errFile, $errLine);
+                    }
+
+                    return false;
+                },
+            );
+            $this->errorHandlerInstalled = true;
+        }
+
+        if ($captureExceptions && !$this->exceptionHandlerInstalled) {
+            $previousExceptionHandler = null;
+            $previousExceptionHandler = \set_exception_handler(
+                static function (Throwable $throwable) use ($weakSelf, &$previousExceptionHandler, $chainPrevious): void {
+                    $logger = $weakSelf->get();
+                    if ($logger !== null) {
+                        $logger->captureThrowable($throwable, 'uncaught_exception');
+                    }
+
+                    if ($chainPrevious && \is_callable($previousExceptionHandler)) {
+                        $previousExceptionHandler($throwable);
+                        return;
+                    }
+
+                    if (isset(\Atom\Atom::$app, \Atom\Atom::$app->response)) {
+                        if (\Atom\Atom::$app->response->getStatusCode() < 400) {
+                            \Atom\Atom::$app->response->statusCode(500, $throwable::class);
+                        }
+                    } elseif (\PHP_SAPI !== 'cli' && \PHP_SAPI !== 'phpdbg' && !\headers_sent()) {
+                        $sapiCode = \http_response_code();
+                        if (!\is_int($sapiCode) || $sapiCode < 400) {
+                            \http_response_code(500);
+                        }
+                    }
+                },
+            );
+            $this->exceptionHandlerInstalled = true;
+        }
+
+        if ($captureFatalShutdown) {
+            self::$activeFatalLoggerRef = $weakSelf;
+            if (!self::$shutdownDispatcherInstalled) {
+                self::$shutdownDispatcherInstalled = true;
+                \register_shutdown_function(static function (): void {
+                    $logger = self::$activeFatalLoggerRef?->get();
+                    if ($logger !== null) {
+                        $logger->captureFatalShutdown();
+                    }
+                });
+            }
+        }
+
+        return $this;
+    }
+
+    /**
+     * Restores PHP's previous error & exception handlers if registered by this `T4LOG` instance.
+     */
+    public function unregisterGlobalErrorHandler(): self
+    {
+        $this->releaseGlobalHandlersInternal();
+        return $this;
+    }
+
+    private function releaseGlobalHandlersInternal(): void
+    {
+        if ($this->errorHandlerInstalled) {
+            \restore_error_handler();
+            $this->errorHandlerInstalled = false;
+        }
+
+        if ($this->exceptionHandlerInstalled) {
+            \restore_exception_handler();
+            $this->exceptionHandlerInstalled = false;
+        }
+
+        if (self::$activeFatalLoggerRef !== null && self::$activeFatalLoggerRef->get() === $this) {
+            self::$activeFatalLoggerRef = null;
+        }
+    }
+
+    public function isGlobalErrorHandlerRegistered(): bool
+    {
+        return $this->errorHandlerInstalled || $this->exceptionHandlerInstalled;
+    }
+
+    /**
+     * Captures any `Throwable` (uncaught, HTTP kernel exception, async fiber/coroutine error, or cron job failure),
+     * persists it into `T4LOG`, and streams a memory-safe `GlobalErrorEvent` to subscribed tools.
+     *
+     * @param array<string, mixed> $context
+     */
+    public function captureThrowable(
+        Throwable $throwable,
+        string $source = 'uncaught',
+        array $context = [],
+    ): GlobalErrorEvent {
+        $priority = $throwable instanceof \Error ? self::PRIORITY_CRIT : self::PRIORITY_ERR;
+        $event = GlobalErrorEvent::fromThrowable(
+            throwable: $throwable,
+            priority: $priority,
+            source: $source,
+            context: $context,
+            maxFrames: $this->maxTraceFrames,
+            maxStringBytes: $this->maxTraceMessageBytes,
+        );
+
+        $formattedMessage = \sprintf(
+            '[GLOBAL_EXCEPTION:%s] %s: %s in %s:%d',
+            $source,
+            $event->exceptionClass,
+            $event->message,
+            $event->file,
+            $event->line,
+        );
+
+        $this->recordAndDispatchGlobalError($event, $formattedMessage);
+
+        return $event;
+    }
+
+    /**
+     * Captures a PHP runtime warning/notice/error/deprecation, persists it into `T4LOG`,
+     * and notifies subscribed trace tools without accumulating error history in RAM.
+     *
+     * @param array<string, mixed> $context
+     */
+    public function capturePhpError(
+        int $severity,
+        string $message,
+        string $file = '',
+        int $line = 0,
+        array $context = [],
+        bool $respectErrorReporting = true,
+    ): ?GlobalErrorEvent {
+        if ($respectErrorReporting && !(\error_reporting() & $severity) && !($severity & self::FATAL_ERROR_MASK)) {
+            return null;
+        }
+
+        $priority = self::mapPhpSeverityToPriority($severity);
+        $event = GlobalErrorEvent::fromPhpError(
+            severity: $severity,
+            message: $message,
+            file: $file,
+            line: $line,
+            priority: $priority,
+            kind: GlobalErrorEvent::KIND_PHP_ERROR,
+            source: 'php_error',
+            context: $context,
+            maxFrames: \min(8, $this->maxTraceFrames),
+            maxStringBytes: $this->maxTraceMessageBytes,
+        );
+
+        $formattedMessage = \sprintf(
+            '[GLOBAL_PHP_ERROR:%s] %s in %s:%d',
+            $event->exceptionClass,
+            $event->message,
+            $event->file,
+            $event->line,
+        );
+
+        $this->recordAndDispatchGlobalError($event, $formattedMessage);
+
+        return $event;
+    }
+
+    /**
+     * Inspects `error_get_last()` (or an explicitly supplied error record) during shutdown,
+     * deduplicating fatal errors so kernel shutdown + logger shutdown never double-write.
+     *
+     * @param array{type?: int, message?: string, file?: string, line?: int}|null $lastError
+     */
+    public function captureFatalShutdown(?array $lastError = null): ?GlobalErrorEvent
+    {
+        $error = $lastError ?? \error_get_last();
+        if (!\is_array($error) || !isset($error['type'])) {
+            return null;
+        }
+
+        $severity = (int) $error['type'];
+        if (!($severity & self::FATAL_ERROR_MASK)) {
+            return null;
+        }
+
+        $errMessage = (string) ($error['message'] ?? 'Fatal PHP shutdown error');
+        $errFile = (string) ($error['file'] ?? '[unknown]');
+        $errLine = (int) ($error['line'] ?? 0);
+
+        $signature = \hash('xxh3', "{$severity}|{$errFile}|{$errLine}|{$errMessage}");
+        if ($this->lastCapturedFatalHash === $signature) {
+            return null;
+        }
+        $this->lastCapturedFatalHash = $signature;
+
+        $event = GlobalErrorEvent::fromPhpError(
+            severity: $severity,
+            message: $errMessage,
+            file: $errFile,
+            line: $errLine,
+            priority: self::PRIORITY_EMERG,
+            kind: GlobalErrorEvent::KIND_FATAL_SHUTDOWN,
+            source: 'shutdown',
+            context: [],
+            maxFrames: 0,
+            maxStringBytes: $this->maxTraceMessageBytes,
+        );
+
+        $formattedMessage = \sprintf(
+            '[GLOBAL_FATAL_SHUTDOWN:%s] %s in %s:%d',
+            $event->exceptionClass,
+            $event->message,
+            $event->file,
+            $event->line,
+        );
+
+        $this->recordAndDispatchGlobalError($event, $formattedMessage);
+
+        return $event;
+    }
+
+    /**
+     * Attaches an external tool or request-scoped observer using a zero-leak `\WeakMap`.
+     *
+     * When `$owner` goes out of scope (e.g., at the end of a request or coroutine), PHP's GC
+     * automatically frees the entry with zero manual cleanup and zero memory growth.
+     *
+     * @param LogTraceObserverInterface|callable(LogTraceEvent): void $observer
+     */
+    public function attachTraceObserver(object $owner, LogTraceObserverInterface|callable $observer): self
+    {
+        $this->weakObservers[$owner] = $observer instanceof LogTraceObserverInterface
+            ? $observer
+            : Closure::fromCallable($observer);
+
+        return $this;
+    }
+
+    /**
+     * Explicitly detaches an object-owned observer from the `WeakMap`.
+     */
+    public function detachTraceObserver(object $owner): self
+    {
+        unset($this->weakObservers[$owner]);
+
+        return $this;
+    }
+
+    /**
+     * Subscribes a named callback to receive `GlobalErrorEvent` inline (`O(1)` memory, bounded listener slots).
+     *
+     * @param callable(GlobalErrorEvent): void $listener
+     */
+    public function onGlobalError(string $listenerId, callable $listener): self
+    {
+        $key = \trim($listenerId);
+        if ($key === '') {
+            return $this;
+        }
+
+        if (!isset($this->errorListeners[$key]) && \count($this->errorListeners) >= $this->maxTraceListeners) {
+            $firstKey = \array_key_first($this->errorListeners);
+            if ($firstKey !== null) {
+                unset($this->errorListeners[$firstKey]);
+            }
+        }
+
+        $this->errorListeners[$key] = Closure::fromCallable($listener);
+
+        return $this;
+    }
+
+    public function offGlobalError(string $listenerId): self
+    {
+        unset($this->errorListeners[\trim($listenerId)]);
+
+        return $this;
+    }
+
+    /**
+     * Subscribes a named callback to receive `LogTraceEvent` inline (`O(1)` memory, bounded listener slots).
+     *
+     * @param callable(LogTraceEvent): void $listener
+     */
+    public function onLogTrace(string $listenerId, callable $listener): self
+    {
+        $key = \trim($listenerId);
+        if ($key === '') {
+            return $this;
+        }
+
+        if (!isset($this->traceListeners[$key]) && \count($this->traceListeners) >= $this->maxTraceListeners) {
+            $firstKey = \array_key_first($this->traceListeners);
+            if ($firstKey !== null) {
+                unset($this->traceListeners[$firstKey]);
+            }
+        }
+
+        $this->traceListeners[$key] = Closure::fromCallable($listener);
+
+        return $this;
+    }
+
+    public function offLogTrace(string $listenerId): self
+    {
+        unset($this->traceListeners[\trim($listenerId)]);
+
+        return $this;
+    }
+
+    /**
+     * Clears all named global-error and log-trace listeners.
+     */
+    public function clearTraceListeners(): self
+    {
+        $this->errorListeners = [];
+        $this->traceListeners = [];
+        $this->weakObservers = new WeakMap();
+
+        return $this;
+    }
+
+    /**
+     * Returns current listener counts for diagnostics and memory leak verification.
+     *
+     * @return array{errorListeners: int, traceListeners: int, weakObservers: int}
+     */
+    public function activeListenerCounts(): array
+    {
+        return [
+            'errorListeners' => \count($this->errorListeners),
+            'traceListeners' => \count($this->traceListeners),
+            'weakObservers' => \count($this->weakObservers),
+        ];
+    }
+
+    public function isAgentLogEnabled(): bool
+    {
+        return $this->agentLogEnabled;
+    }
+
+    public function getCurrentLogPath(): string
+    {
+        return $this->currentLogPath;
+    }
+
+    public function getCurrentDevLogPath(): string
+    {
+        return $this->currentDevLogPath;
+    }
+
+    public function getCurrentAgentLogPath(): string
+    {
+        return $this->currentAgentLogPath;
+    }
+
+    public function getAgentAnonymizer(): LogAnonymizer
+    {
+        if ($this->agentAnonymizer === null) {
+            $root = \realpath(__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..')
+                ?: (__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..');
+            $this->agentAnonymizer = new LogAnonymizer($root);
+        }
+
+        return $this->agentAnonymizer;
+    }
+
+    /**
+     * Enables or reconfigures separate agent-ready anonymized logs with relative project paths.
+     *
+     * @param array<string, mixed> $databaseConfig
+     */
+    public function configureAgentLog(
+        bool $enabled,
+        ?string $projectRoot = null,
+        bool $relativePaths = true,
+        bool $anonymizeSensitive = true,
+        #[SensitiveParameter]
+        string $salt = 'atom-agent-telemetry',
+        string $format = 'jsonl',
+        #[SensitiveParameter]
+        array $databaseConfig = [],
+    ): self {
+        $this->agentLogEnabled = $enabled;
+        $this->agentLogFormat = \strtolower(\trim($format)) === 'text' ? 'text' : 'jsonl';
+
+        $resolvedProjectRoot = $projectRoot
+            ?? (\realpath(__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..')
+                ?: (__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..'));
+
+        $dbTargets = $databaseConfig !== []
+            ? LogAnonymizer::extractDatabaseTargets($databaseConfig)
+            : ['dbNames' => [], 'dbHosts' => [], 'secrets' => []];
+
+        $this->agentAnonymizer = new LogAnonymizer(
+            projectRoot: $resolvedProjectRoot,
+            salt: $salt,
+            relativePaths: $relativePaths,
+            anonymizeSensitive: $anonymizeSensitive,
+            knownDbNames: $dbTargets['dbNames'],
+            knownDbHosts: $dbTargets['dbHosts'],
+            knownSecrets: $dbTargets['secrets'],
+        );
+
+        $resolvedRootDir = \rtrim((string) $this->paramParse(self::$LOG_ROOT_DIR), '/\\') . \DIRECTORY_SEPARATOR;
+        $scheme = $this->agentLogFormat === 'text' ? '{{date_file}}_agent.log' : '{{date_file}}_agent.jsonl';
+        $this->nameLogFileAgent = (string) $this->paramParse($scheme);
+        $this->currentAgentLogPath = $resolvedRootDir
+            . $this->agentLogSubDir
+            . \DIRECTORY_SEPARATOR
+            . $this->filterFillName($this->nameLogFileAgent);
+
+        return $this;
+    }
+
+    public static function mapPhpSeverityToPriority(int $severity): int
+    {
+        return match (true) {
+            (bool) ($severity & self::FATAL_ERROR_MASK) => self::PRIORITY_CRIT,
+            (bool) ($severity & (\E_USER_ERROR | \E_RECOVERABLE_ERROR)) => self::PRIORITY_ERR,
+            (bool) ($severity & (\E_WARNING | \E_USER_WARNING)) => self::PRIORITY_WARNING,
+            (bool) ($severity & (\E_NOTICE | \E_USER_NOTICE | \E_DEPRECATED | \E_USER_DEPRECATED)) => self::PRIORITY_NOTICE,
+            default => self::PRIORITY_ERR,
+        };
+    }
+
+    public function logT(int $priority, string $message): self
     {
         $this->on($priority, $message);
         return $this;
     }
+
     /**
-     * @param int $priority
-     * @param string $message
-     * @param mixed[] $context
+     * @param array<string, mixed> $context
      */
-    public function on($priority, string $message, array $context = []): void
+    public function on(int $priority, string|Stringable $message, array $context = []): void
     {
-        $this->saveLog($priority, $message, $context);
+        $msg = (string) $message;
+        $this->saveLog($priority, $msg, $context);
+        $this->emitTraceIfSubscribed($priority, $msg, $context, null);
     }
 
     /**
-     * Logs with an arbitrary level.
-     *
-     * @param int $level
-     * @param string $message
-     * @param mixed[] $context
-     *
+     * @param array<string, mixed> $context
      */
-    public function log($level, string|\Stringable $message, array $context = []): void
+    #[Override]
+    public function log($level, string|Stringable $message, array $context = []): void
     {
-        $this->on(self::PRIORITY_NORMAL, $message, $context);
+        $mappedPriority = \is_int($level) && $this->validatePriority($level)
+            ? $level
+            : match (\strtolower((string) $level)) {
+                'emergency', 'emerg' => self::PRIORITY_EMERG,
+                'alert' => self::PRIORITY_ALERT,
+                'critical', 'crit' => self::PRIORITY_CRIT,
+                'error', 'err' => self::PRIORITY_ERR,
+                'warning', 'warn' => self::PRIORITY_WARNING,
+                'info' => self::PRIORITY_INFO,
+                'debug' => self::PRIORITY_DEBUG,
+                default => self::PRIORITY_NORMAL,
+            };
+
+        $this->on($mappedPriority, $message, $context);
     }
+
     /**
-     * Logs with an arbitrary level.
-     *
-     * @param string $message
-     * @param mixed[] $context
-     *
+     * @param array<string, mixed> $context
      */
-    public function info(string|\Stringable $message, array $context = []): void
+    #[Override]
+    public function info(string|Stringable $message, array $context = []): void
     {
         $this->on(self::PRIORITY_INFO, $message, $context);
     }
+
     /**
-     * Logs with an arbitrary level.
-     *
-     * @param string $message
-     * @param mixed[] $context
-     *
+     * @param array<string, mixed> $context
      */
-    public function error(string|\Stringable $message, array $context = []): void
+    #[Override]
+    public function error(string|Stringable $message, array $context = []): void
     {
         $this->on(self::PRIORITY_ERR, $message, $context);
     }
-    /**
-     * Logs with an arbitrary level.
-     *
-     * @param int $facility
-     * @param string $message
-     * @param mixed[] $context
-     *
-     * The `facility` argument is used to specify what type of program is logging the message.
-     * This lets the configuration file specify that messages from different facilities will be handled differently.
-     * Must be one of the following constants:
-     * - `LOG_AUTH`
-     * - `LOG_AUTHPRIV`
-     * - `LOG_CRON`
-     * - `LOG_DAEMON`
-     * - `LOG_KERN`
-     * - `LOG_LOCAL[0-7]`
-     * - `LOG_LPR`
-     * - `LOG_MAIL`
-     * - `LOG_NEWS`
-     * - `LOG_SYSLOG`
-     * - `LOG_USER`
-     * - `LOG_UUCP` Note : This parameter is ignored on Windows.
-     *
-     */
-    public function sys(int $facility, string|\Stringable $message, array $context = []): void
-    {
 
-        if (!$this->systemLog && \is_bool($this->systemLog)) {
-            $this->systemLogSocket = openlog($this->message, LOG_ODELAY | LOG_CONS | LOG_PID, $facility);
+    /**
+     * @param array<string, mixed> $context
+     */
+    public function sys(int $facility, string|Stringable $message, array $context = []): void
+    {
+        if ($this->systemLog === false) {
+            $this->systemLogOpened = \openlog($this->message, \LOG_ODELAY | \LOG_CONS | \LOG_PID, $facility);
         }
 
-        $this->saveLog($facility, $message, $context, nativeSystemLog: true);
+        $this->saveLog($facility, (string) $message, $context, nativeSystemLog: true);
     }
+
     /**
-     * Logs with an arbitrary level.
-     *
-     * @param string $message
-     * @param mixed[] $context
-     *
+     * @param array<string, mixed> $context
      */
-    public function debug(string|\Stringable $message, array $context = []): void
+    #[Override]
+    public function debug(string|Stringable $message, array $context = []): void
     {
         $this->on(self::PRIORITY_DEBUG, $message, $context);
     }
+
     /**
-     * Logs with an arbitrary level.
-     *
-     * @param string $message
-     * @param mixed[] $context
-     *
+     * @param array<string, mixed> $context
      */
-    public function emergency(string|\Stringable $message, array $context = []): void
+    #[Override]
+    public function emergency(string|Stringable $message, array $context = []): void
     {
         $this->on(self::PRIORITY_EMERG, $message, $context);
     }
+
     /**
-     * Logs with an arbitrary level.
-     *
-     * @param string $message
-     * @param mixed[] $context
-     *
+     * @param array<string, mixed> $context
      */
-    public function emerg(string|\Stringable $message, array $context = []): void
+    public function emerg(string|Stringable $message, array $context = []): void
     {
         $this->emergency($message, $context);
     }
+
     /**
-     * Logs with an arbitrary level.
-     *
-     * @param string $message
-     * @param mixed[] $context
-     *
+     * @param array<string, mixed> $context
      */
-    public function alert(string|\Stringable $message, array $context = []): void
+    #[Override]
+    public function alert(string|Stringable $message, array $context = []): void
     {
         $this->on(self::PRIORITY_ALERT, $message, $context);
     }
+
     /**
-     * Logs with an arbitrary level.
-     *
-     * @param string $message
-     * @param mixed[] $context
-     *
+     * @param array<string, mixed> $context
      */
-    public function critical(string|\Stringable $message, array $context = []): void
+    #[Override]
+    public function critical(string|Stringable $message, array $context = []): void
     {
         $this->on(self::PRIORITY_CRIT, $message, $context);
     }
+
     /**
-     * Logs with an arbitrary level.
-     *
-     * @param string $message
-     * @param mixed[] $context
-     *
+     * @param array<string, mixed> $context
      */
-    public function crit(string|\Stringable $message, array $context = []): void
+    public function crit(string|Stringable $message, array $context = []): void
     {
         $this->critical($message, $context);
     }
+
     /**
-     * Logs with an arbitrary level.
-     *
-     * @param string $message
-     * @param mixed[] $context
-     *
+     * @param array<string, mixed> $context
      */
-    public function err(string|\Stringable $message, array $context = []): void
+    public function err(string|Stringable $message, array $context = []): void
     {
         $this->error($message, $context);
     }
+
     /**
-     * Logs with an arbitrary level.
-     *
-     * @param string $message
-     * @param mixed[] $context
-     *
+     * @param array<string, mixed> $context
      */
-    public function warning(string|\Stringable $message, array $context = []): void
+    #[Override]
+    public function warning(string|Stringable $message, array $context = []): void
     {
         $this->on(self::PRIORITY_WARNING, $message, $context);
     }
+
     /**
-     * Logs with an arbitrary level.
-     *
-     * @param string $message
-     * @param mixed[] $context
-     *
+     * @param array<string, mixed> $context
      */
-    public function notice(string|\Stringable $message, array $context = []): void
+    #[Override]
+    public function notice(string|Stringable $message, array $context = []): void
     {
         $this->on(self::PRIORITY_NOTICE, $message, $context);
     }
+
     /**
-     * Logs with an arbitrary level.
-     *
-     * @param string $message
-     * @param mixed[] $context
-     *
+     * @param array<string, mixed> $context
      */
-    public function dev(string|\Stringable $message, array $context = []): void
+    public function dev(string|Stringable $message, array $context = []): void
     {
         $this->on(self::PRIORITY_DEV, $message, $context);
     }
 
+    private function recordAndDispatchGlobalError(GlobalErrorEvent $event, string $formattedMessage): void
+    {
+        $this->saveLog($event->priority, $formattedMessage, $event->toArray());
+
+        if (!$this->traceEventsEnabled || $this->dispatchingTrace) {
+            return;
+        }
+
+        $hasErrorListeners = $this->errorListeners !== [];
+        $hasTraceListeners = $this->traceListeners !== [];
+        $hasWeakObservers = \count($this->weakObservers) > 0;
+
+        if (!$hasErrorListeners && !$hasTraceListeners && !$hasWeakObservers) {
+            return;
+        }
+
+        $this->dispatchingTrace = true;
+        try {
+            foreach ($this->errorListeners as $listener) {
+                try {
+                    $listener($event);
+                } catch (Throwable) {
+                    // Never allow an observer failure to cascade or crash error logging
+                }
+            }
+
+            $traceEvent = null;
+            if ($hasTraceListeners || $hasWeakObservers) {
+                $levelName = $this->validatePriority($event->priority) ? $this->priorityParse($event->priority) : 'ERR';
+                $traceEvent = new LogTraceEvent(
+                    priority: $event->priority,
+                    level: $levelName,
+                    message: $formattedMessage,
+                    occurredAt: $event->occurredAt,
+                    context: $event->context,
+                    error: $event,
+                );
+            }
+
+            if ($traceEvent !== null) {
+                foreach ($this->traceListeners as $listener) {
+                    try {
+                        $listener($traceEvent);
+                    } catch (Throwable) {
+                        // Isolated listener execution
+                    }
+                }
+
+                foreach ($this->weakObservers as $observer) {
+                    try {
+                        if ($observer instanceof LogTraceObserverInterface) {
+                            $observer->onGlobalError($event);
+                            $observer->onLogTrace($traceEvent);
+                        } else {
+                            $observer($traceEvent);
+                        }
+                    } catch (Throwable) {
+                        // Isolated weak observer execution
+                    }
+                }
+            }
+        } finally {
+            $this->dispatchingTrace = false;
+        }
+    }
+
+    /**
+     * Fast-path `O(1)` check: allocates a transient `LogTraceEvent` ONLY when at least one tool is listening!
+     *
+     * @param array<string, mixed> $context
+     */
+    private function emitTraceIfSubscribed(
+        int $priority,
+        string $message,
+        array $context,
+        ?GlobalErrorEvent $error,
+    ): void {
+        if (!$this->traceEventsEnabled || $this->dispatchingTrace) {
+            return;
+        }
+
+        $hasTraceListeners = $this->traceListeners !== [];
+        $hasWeakObservers = \count($this->weakObservers) > 0;
+
+        if (!$hasTraceListeners && !$hasWeakObservers) {
+            return;
+        }
+
+        $this->dispatchingTrace = true;
+        try {
+            $levelName = $this->validatePriority($priority) ? $this->priorityParse($priority) : 'INFO';
+            $traceEvent = new LogTraceEvent(
+                priority: $priority,
+                level: $levelName,
+                message: GlobalErrorEvent::truncate($message, $this->maxTraceMessageBytes),
+                occurredAt: \gmdate(\DATE_ATOM),
+                context: GlobalErrorEvent::sanitizeContext($context, $this->maxTraceMessageBytes),
+                error: $error,
+            );
+
+            foreach ($this->traceListeners as $listener) {
+                try {
+                    $listener($traceEvent);
+                } catch (Throwable) {
+                    // Isolated listener execution
+                }
+            }
+
+            foreach ($this->weakObservers as $observer) {
+                try {
+                    if ($observer instanceof LogTraceObserverInterface) {
+                        $observer->onLogTrace($traceEvent);
+                    } else {
+                        $observer($traceEvent);
+                    }
+                } catch (Throwable) {
+                    // Isolated weak observer execution
+                }
+            }
+        } finally {
+            $this->dispatchingTrace = false;
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $context
+     */
     protected function saveLog(
         int $priority,
         string $message,
         array $context = [],
         ?string $scheme = null,
         ?bool $stering = null,
-        bool $nativeSystemLog = false
+        bool $nativeSystemLog = false,
     ): bool {
+        if ($this->driverMode === 'null' && $priority !== self::PRIORITY_EMERG) {
+            return true;
+        }
 
         try {
-            $schemes = $scheme === null ? $this->logScheme : $scheme;
+            $template = $scheme ?? $this->logScheme;
+            $rendered = $this->paramParse($template, $priority, $message);
 
-            $scheme = $this->paramParse($schemes, $priority, $message);
-
-            if ($scheme === false) {
-                throw new ErrorException("paramParse method return false", 1);
+            if (!\is_string($rendered)) {
+                throw new ErrorException('paramParse method return false', 1);
             }
 
-            $scheme = self::contextParse($scheme, $context);
+            $rendered = $this->contextParse($rendered, $context);
 
-            $path = !\is_bool($stering) ? $this->currentLogPath : $this->currentDevLogPath;
-            // The path was already filtered in the constructor, but we'll leave it or remove it?
-            // Since it was already filtered in the constructor when assigning currentLogPath, we don't need to filter it again, but just in case:
-            $path = $this->filterFillName($path);
-
-            if ($nativeSystemLog && \is_string($this->systemLog)) {
-                if (!self::validatePriority($priority)) {
-                    throw new TypeError("Priority type is not valid", 1);
+            if ($this->driverMode === 'stdout') {
+                if (\defined('STDOUT') && \is_resource(\STDOUT)) {
+                    \fwrite(\STDOUT, $rendered . \PHP_EOL);
                 }
-
-                \syslog($priority, "$scheme");
-
+                if ($this->agentLogEnabled) {
+                    $this->writeAgentLogEntry($priority, $message, $context, $scheme, $stering);
+                }
                 return true;
             }
 
-            // Ensure directory exists
-            $dir = dirname($path);
-            if (!is_dir($dir)) {
-                @mkdir($dir, 0777, true);
+            $path = !\is_bool($stering) ? $this->currentLogPath : $this->currentDevLogPath;
+            $path = $this->filterFillName($path);
+
+            if (($nativeSystemLog && \is_string($this->systemLog)) || $this->driverMode === 'native') {
+                if (!$this->validatePriority($priority)) {
+                    throw new TypeError('Priority type is not valid', 1);
+                }
+
+                \syslog($priority, $rendered);
+                if ($this->agentLogEnabled) {
+                    $this->writeAgentLogEntry($priority, $message, $context, $scheme, $stering);
+                }
+                return true;
             }
 
-            // TODO dodać zapisaywanie logów na raz w register_shutdown_function
-            $save = file_put_contents($path, $scheme . PHP_EOL, FILE_APPEND);
+            $dir = \dirname($path);
+            if (!\is_dir($dir) && !\mkdir($dir, 0750, true) && !\is_dir($dir)) {
+                return false;
+            }
 
-            if ($save === false) {
-                throw new ErrorException("file_put_contents method return false", 1);
+            $written = \file_put_contents($path, $rendered . \PHP_EOL, \FILE_APPEND | \LOCK_EX);
+            if ($written === false) {
+                throw new ErrorException('file_put_contents method return false', 1);
+            }
+
+            if ($this->agentLogEnabled) {
+                $this->writeAgentLogEntry($priority, $message, $context, $scheme, $stering);
             }
 
             return true;
-        } catch (\Throwable $th) {
+        } catch (Throwable) {
             return false;
         }
     }
 
-    protected function paramParse($log, int|null $priority = null, string|null $message = null): string|bool
+    /**
+     * Writes an isolated, relative-path, anonymized log record into `runtime/log/agent/`
+     * without altering or replacing standard operational logs.
+     *
+     * @param array<string, mixed> $context
+     */
+    private function writeAgentLogEntry(
+        int $priority,
+        string $message,
+        array $context,
+        ?string $scheme,
+        ?bool $stering,
+    ): void {
+        $isLifecycleBanner = $scheme === $this->startScheme
+            || $scheme === $this->stopScheme
+            || \is_bool($stering);
+
+        if ($isLifecycleBanner && !$this->agentIncludeLifecycle) {
+            return;
+        }
+
+        $agentPath = $this->filterFillName($this->currentAgentLogPath);
+        if ($agentPath === '') {
+            return;
+        }
+
+        $anonymizer = $this->getAgentAnonymizer();
+
+        $callerFile = \is_string($context['file'] ?? null) ? $context['file'] : '';
+        $callerLine = \is_int($context['line'] ?? null) ? $context['line'] : 0;
+
+        if ($callerFile === '') {
+            $frames = \debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, 6);
+            foreach ($frames as $frame) {
+                $frameFile = (string) ($frame['file'] ?? '');
+                if ($frameFile !== '' && $frameFile !== __FILE__) {
+                    $callerFile = $frameFile;
+                    $callerLine = (int) ($frame['line'] ?? 0);
+                    break;
+                }
+            }
+        }
+
+        $relativeFile = $callerFile !== '' ? $anonymizer->normalizePath($callerFile) : 'unknown';
+        $cleanMessage = $anonymizer->sanitizeText($message !== '' ? $message : $this->message);
+        $cleanContext = $context !== [] ? $anonymizer->sanitizeContext($context) : [];
+        $level = $this->validatePriority($priority) ? $this->priorityParse($priority) : 'INFO';
+        $rawIp = \is_string($context['ip'] ?? null) ? $context['ip'] : '127.0.0.1';
+        $anonIp = $anonymizer->anonymizeIp($rawIp);
+        $timestamp = \gmdate(\DATE_ATOM);
+
+        if ($this->agentLogFormat === 'text') {
+            $ctxJson = $cleanContext !== []
+                ? (' ' . $this->sepparator . ' ' . (\json_encode($cleanContext, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '{}'))
+                : '';
+            $line = \sprintf(
+                '%s %s [%s] %s %s %s::%d |%s|%s',
+                $timestamp,
+                $this->sepparator,
+                $level,
+                $cleanMessage,
+                $this->sepparator,
+                $relativeFile,
+                $callerLine,
+                $anonIp,
+                $ctxJson,
+            );
+        } else {
+            $record = [
+                'ts' => $timestamp,
+                'level' => $level,
+                'priority' => $priority,
+                'message' => $cleanMessage,
+                'file' => $relativeFile,
+                'line' => $callerLine,
+                'ip' => $anonIp,
+                'php' => \PHP_VERSION,
+                'osFamily' => \PHP_OS_FAMILY,
+            ];
+            if ($cleanContext !== []) {
+                $record['context'] = $cleanContext;
+            }
+            $line = \json_encode($record, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '{}';
+        }
+
+        $agentDir = \dirname($agentPath);
+        if (!\is_dir($agentDir) && !\mkdir($agentDir, 0750, true) && !\is_dir($agentDir)) {
+            return;
+        }
+
+        $written = \file_put_contents($agentPath, $line . \PHP_EOL, \FILE_APPEND | \LOCK_EX);
+        if ($written === false) {
+            return;
+        }
+    }
+
+    protected function paramParse(string $log, ?int $priority = null, ?string $message = null): string|bool
     {
         try {
-            $debugTrace = \count(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 3)) > 2 ?
-                        debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 3)[2] :
-                        debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 3)[1];
-            $paramTry = str_replace(
+            $needsTrace = \str_contains($log, '{{function}}')
+                || \str_contains($log, '{{line}}')
+                || \str_contains($log, '{{file}}')
+                || \str_contains($log, '{{class}}');
+
+            $debugTrace = ['function' => 'main', 'line' => 'null', 'file' => 'null', 'class' => 'null'];
+            if ($needsTrace) {
+                $frames = \debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, 4);
+                $frame = $frames[2] ?? ($frames[1] ?? []);
+                $debugTrace = [
+                    'function' => (string) ($frame['function'] ?? 'main'),
+                    'line' => (string) ($frame['line'] ?? 'null'),
+                    'file' => (string) ($frame['file'] ?? 'null'),
+                    'class' => (string) ($frame['class'] ?? 'null'),
+                ];
+            }
+
+            $serverJson = \str_contains($log, '{{server}}')
+                ? (\json_encode(self::redactMap($_SERVER), \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '[]')
+                : '[]';
+
+            $headersJson = (\str_contains($log, '{{getallheaders}}') && \PHP_SAPI !== 'cli' && \function_exists('getallheaders'))
+                ? (\json_encode(self::redactMap((array) \getallheaders()), \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '[]')
+                : '[]';
+
+            return \str_replace(
                 [
                     '{{datetime}}',
                     '{{sepparator}}',
@@ -471,7 +1210,6 @@ class T4LOG implements LoggerInterface
                     '{{pear_extension_dir}}',
                     '{{php_libdir}}',
                     '{{php_sysconfdir}}',
-                    '{{php_datadir}}',
                     '{{php_localstatedir}}',
                     '{{php_config_file_path}}',
                     '{{pid}}',
@@ -479,116 +1217,136 @@ class T4LOG implements LoggerInterface
                     '{{uid}}',
                     '{{node}}',
                     '{{server}}',
-                    "{{getallheaders}}",
-                    "{{ip}}",
-                    "{{date}}",
-                    "{{timezone}}",
-                    "{{DIRECTORY_SEPARATOR}}",
-                    "{{date_file}}",
+                    '{{getallheaders}}',
+                    '{{ip}}',
+                    '{{date}}',
+                    '{{timezone}}',
+                    '{{DIRECTORY_SEPARATOR}}',
+                    '{{date_file}}',
                 ],
                 [
-                    date($this->datetime),
+                    \date($this->datetime),
                     $this->sepparator,
                     $this->after,
                     $this->before,
-                    $message === null ? $this->message : $message,
-                    $debugTrace["function"],
-                    \array_key_exists("line", $debugTrace) ? $debugTrace["line"] : "null",
-                    \array_key_exists("file", $debugTrace) ? $debugTrace["file"] : "null",
-                    \array_key_exists("class", $debugTrace) ? $debugTrace["class"] : "null",
-                    phpversion(),
-                    get_current_user(),
-                    self::validatePriority($priority) ? $this->priorityParse($priority) : "unknown",
-                    PHP_OS,
-                    PHP_OS_FAMILY,
-                    PHP_SAPI,
-                    PHP_BINARY,
-                    PHP_PREFIX,
-                    PHP_DATADIR,
-                    PHP_EXTENSION_DIR,
-                    PHP_EXTRA_VERSION,
-                    PHP_SESSION_ACTIVE,
-                    PHP_RELEASE_VERSION,
-                    PHP_MAJOR_VERSION,
-                    PHP_MINOR_VERSION,
-                    PHP_VERSION_ID,
-                    DEFAULT_INCLUDE_PATH,
-                    PEAR_INSTALL_DIR,
-                    PEAR_EXTENSION_DIR,
-                    PHP_LIBDIR,
-                    PHP_SYSCONFDIR,
-                    PHP_DATADIR,
-                    PHP_LOCALSTATEDIR,
-                    PHP_CONFIG_FILE_PATH,
-                    getmypid(),
-                    getmygid(),
-                    getmyuid(),
-                    getmyinode(),
-                    json_encode($_SERVER),
-                    function_exists('getallheaders') ? json_encode(getallheaders()) : "[]",
-                    $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1',
-                    date("d_m_Y"),
-                    date_default_timezone_get(),
-                    DIRECTORY_SEPARATOR,
-                    $this->datetimeFile
+                    $message ?? $this->message,
+                    $debugTrace['function'],
+                    $debugTrace['line'],
+                    $debugTrace['file'],
+                    $debugTrace['class'],
+                    \PHP_VERSION,
+                    \get_current_user(),
+                    $this->validatePriority($priority) ? $this->priorityParse($priority) : 'unknown',
+                    \PHP_OS,
+                    \PHP_OS_FAMILY,
+                    \PHP_SAPI,
+                    \PHP_BINARY,
+                    \PHP_PREFIX,
+                    \PHP_DATADIR,
+                    \PHP_EXTENSION_DIR,
+                    \PHP_EXTRA_VERSION,
+                    (string) \PHP_SESSION_ACTIVE,
+                    (string) \PHP_RELEASE_VERSION,
+                    (string) \PHP_MAJOR_VERSION,
+                    (string) \PHP_MINOR_VERSION,
+                    (string) \PHP_VERSION_ID,
+                    \DEFAULT_INCLUDE_PATH,
+                    \PEAR_INSTALL_DIR,
+                    \PEAR_EXTENSION_DIR,
+                    \PHP_LIBDIR,
+                    \PHP_SYSCONFDIR,
+                    \PHP_LOCALSTATEDIR,
+                    \PHP_CONFIG_FILE_PATH,
+                    (string) (\getmypid() ?: 0),
+                    (string) (\getmygid() ?: 0),
+                    (string) (\getmyuid() ?: 0),
+                    (string) (\getmyinode() ?: 0),
+                    $serverJson,
+                    $headersJson,
+                    (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'),
+                    \date('d_m_Y'),
+                    \date_default_timezone_get(),
+                    \DIRECTORY_SEPARATOR,
+                    $this->datetimeFile,
                 ],
-                $log
+                $log,
             );
-
-            return $paramTry;
-        } catch (\Throwable $th) {
+        } catch (Throwable) {
             return false;
         }
     }
 
+    /**
+     * @param array<string, mixed>|object $context
+     */
     protected function contextParse(string $scheme, array|object $context): string
     {
-        if (empty($context)) {
+        if (\is_array($context) && $context === []) {
             return $scheme;
         }
 
-        $contextJsonEncode = json_encode($context);
+        $safeContext = \is_array($context) ? self::redactMap($context) : $context;
+        $contextJsonEncode = \json_encode($safeContext, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '{}';
 
         if (\is_object($context)) {
-            foreach ($context as $key => $value) {
-                $scheme = str_replace("{{{$key}}}", $value, $scheme);
+            foreach (\get_object_vars($context) as $key => $value) {
+                if (\is_scalar($value) || $value instanceof Stringable) {
+                    $scheme = \str_replace("{{{$key}}}", (string) $value, $scheme);
+                }
             }
         }
 
         return \sprintf('%s %s %s', $scheme, $this->sepparator, $contextJsonEncode);
     }
 
-    protected function priorityParse(?int $priority = null): string
+    /**
+     * @param array<int|string, mixed> $map
+     * @return array<int|string, mixed>
+     */
+    private static function redactMap(array $map): array
     {
-
-        if ($priority === null) {
-            $priority = $this->priority;
+        $sanitized = [];
+        foreach ($map as $key => $val) {
+            $lowKey = \strtolower((string) $key);
+            $isSensitive = \array_any(
+                self::SENSITIVE_TOKENS,
+                static fn(string $token): bool => \str_contains($lowKey, $token),
+            );
+            $sanitized[$key] = $isSensitive
+                ? '[REDACTED]'
+                : (\is_array($val)
+                    ? self::redactMap($val)
+                    : ($val instanceof Throwable
+                        ? \sprintf('[%s] %s (%s:%d)', $val::class, $val->getMessage(), $val->getFile(), $val->getLine())
+                        : $val));
         }
 
-        $returnPriorityTag = match ($priority) {
-            self::PRIORITY_EMERG => "EMERG",
-            self::PRIORITY_ALERT => "ALERT",
-            self::PRIORITY_CRIT => "CRIT",
-            self::PRIORITY_ERR => "ERR",
-            self::PRIORITY_WARNING => "WARNING",
-            self::PRIORITY_NOTICE => "NOTICE",
-            self::PRIORITY_INFO => "INFO",
-            self::PRIORITY_DEBUG => "DEBUG",
-            self::PRIORITY_DEV => "DEV",
-            default => throw new TypeError($priority . " is not found"),
-        };
+        return $sanitized;
+    }
 
-        return $returnPriorityTag;
+    protected function priorityParse(?int $priority = null): string
+    {
+        $target = $priority ?? $this->priority;
+
+        return match ($target) {
+            self::PRIORITY_EMERG => 'EMERG',
+            self::PRIORITY_ALERT => 'ALERT',
+            self::PRIORITY_CRIT => 'CRIT',
+            self::PRIORITY_ERR => 'ERR',
+            self::PRIORITY_WARNING => 'WARNING',
+            self::PRIORITY_NOTICE => 'NOTICE',
+            self::PRIORITY_INFO => 'INFO',
+            self::PRIORITY_DEBUG => 'DEBUG',
+            self::PRIORITY_DEV => 'DEV',
+            default => throw new TypeError($target . ' is not found'),
+        };
     }
 
     protected function validatePriority(?int $priority = null): bool
     {
+        $target = $priority ?? $this->priority;
 
-        if ($priority === null) {
-            $priority = $this->priority;
-        }
-
-        return \in_array($priority, [
+        return \in_array($target, [
             self::PRIORITY_EMERG,
             self::PRIORITY_ALERT,
             self::PRIORITY_CRIT,
@@ -598,169 +1356,108 @@ class T4LOG implements LoggerInterface
             self::PRIORITY_INFO,
             self::PRIORITY_DEBUG,
             self::PRIORITY_DEV,
-        ]);
+        ], true);
     }
 
     private function santanizeFileName(string $raw): string
     {
-        return str_replace(
-            [
-                "\x22", // "
-                "\x2A", // *
-                "\x2F", // /
-                "\x3A", // :
-                "\x3C", // <
-                "\x3E", // >
-                "\x3F", // ?
-                "\x5C", // \
-                "\x7C"  // |
-            ],
+        return \str_replace(
+            ["\x22", "\x2A", "\x2F", "\x3A", "\x3C", "\x3E", "\x3F", "\x5C", "\x7C"],
             '-',
-            $raw
+            $raw,
         );
     }
 
     /**
-     * Filters special characters from a file name or path.
-     *
-     * This function removes or replaces characters that are not safe for use in file systems.
-     * It's designed to prevent potential issues with file creation or access due to invalid characters.
-     *
-     * @param string $raw The input string (file name or path) to be filtered.
-     * @return string The filtered string, safe for use as a file name or path component.
+     * Strips ASCII control characters from file paths without corrupting Windows/UNC backslashes.
      */
     private function filterFillName(string $raw): string
     {
-        // Remove control characters (ASCII 0-31)
-        $raw = str_replace(
-            [
-            "\x00", "\x01", "\x02", "\x03", "\x04", "\x05", "\x06", "\x07", "\x08", "\x0B", "\x0C", "\x0E", "\x0F",
-            "\x10", "\x11", "\x12", "\x13", "\x14", "\x15", "\x16", "\x17", "\x18", "\x19", "\x1A", "\x1B", "\x1C",
-                "\x1D", "\x1E", "\x1F"
-            ],
-            '',
-            $raw
-        );
-
-        // Escape special characters that might be problematic in filesystems (if any remain)
-        return addslashes($raw);
+        return \preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F]/', '', $raw) ?? $raw;
     }
 
     /**
-     * @param array $params
-     * @return T4LOG
+     * @param array<string, mixed> $params
      */
-    public function setParams(array $params)
+    public function setParams(array $params): self
     {
+        if (\count($this->params) >= 64) {
+            \array_shift($this->params);
+        }
         $this->params[] = $params;
         return $this;
     }
 
-    /**
-     * @return mixed
-     */
-    public function getDatetime()
+    public function getDatetime(): string
     {
         return $this->datetime;
     }
 
-    /**
-     * @param mixed $datetime
-     * @return T4LOG
-     */
-    public function setDatetime($datetime): self
+    public function setDatetime(string $datetime): self
     {
         $this->datetime = $datetime;
         return $this;
     }
-    /**
-     * @return string
-     */
+
     public function getMessage(): string
     {
         return $this->message;
     }
 
-    /**
-     * @param string $message
-     * @return T4LOG
-     */
     public function setMessage(string $message): self
     {
         $this->message = $message;
         return $this;
     }
-    /**
-     * @param string $logScheme
-     * @return T4LOG
-     */
+
     public function setLogScheme(string $logScheme): self
     {
         $this->logScheme = $logScheme;
         return $this;
     }
-    /**
-     * @return string
-     */
+
     public function getLogScheme(): string
     {
         return $this->logScheme;
     }
-    /**
-     * @param string $stopScheme
-     * @return T4LOG
-     */
+
     public function setStopScheme(string $stopScheme): self
     {
         $this->stopScheme = $stopScheme;
         return $this;
     }
-    /**
-     * @param string $startScheme
-     * @return T4LOG
-     */
+
     public function setStartScheme(string $startScheme): self
     {
         $this->startScheme = $startScheme;
         return $this;
     }
 
-    /**
-     * Logs application start/stop events to the specified log file.
-     *
-     * @param string $EGV The event type, e.g., "START" or "STOP".
-     * @return bool True on success, false on failure.
-     */
-    private function t4LOGLooger(string $EGV): bool
+    private function t4LOGLooger(string $event): bool
     {
         return $this->saveLog(
             self::PRIORITY_INFO,
-            date(DATE_ATOM) . " - APLICATION is [$EGV]",
+            \date(\DATE_ATOM) . " - APLICATION is [{$event}]",
             [],
-            "{{message}} | {{php_version}}|{{os}}|{{os_family}}|::|{{system_user}}|{{pid}}|{{gid}}|{{uid}}|{{node}}",
-            true
+            '{{message}} | {{php_version}}|{{os}}|{{os_family}}|::|{{system_user}}|{{pid}}|{{gid}}|{{uid}}|{{node}}',
+            true,
         );
     }
 
     public function __destruct()
     {
-        // TODO poprawić zapisywanie logów na dysk przy użyciu register_shutdown_function i dodać opługę
-        // register_shutdown_function w klasie statycznej aby wszysstkie calbacki do niego się wykonywały
-        // przychowywać w tablicy i wykonywać przy wywołaniu register_shutdown_function
-        // run startScheme
-        $this->saveLog(self::PRIORITY_INFO, "", [], $this->stopScheme);
+        $this->releaseGlobalHandlersInternal();
+        $this->saveLog(self::PRIORITY_INFO, '', [], $this->stopScheme);
+        $this->t4LOGLooger('STOP');
 
-        // call a T4LOG looger;
-        $this->t4LOGLooger("STOP");
-
-        if ($this->systemLog !== false) {
-            unset($this->systemLogSocket);
-            closelog();
+        if ($this->systemLogOpened) {
+            $this->systemLogOpened = false;
+            \closelog();
         }
     }
 
     /**
-     * @return array
+     * @return list<array<string, mixed>>
      */
     public function getParams(): array
     {

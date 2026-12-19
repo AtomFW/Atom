@@ -2,245 +2,210 @@
 
 declare(strict_types=1);
 
-namespace Atom\Mail\Driver;
+namespace Atom\Component\Mail\Driver;
 
+use Atom\Component\Mail\Interface\MailerDriverInterface;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
+use SensitiveParameter;
 use Throwable;
-use Atom\Mail\MailerDriverInterface;
 
-// -------------------------
-// Symfony Mailer driver
-// -------------------------
-class SymfonyMailerDriver implements MailerDriverInterface
+/**
+ * Symfony Mailer-backed MailerDriverInterface implementation (optional `symfony/mailer` + `symfony/mime`).
+ *
+ * The message is buffered ({@see BufferedMessageTrait}) and the `Symfony\Component\Mime\Email` is built only in
+ * send(), so clear*() methods never wipe unrelated parts of the message and builder order does not matter.
+ * Names are passed through `Symfony\Component\Mime\Address` (RFC-compliant escaping), priority and Return-Path use
+ * the dedicated Email API, and DKIM options are applied with `Symfony\Component\Mime\Crypto\DkimSigner`.
+ *
+ * The transport DSN comes exclusively from options (`config/mail.php` -> `choices.symfony.dsn`), never from env().
+ */
+final class SymfonyMailerDriver implements MailerDriverInterface
 {
-    private array $data = [];
-    private ?string $error = null;
-    private ?\Symfony\Component\Mailer\MailerInterface $mailer = null;
-    private ?\Symfony\Component\Mailer\Transport\TransportInterface $transport = null;
-    private ?\Symfony\Component\Mime\Email $email = null;
+    use BufferedMessageTrait;
 
-    public function __construct(array $options = [])
+    private const string EMAIL_CLASS = 'Symfony\\Component\\Mime\\Email';
+    private const string ADDRESS_CLASS = 'Symfony\\Component\\Mime\\Address';
+    private const string DKIM_SIGNER_CLASS = 'Symfony\\Component\\Mime\\Crypto\\DkimSigner';
+    private const string TRANSPORT_CLASS = 'Symfony\\Component\\Mailer\\Transport';
+    private const string MAILER_CLASS = 'Symfony\\Component\\Mailer\\Mailer';
+
+    private readonly LoggerInterface $logger;
+
+    /** Symfony\Component\Mailer\MailerInterface instance (kept untyped: symfony/mailer is optional). */
+    private ?object $mailer;
+
+    /**
+     * @param array<string, mixed> $options `dsn` (transport DSN), optional `dkim` (see setDKIM()) and `charset`
+     * @param object|null $mailer Pre-built `Symfony\Component\Mailer\MailerInterface` (takes precedence over `dsn`)
+     */
+    public function __construct(
+        #[SensitiveParameter] array $options = [],
+        ?object $mailer = null,
+        ?LoggerInterface $logger = null,
+    ) {
+        $this->logger = $logger ?? new NullLogger();
+        $this->mailer = $mailer;
+
+        $this->setMailerOptions($options);
+    }
+
+    /**
+     * Supported keys: `dsn` (initialises the transport when no mailer was injected), `charset`, `dkim`.
+     */
+    #[\Override]
+    public function setMailerOptions(#[SensitiveParameter] array $options): void
     {
-        // $options may contain 'dsn' (MAILER_DSN) or direct transport config
-        $this->email = new \Symfony\Component\Mime\Email();
-        $this->data = [
-            'from' => null,
-            'to' => [],
-            'cc' => [],
-            'bcc' => [],
-            'replyTo' => null,
-            'subject' => null,
-            'body' => null,
-            'alt' => null,
-            'isHtml' => false,
-            'attachments' => [],
-            'headers' => [],
-            'returnPath' => null,
-            'priority' => null,
-        ];
+        $dsn = $options['dsn'] ?? null;
+        if (\is_string($dsn) && $dsn !== '') {
+            $this->mailer = $this->createMailer($dsn) ?? $this->mailer;
+        }
 
-        // transport: prefer explicit 'dsn' in options, else expect that Transport::fromDsn will be able to load from env
-        $dsn = $options['dsn'] ?? $options['MAILER_DSN'] ?? null;
-        if ($dsn !== null) {
-            try {
-                $this->transport = \Symfony\Component\Mailer\Transport::fromDsn($dsn);
-                $this->mailer = new \Symfony\Component\Mailer\Mailer($this->transport);
-            } catch (Throwable) {
-                // leave null — send() will fail gracefully
-                $this->transport = null;
-                $this->mailer = null;
-            }
-        } else {
-            // try default: application should have provided Mailer via DI; attempt to construct Transport from env MAILER_DSN
-            try {
-                $this->transport = \Symfony\Component\Mailer\Transport::fromDsn($_ENV['MAILER_DSN'] ?? ($_SERVER['MAILER_DSN'] ?? 'smtp://localhost'));
-                $this->mailer = new \Symfony\Component\Mailer\Mailer($this->transport);
-            } catch (Throwable) {
-                $this->transport = null;
-                $this->mailer = null;
-            }
+        if (\is_string($options['charset'] ?? null) && $options['charset'] !== '') {
+            $this->setCharSet($options['charset']);
+        }
+
+        if (\is_array($options['dkim'] ?? null)) {
+            $this->setDKIM($options['dkim']);
         }
     }
 
-    public function setCharSet(string $charset): void
-    {
-        // Symfony Email uses UTF-8 by default; set charset on headers if necessary
-        $this->email->charset($charset);
-    }
-
-    public function setFrom(string $address, string $name = ''): void
-    {
-        $this->data['from'] = [$address, $name];
-        if ($name === '') {
-            $this->email->from($address);
-        } else {
-            $this->email->from(sprintf('%s <%s>', $name, $address));
-        }
-    }
-
-    public function addAddress(string $address, string $name = ''): void
-    {
-        $this->data['to'][] = [$address, $name];
-        if ($name === '') $this->email->to($address);
-        else $this->email->to(sprintf('%s <%s>', $name, $address));
-    }
-
-    public function addReplyTo(string $address, string $name = ''): void
-    {
-        $this->data['replyTo'] = [$address, $name];
-        if ($name === '') $this->email->replyTo($address);
-        else $this->email->replyTo(sprintf('%s <%s>', $name, $address));
-    }
-
-    public function addCC(string $address, string $name = ''): void
-    {
-        $this->data['cc'][] = [$address, $name];
-        if ($name === '') $this->email->cc($address);
-        else $this->email->cc(sprintf('%s <%s>', $name, $address));
-    }
-
-    public function addBCC(string $address, string $name = ''): void
-    {
-        $this->data['bcc'][] = [$address, $name];
-        if ($name === '') $this->email->bcc($address);
-        else $this->email->bcc(sprintf('%s <%s>', $name, $address));
-    }
-
-    public function setSubject(string $subject): void
-    {
-        $this->data['subject'] = $subject;
-        $this->email->subject($subject);
-    }
-
-    public function setBody(string $body): void
-    {
-        $this->data['body'] = $body;
-        if ($this->data['isHtml']) {
-            $this->email->html($body);
-        } else {
-            $this->email->text($body);
-        }
-    }
-
-    public function setAltBody(string $alt): void
-    {
-        $this->data['alt'] = $alt;
-        if ($this->data['isHtml']) {
-            $this->email->text($alt);
-        } else {
-            $this->email->text($alt);
-        }
-    }
-
-    public function setIsHtml(bool $isHtml): void
-    {
-        $this->data['isHtml'] = $isHtml;
-        // ensure body is set accordingly on next setBody call
-        if (!empty($this->data['body'])) {
-            $this->setBody($this->data['body']);
-        }
-    }
-
-    public function addAttachment(string $path, ?string $name = null): void
-    {
-        $this->data['attachments'][] = [$path, $name];
-        if ($name === null) {
-            $this->email->attachFromPath($path);
-        } else {
-            $this->email->attachFromPath($path, $name);
-        }
-    }
-
-    public function clearAddresses(): void
-    {
-        // Symfony Email is immutable-like; can't remove specific entries easily — recreate email
-        $this->email = new \Symfony\Component\Mime\Email();
-        // re-apply body/charset if present
-        $this->data['to'] = [];
-        $this->data['cc'] = [];
-        $this->data['bcc'] = [];
-    }
-
-    public function clearAttachments(): void
-    {
-        // Symfony Email does not expose remove attachment, recreate and reapply headers/body
-        $existing = $this->data;
-        $this->email = new \Symfony\Component\Mime\Email();
-        $this->data['attachments'] = [];
-        // reapply from/subject/body
-        if (!empty($existing['from'])) {
-            [$addr, $nm] = $existing['from'];
-            $this->setFrom($addr, $nm);
-        }
-        if (!empty($existing['subject'])) {
-            $this->setSubject($existing['subject']);
-        }
-        if (!empty($existing['body'])) {
-            $this->setBody($existing['body']);
-        }
-    }
-
-    public function addCustomHeader(string $name, string $value): void
-    {
-        $this->data['headers'][$name] = $value;
-        $this->email->getHeaders()->addTextHeader($name, $value);
-    }
-
-    public function setPriority(int $priority): void
-    {
-        // map priority 1..5 to X-Priority header
-        $this->data['priority'] = $priority;
-        $this->email->getHeaders()->addTextHeader('X-Priority', (string)$priority);
-    }
-
-    public function setReturnPath(string $address): void
-    {
-        $this->data['returnPath'] = $address;
-        // Symfony Email supports return-path via header
-        $this->email->getHeaders()->addMailboxHeader('Return-Path', $address);
-    }
-
-    public function setDKIM(array $options): void
-    {
-        // Symfony Mailer does not provide built-in DKIM signer by default in all setups.
-        // You may implement signing via Mime/Signer or use third-party packages.
-        // We provide no-op here but store options for potential external signer.
-        $this->data['dkim'] = $options;
-    }
-
-    public function setMailerOptions(array $options): void
-    {
-        // allow setting DSN for transport or replacing Mailer
-        if (!empty($options['dsn'])) {
-            try {
-                $this->transport = \Symfony\Component\Mailer\Transport::fromDsn($options['dsn']);
-                $this->mailer = new \Symfony\Component\Mailer\Mailer($this->transport);
-            } catch (Throwable) {
-                $this->mailer = null;
-                $this->transport = null;
-            }
-        }
-    }
-
+    #[\Override]
     public function send(): bool
     {
         $this->error = null;
 
-        if ($this->mailer === null) {
-            $this->error = 'Symfony Mailer not initialized (no transport).';
+        if ($this->buildError !== null) {
+            $this->error = $this->buildError;
+            return false;
+        }
+
+        if ($this->mailer === null || !\method_exists($this->mailer, 'send')) {
+            $this->error = 'Symfony Mailer not initialized (install symfony/mailer and configure a DSN).';
+            return false;
+        }
+
+        if (!\class_exists(self::EMAIL_CLASS)) {
+            $this->error = 'symfony/mime is not installed.';
             return false;
         }
 
         try {
-            $this->mailer->send($this->email);
+            $this->mailer->send($this->sign($this->buildEmail()));
             return true;
         } catch (Throwable $e) {
             $this->error = $e->getMessage();
+            $this->logger->warning('SymfonyMailerDriver send failed', ['error' => $this->error]);
             return false;
         }
     }
 
-    public function getErrorInfo(): ?string
+    private function createMailer(#[SensitiveParameter] string $dsn): ?object
     {
-        return $this->error;
+        $transportClass = self::TRANSPORT_CLASS;
+        $mailerClass = self::MAILER_CLASS;
+        if (!\class_exists($transportClass) || !\class_exists($mailerClass)) {
+            return null;
+        }
+
+        try {
+            $transport = \call_user_func([$transportClass, 'fromDsn'], $dsn);
+
+            return self::instantiate($mailerClass, $transport);
+        } catch (Throwable $e) {
+            $this->logger->warning('SymfonyMailerDriver transport initialisation failed', ['error' => $e->getMessage()]);
+            return null;
+        }
+    }
+
+    private function buildEmail(): object
+    {
+        $email = self::instantiate(self::EMAIL_CLASS);
+
+        $from = $this->effectiveFrom();
+        if ($from !== null) {
+            $email->from($this->address(...$from));
+        }
+        foreach ($this->to as [$address, $name]) {
+            $email->addTo($this->address($address, $name));
+        }
+        foreach ($this->cc as [$address, $name]) {
+            $email->addCc($this->address($address, $name));
+        }
+        foreach ($this->bcc as [$address, $name]) {
+            $email->addBcc($this->address($address, $name));
+        }
+        foreach ($this->replyTo as [$address, $name]) {
+            $email->addReplyTo($this->address($address, $name));
+        }
+
+        $email->subject($this->subject);
+
+        if ($this->isHtml) {
+            $email->html($this->body, $this->charset);
+            if ($this->altBody !== null && $this->altBody !== '') {
+                $email->text($this->altBody, $this->charset);
+            }
+        } else {
+            $email->text($this->body, $this->charset);
+        }
+
+        foreach ($this->attachments as [$path, $name]) {
+            $email->attachFromPath($path, $name);
+        }
+
+        foreach ($this->headers as $name => $value) {
+            $email->getHeaders()->addTextHeader($name, $value);
+        }
+
+        if ($this->priority !== null) {
+            $email->priority($this->priority);
+        }
+
+        if ($this->returnPath !== null) {
+            $email->returnPath($this->address($this->returnPath));
+        }
+
+        return $email;
+    }
+
+    /**
+     * Applies DKIM when `domain`, `selector` and `private_key_file` (or inline `private_key`) are configured.
+     */
+    private function sign(object $email): object
+    {
+        $hasKey = !empty($this->dkim['private_key']) || !empty($this->dkim['private_key_file']);
+        if (empty($this->dkim['domain']) || empty($this->dkim['selector']) || !$hasKey) {
+            return $email;
+        }
+
+        $key = !empty($this->dkim['private_key'])
+            ? (string) $this->dkim['private_key']
+            : 'file://' . (string) $this->dkim['private_key_file'];
+
+        $signer = self::instantiate(
+            self::DKIM_SIGNER_CLASS,
+            $key,
+            (string) $this->dkim['domain'],
+            (string) $this->dkim['selector'],
+            [],
+            (string) ($this->dkim['passphrase'] ?? ''),
+        );
+
+        return $signer->sign($email);
+    }
+
+    private function address(string $address, string $name = ''): object
+    {
+        return self::instantiate(self::ADDRESS_CLASS, $address, $name);
+    }
+
+    private static function instantiate(string $class, mixed ...$args): object
+    {
+        if (!\class_exists($class)) {
+            throw new \RuntimeException(\sprintf('Required class "%s" is not installed.', $class));
+        }
+
+        return new $class(...$args);
     }
 }

@@ -5,38 +5,49 @@ declare(strict_types=1);
 namespace Atom\DataBase;
 
 use Atom\Atom;
+use Atom\Filter\TypeCaster;
 use Atom\Model;
-use Atom\Types\Point;
-use stdClass;
-use Atom\Structure\Cast;
-use Carbon\Carbon;
+use Generator;
+use PDOStatement;
+use RuntimeException;
+use SortDirection;
+
+use function array_keys;
+use function clamp;
 
 /**
- * Base Active Record-like model for DB-backed entities.
- *
- * Subclasses must provide tableName() and tableKeys().
+ * Base Active Record model for database-backed entities with automatic,
+ * reflection-cached type casting via `Atom\Filter\TypeCaster`.
  */
 abstract class DbModel extends Model
 {
+    private static function requireDatabase(): Database
+    {
+        if (!isset(Atom::$app) || Atom::$app->db === null || Atom::$app->isNoDbMode()) {
+            throw new RuntimeException('Database operations are disabled in stateless noDB / microservice mode.');
+        }
+
+        return Atom::$app->db;
+    }
     /**
      * Name of the database table for the model.
      */
     abstract public static function tableName(): string;
 
     /**
-     * Returns an array of column names mapped to their respective
-     * database data types.
+     * Optional explicit column/property type mapping overrides.
+     * Properties with native PHP 8.6 types or `#[Cast]` attributes are handled automatically
+     * even when omitted from `attributesTypes()`.
      *
-     * For example, if a column is a datetime, the value should be
-     * 'datetime'. If the column is a boolean, the value should be
-     * 'boolean'.
-     *
-     * @return array
+     * @return array<string, string|array<int, string>>
      */
-    abstract public static function attributesTypes(): array;
+    public static function attributesTypes(): array
+    {
+        return [];
+    }
 
     /**
-     * Returns the primary key column name.
+     * Primary key property/column name.
      */
     public static function primaryKey(): string
     {
@@ -44,255 +55,334 @@ abstract class DbModel extends Model
     }
 
     /**
-     * Insert the current model instance into the database using its attributes.
+     * Returns the configured database table prefix on the active connection.
+     */
+    public static function tablePrefix(): string
+    {
+        return self::requireDatabase()->getPrefix();
+    }
+
+    /**
+     * Returns the full prefixed database table name for this model (`prefix` + `tableName()`).
+     */
+    public static function prefixedTableName(): string
+    {
+        return self::requireDatabase()->table(static::tableName());
+    }
+
+    /**
+     * Fast `SELECT 1 ... LIMIT 1` existence check for records matching `$where`.
      *
-     * Binds attributes as named parameters and executes the INSERT statement.
+     * @param array<string, mixed> $where
+     */
+    public static function exists(array $where = []): bool
+    {
+        $db = self::requireDatabase();
+        return $db->exists(static::tableName(), self::mapCriteriaColumns($db, $where));
+    }
+
+    /**
+     * Counts records matching `$where` via parameterized `SELECT COUNT(*)`.
      *
-     * @return bool True on successful execution.
+     * @param array<string, mixed> $where
+     */
+    public static function count(array $where = []): int
+    {
+        $db = self::requireDatabase();
+        return $db->countRows(static::tableName(), self::mapCriteriaColumns($db, $where));
+    }
+
+    /**
+     * Streams hydrated model instances in `O(1)` memory using a PHP `Generator`.
+     *
+     * @param array<string, mixed> $where
+     * @return Generator<int, static>
+     */
+    public static function streamAll(
+        array $where = [],
+        ?string $orderBy = null,
+        SortDirection $direction = SortDirection::Ascending,
+        int $limit = 0,
+    ): Generator {
+        $db = self::requireDatabase();
+        $rawTypes = static::attributesTypes();
+        $readTypes = $db::prioritizeTheMoppingArrayOfTypes($rawTypes, false);
+        $mappedCriteria = self::mapCriteriaColumns($db, $where);
+        $mappedOrder = $orderBy !== null && $orderBy !== ''
+            ? (string) ($db->propertyToColumnName([$orderBy => $orderBy])[$orderBy] ?? $orderBy)
+            : null;
+
+        foreach ($db->streamTable(static::tableName(), $mappedCriteria, ['*'], $mappedOrder, $direction, $limit) as $index => $row) {
+            $normalizedData = $db->columnNameToProperty($row);
+            /** @var static $hydrated */
+            $hydrated = TypeCaster::hydrateFromDatabase(static::class, $normalizedData, $readTypes);
+            yield $index => $hydrated;
+        }
+    }
+
+    /**
+     * High-speed batch insert into the model's table.
+     *
+     * @param list<array<string, mixed>> $rows
+     */
+    public static function insertBatch(array $rows, int $chunkSize = 500): int
+    {
+        return self::requireDatabase()->insertBatch(static::tableName(), $rows, $chunkSize);
+    }
+
+    /**
+     * Parameterized bulk update matching `$where`.
+     *
+     * @param array<string, mixed> $data
+     * @param array<string, mixed> $where
+     */
+    public static function updateWhere(array $data, array $where): int
+    {
+        $db = self::requireDatabase();
+        return $db->updateRows(
+            static::tableName(),
+            self::mapCriteriaColumns($db, $data),
+            self::mapCriteriaColumns($db, $where),
+        );
+    }
+
+    /**
+     * Parameterized bulk delete matching `$where`.
+     *
+     * @param array<string, mixed> $where
+     */
+    public static function deleteWhere(array $where): int
+    {
+        $db = self::requireDatabase();
+        return $db->deleteRows(static::tableName(), self::mapCriteriaColumns($db, $where));
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    private static function mapCriteriaColumns(Database $db, array $input): array
+    {
+        if ($input === []) {
+            return [];
+        }
+
+        $keys = $db->resolveKeys(array_keys($input));
+        $colMap = $db->propertyToColumnName($keys);
+        $mapped = [];
+        foreach ($input as $prop => $val) {
+            $colName = (string) ($colMap[$prop] ?? $prop);
+            $mapped[$colName] = $val;
+        }
+
+        return $mapped;
+    }
+
+    /**
+     * Inserts the current model instance into the database using non-destructive type extraction.
      */
     public function save(): bool
     {
-        $tableName = $this->tableName();
-        $attributes = $this->attributes();
-        $attributesTypes = static::attributesTypes();
-        $attributesTypes = Atom::$app->db::prioritizeTheMoppingArrayOfTypes($attributesTypes, true);
-        $attributesKeys = Atom::$app->db->resolveKeys($attributes);
-        $attributesKeys = Atom::$app->db::filterIgnoredTypes($attributesKeys, $attributesTypes);
-        $propertyToColumnName = Atom::$app->db->propertyToColumnName($attributesKeys);
-        $attributesToBindsProperty = Atom::$app->db->attributesToBindsProperty($propertyToColumnName);
-        $attributesToBindsProperty = Atom::$app->db->mapColumnFromTypes($attributesToBindsProperty, $attributesTypes);
-        $valueToArray = self::bindValuesToKeys($this, $attributesKeys, $attributesTypes);
-        $bindValuesToProperty = Atom::$app->db->bindValuesToProperty($propertyToColumnName, $valueToArray);
+        $db = self::requireDatabase();
+        $tableName = static::tableName();
+        $attributes = static::attributes();
+        $rawTypes = static::attributesTypes();
 
-        $insert = Atom::$app->db->insertInto($tableName)->values($attributesToBindsProperty)->setParameters($bindValuesToProperty);
+        $writeTypes = $db::prioritizeTheMoppingArrayOfTypes($rawTypes, true);
+        $attributesKeys = $db->resolveKeys($attributes);
+        $filteredKeys = $db::filterIgnoredTypes($attributesKeys, $writeTypes);
 
-        $statement = $insert->executeQuery();
+        // Preserve column mapping from attributes() rather than overwriting with type names
+        $activePropertyMap = [];
+        foreach ($attributesKeys as $prop => $col) {
+            if (isset($filteredKeys[$prop])) {
+                $activePropertyMap[$prop] = $col;
+            }
+        }
+
+        $propertyToColumnName = $db->propertyToColumnName($activePropertyMap);
+        $bindsMap = $db->attributesToBindsProperty($propertyToColumnName);
+        $bindsMap = $db->mapColumnFromTypes($bindsMap, $writeTypes);
+
+        $extractedValues = TypeCaster::extractForDatabase($this, $activePropertyMap, $rawTypes);
+        $bindValues = $db->bindValuesToProperty($propertyToColumnName, $extractedValues);
+
+        $probe = isset(Atom::$app) ? Atom::$app->probe : null;
+        $dbSpan = $probe !== null
+            ? $probe->startSpan('db.insert:' . $tableName, 'database', __FILE__, __LINE__, ['table' => $tableName, 'model' => static::class])
+            : '';
+
+        try {
+            $result = $db->insertInto($tableName)
+                ->values($bindsMap)
+                ->setParameters($bindValues)
+                ->executeQuery();
+
+            $result->free();
+        } finally {
+            if ($probe !== null && $dbSpan !== '') {
+                $probe->endSpan($dbSpan);
+            }
+        }
 
         return true;
     }
 
     /**
-     * Prepare a SQL statement via the application's PDO connection.
-     *
-     * @param string $sql Raw SQL with named placeholders.
-     * @return \PDOStatement
+     * Prepares a parameterized SQL statement on the active PDO connection.
      */
-    public static function prepare($sql): \PDOStatement
+    public static function prepare(string $sql): PDOStatement
     {
-        return Atom::$app->db->pdo->prepare($sql);
+        return self::requireDatabase()->pdo->prepare($sql);
     }
 
     /**
-     * Fetch a single record by conditions and map it to the current subclass.
+     * Fetches a single record matching `$where` and hydrates it into `static`.
      *
-     * @param array $where Associative array of column => value filters.
-     * @return static|false Instance of the model or null if not found.
+     * @param array<string, mixed> $where
      */
     public static function findOne(array $where): static|false
     {
-
+        $db = self::requireDatabase();
         $tableName = static::tableName();
-        $attributes = array_keys($where);
-        $select = static::attributes();
+        $whereKeys = $db->resolveKeys(array_keys($where));
+        $selectList = static::attributes();
+        $rawTypes = static::attributesTypes();
+        $readTypes = null;
+        $selectColumnsMap = null;
 
-        $attributesKeys = Atom::$app->db->resolveKeys($attributes);
-
-        if ($select) {
-            $attributesTypes = static::attributesTypes();
-            $attributesTypes = Atom::$app->db::prioritizeTheMoppingArrayOfTypes($attributesTypes);
-            $attributesTypes = Atom::$app->db::filterIgnoredTypes($attributesKeys, $attributesTypes);
-            $selectAttributes = Atom::$app->db->resolveKeys($select);
-            $selectAttributesToColumnName = Atom::$app->db->propertyToColumnName($selectAttributes);
-            $selectAttributes = Atom::$app->db->mapColumnFromTypes($selectAttributesToColumnName, $attributesTypes);
-        }
-
-        $propertyToColumnName = Atom::$app->db->propertyToColumnName($attributesKeys);
-        
-        $bindValuesToProperty = Atom::$app->db->bindValuesToProperty($propertyToColumnName, $where);
-
-        if (isset($selectAttributes)) {
-            $select = Atom::$app->db->selectFrom($tableName, $selectAttributes);
+        if ($selectList !== []) {
+            $readTypes = $db::prioritizeTheMoppingArrayOfTypes($rawTypes, false);
+            $selectKeys = $db->resolveKeys($selectList);
+            $selectColumnsMap = $db->propertyToColumnName($selectKeys);
+            $selectExpressions = $db->mapColumnFromTypes($selectColumnsMap, $readTypes);
+            $qb = $db->selectFrom($tableName, $selectExpressions);
         } else {
-            $select = Atom::$app->db->selectFrom($tableName);
+            $qb = $db->selectFrom($tableName);
         }
 
-        $select = Atom::$app->db->attributesToAutoBindsComparisonsProperty($select, $propertyToColumnName);
+        $whereColumnMap = $db->propertyToColumnName($whereKeys);
+        $whereParams = $db->bindValuesToProperty($whereColumnMap, $where);
 
-        $select->setParameters($bindValuesToProperty);
+        $qb = $db->attributesToAutoBindsComparisonsProperty($qb, $whereColumnMap);
+        $qb->setParameters($whereParams)->setMaxResults(1);
 
-        $result = $select->executeQuery();
+        $probe = isset(Atom::$app) ? Atom::$app->probe : null;
+        $dbSpan = $probe !== null
+            ? $probe->startSpan('db.findOne:' . $tableName, 'database', __FILE__, __LINE__, ['table' => $tableName, 'model' => static::class])
+            : '';
 
-        $data = $result->fetchAssociative();
-
-        if ($data) {
-            if (isset($selectAttributesToColumnName)) {
-                $temp = [];
-                foreach ($selectAttributesToColumnName as $key => $value) {
-                    $temp[$key] = $data[$value];
-                }
-                $data = $temp;
+        $result = $qb->executeQuery();
+        try {
+            $row = $result->fetchAssociative();
+        } finally {
+            $result->free();
+            if ($probe !== null && $dbSpan !== '') {
+                $probe->endSpan($dbSpan, ['hit' => isset($row) && $row !== false]);
             }
-
-            $data = Atom::$app->db->columnNameToProperty($data);
-
-            $data = self::bindDataToStaticClass($data, $attributesTypes ?? null);
         }
 
-        return $data;
+        if ($row === false) {
+            return false;
+        }
+
+        if ($selectColumnsMap !== null) {
+            $mappedRow = [];
+            foreach ($selectColumnsMap as $propKey => $colName) {
+                if (\array_key_exists($colName, $row)) {
+                    $mappedRow[$propKey] = $row[$colName];
+                }
+            }
+            $normalizedData = $mappedRow;
+        } else {
+            $normalizedData = $db->columnNameToProperty($row);
+        }
+
+        /** @var static */
+        return TypeCaster::hydrateFromDatabase(static::class, $normalizedData, $readTypes);
     }
 
     /**
-     * Binds values from class properties to their corresponding keys and applies type casting
-     * 
-     * This private static method takes a model instance and maps its properties to a key-value array,
-     * applying type conversions based on specified attribute types and property-level cast attributes.
-     * It's designed to prepare data for database operations, API responses, or data transfer scenarios.
-     * 
-     * The method performs several operations:
-     * 1. Processes attributesTypes array to map values with proper type conversion
-     * 2. Uses Reflection to inspect and validate properties before processing
-     * 3. Respects #[Cast] attributes for specialized value conversions
-     * 
-     * @param object $modelClass The model instance containing properties to be processed
-     * @param array $classProperty Associative array of property names and their values
-     * @param array $attributesTypes Array mapping property names to their expected types for conversion
-     * @return array Returns an associative array with property names as keys and converted values
+     * Fetches multiple records with optional ordering (via PHP 8.6 `\SortDirection`) and clamped limit.
+     *
+     * @param array<string, mixed> $where
+     * @return list<static>
      */
-    private static function bindValuesToKeys(object $modelClass, array $classProperty, array $attributesTypes)
-    {
-        $temp = [];
+    public static function findAll(
+        array $where = [],
+        ?string $orderBy = null,
+        SortDirection $direction = SortDirection::Ascending,
+        int $limit = 100,
+        int $offset = 0,
+    ): array {
+        $db = self::requireDatabase();
+        $tableName = static::tableName();
+        $selectList = static::attributes();
+        $rawTypes = static::attributesTypes();
+        $readTypes = $db::prioritizeTheMoppingArrayOfTypes($rawTypes, false);
+        $selectColumnsMap = null;
 
-        if ($attributesTypes && \count($attributesTypes) > 0) {
-            foreach ($attributesTypes as $key => $value) {
-                if (isset($modelClass->{$key})) {
-                    $modelClass->{$key} = AutoMapped::mapValueFromPHP($modelClass->{$key}, $value);
-                }
+        if ($selectList !== []) {
+            $selectKeys = $db->resolveKeys($selectList);
+            $selectColumnsMap = $db->propertyToColumnName($selectKeys);
+            $selectExpressions = $db->mapColumnFromTypes($selectColumnsMap, $readTypes);
+            $qb = $db->selectFrom($tableName, $selectExpressions);
+        } else {
+            $qb = $db->selectFrom($tableName);
+        }
 
+        if ($where !== []) {
+            $whereKeys = $db->resolveKeys(array_keys($where));
+            $whereColumnMap = $db->propertyToColumnName($whereKeys);
+            $whereParams = $db->bindValuesToProperty($whereColumnMap, $where);
+            $qb = $db->attributesToAutoBindsComparisonsProperty($qb, $whereColumnMap);
+            $qb->setParameters($whereParams);
+        }
+
+        if ($orderBy !== null && $orderBy !== '') {
+            $qb->orderBy(
+                $db->quoteIdentifier($orderBy),
+                $direction === SortDirection::Descending ? 'DESC' : 'ASC',
+            );
+        }
+
+        $qb->setMaxResults(clamp($limit, 1, 10_000))
+            ->setFirstResult(clamp($offset, 0, \PHP_INT_MAX));
+
+        $probe = isset(Atom::$app) ? Atom::$app->probe : null;
+        $dbSpan = $probe !== null
+            ? $probe->startSpan('db.findAll:' . $tableName, 'database', __FILE__, __LINE__, ['table' => $tableName, 'model' => static::class, 'limit' => $limit])
+            : '';
+
+        $result = $qb->executeQuery();
+        try {
+            $rows = $result->fetchAllAssociative();
+        } finally {
+            $result->free();
+            if ($probe !== null && $dbSpan !== '') {
+                $probe->endSpan($dbSpan, ['rows' => isset($rows) ? \count($rows) : 0]);
             }
         }
 
-        $reflection = new \ReflectionClass(static::class);
-
-        foreach ($classProperty as $key => $value) {
-            if ($reflection->hasProperty($key)) {
-                $prop = $reflection->getProperty($key);
-                // Check if exist attribute #[Cast]
-                $attributes = $prop->getAttributes();
-                foreach ($attributes as $attr) {
-                    // We check by name (string), not by class
-                    if (str_ends_with($attr->getName(), 'Cast')) {
-                        // Returns an array of arguments given in #[Cast('this_is_argument')]
-                        $arguments = $attr->getArguments();
-                        $castType = \count($arguments) > 1 ? $arguments[1] : $arguments[0] ?? null;
-
-                        if ($castType && $modelClass->{$key}) {
-                            $modelClass->{$key} = AutoMapped::mapValueFromPHP($modelClass->{$key}, $castType);
-                        }
+        $models = [];
+        foreach ($rows as $row) {
+            if ($selectColumnsMap !== null) {
+                $mappedRow = [];
+                foreach ($selectColumnsMap as $propKey => $colName) {
+                    if (\array_key_exists($colName, $row)) {
+                        $mappedRow[$propKey] = $row[$colName];
                     }
                 }
-            }
-        }
-
-        foreach ($classProperty as $key => $value) {
-            if (isset($modelClass->{$key})) {
-                $temp[$key] = $modelClass->{$key};
-            }
-        }
-
-        return $temp;
-    }
-
-    /**
-     * Binds data to a static class instance by mapping array data to object properties
-     * 
-     * This private static method takes an associative array of data and maps it to the properties
-     * of the current class. It provides flexible data binding with optional type casting and
-     * automatic restriction of which properties can be set. The method offers two modes:
-     * 1. Auto-restrict mode (default) - Only allows properties that exist in the class
-     * 2. Non-auto-restrict mode - Allows setting any property, even if it doesn't exist
-     * 
-     * When autoRestrict is true and data is provided:
-     * - For each data key-value pair, it attempts to map values based on type information
-     * - Uses Reflection to inspect class properties and their types
-     * - Applies automatic type conversion through the AutoMapped::mapValueFromDB() method
-     * - Respects property-level #[Cast] attributes for specialized casting
-     * 
-     * @param array $data Associative array of data to bind to object properties
-     * @param array|null $attributesTypes Optional array of attribute type mappings for type checking
-     * @param bool $autoRestrict If true, only allows setting properties that exist in the class
-     * @return static Returns a new instance of the calling class with bound data
-     */
-    private static function bindDataToStaticClass(array $data, ?array $attributesTypes, bool $autoRestrict = true): static
-    {
-        if (!$autoRestrict) {
-            $static = new static(); 
-            foreach ($data as $key => $value) {
-                $static->$key = $value;
-            }
-            return $static;
-        }
-
-        $reflection = new \ReflectionClass(static::class);
-        $static = new static();
-
-        if ($data && \is_array($data) && \is_array($attributesTypes) && \count($attributesTypes) > 0) {
-            $static = new static(); 
-            foreach ($data as $key => $value) {
-                if (isset($attributesTypes[$key])) {
-                    $newValue = AutoMapped::mapValueFromDB($data[$key], $attributesTypes[$key]);
-                    $static->$key = $newValue;
-                    continue;
-                }
-
-                if ($reflection->hasProperty($key)) {
-                    $property = $reflection->getProperty($key);
-                    $type = $property->getType();
-
-                    $typeName = ($type instanceof \ReflectionNamedType) ? $type->getName() : null;
-
-                    $newValue = AutoMapped::mapValueFromDB($data[$key], $typeName);
-                    $static->$key = $newValue;
-                    
-                    continue;
-                }
-
-                $static->$key = $value;
+                $normalizedData = $mappedRow;
+            } else {
+                $normalizedData = $db->columnNameToProperty($row);
             }
 
-            return $static;
+            /** @var static $hydrated */
+            $hydrated = TypeCaster::hydrateFromDatabase(static::class, $normalizedData, $readTypes);
+            $models[] = $hydrated;
         }
 
-        foreach ($data as $key => $value) {
-            if ($reflection->hasProperty($key)) {
-                $property = $reflection->getProperty($key);
-                // Check if Attribute #[Cast] is present
-                $attributes = $property->getAttributes();
-                foreach ($attributes as $attr) {
-                    // We check by name (string), not by class
-                    if (str_ends_with($attr->getName(), 'Cast')) {
-                        // Returns an array of arguments given in #[Cast('this_is_argument')]
-                        $arguments = $attr->getArguments();
-                        $castType = $arguments[0] ?? null;
-                        if ($castType) {
-                            $value = AutoMapped::mapValueFromDB($value, $castType);
-                            $property->setValue($static, $value);
-                            continue;
-                        }
-                    }
-                }
-
-                $type = $property->getType();
-                $typeName = ($type instanceof \ReflectionNamedType) ? $type->getName() : null;
-
-                $value = AutoMapped::mapValueFromDB($data[$key], $typeName);
-
-                $property->setValue($static, $value);
-                continue;
-            }
-
-            $static->$key = $value;
-        }
-
-        return $static;
+        return $models;
     }
 }

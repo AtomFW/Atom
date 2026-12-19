@@ -2,99 +2,257 @@
 
 declare(strict_types=1);
 
-namespace Atom\Mail\Driver;
+namespace Atom\Component\Mail\Driver;
 
+use Atom\Component\Mail\Interface\MailerDriverInterface;
+use Atom\Component\Mail\Support\PHPMailerSmtpConfigurator;
+use PHPMailer\PHPMailer\Exception as PHPMailerException;
+use PHPMailer\PHPMailer\PHPMailer;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
+use SensitiveParameter;
 use Throwable;
-use Atom\Mail\MailerDriverInterface;
 
-// -------------------------
-// PHPMailer driver
-// -------------------------
-class PHPMailerDriver implements MailerDriverInterface
+/**
+ * PHPMailer-backed MailerDriverInterface implementation.
+ *
+ * Builder methods never throw: PHPMailer validation errors are remembered and reported by send()/getErrorInfo().
+ * SMTP debug output is always routed to the PSR-3 logger (never echoed).
+ */
+final class PHPMailerDriver implements MailerDriverInterface
 {
-    private \PHPMailer\PHPMailer\PHPMailer $mail;
-    private ?string $error = null;
+    private const int DEFAULT_TIMEOUT = 60;
 
-    public function __construct()
+    private readonly PHPMailer $mail;
+    private readonly LoggerInterface $logger;
+    private ?string $error = null;
+    private ?string $buildError = null;
+    private string $defaultFrom;
+    private string $defaultFromName;
+    private bool $explicitFrom = false;
+
+    public function __construct(?LoggerInterface $logger = null, ?PHPMailer $mail = null)
     {
-        // assumes Composer autoload; will throw if missing
-        $this->mail = new \PHPMailer\PHPMailer\PHPMailer(true);
-        // defaults
+        $this->logger = $logger ?? new NullLogger();
+        $this->mail = $mail ?? new PHPMailer(true);
         $this->mail->CharSet = 'UTF-8';
         $this->mail->SMTPAutoTLS = true;
         $this->mail->SMTPKeepAlive = false;
-        $this->mail->Timeout = 60;
+        $this->mail->Timeout = self::DEFAULT_TIMEOUT;
+        $this->mail->Debugoutput = $this->logger;
+
+        $this->defaultFrom = $this->mail->From;
+        $this->defaultFromName = $this->mail->FromName;
     }
 
-    public function setCharSet(string $charset): void { $this->mail->CharSet = $charset; }
-    public function setFrom(string $address, string $name = ''): void { $this->mail->setFrom($address, $name); }
-    public function addAddress(string $address, string $name = ''): void { $this->mail->addAddress($address, $name); }
-    public function addReplyTo(string $address, string $name = ''): void { $this->mail->addReplyTo($address, $name); }
-    public function addCC(string $address, string $name = ''): void { $this->mail->addCC($address, $name); }
-    public function addBCC(string $address, string $name = ''): void { $this->mail->addBCC($address, $name); }
-    public function setSubject(string $subject): void { $this->mail->Subject = $subject; }
-    public function setBody(string $body): void { $this->mail->Body = $body; }
-    public function setAltBody(string $alt): void { $this->mail->AltBody = $alt; }
-    public function setIsHtml(bool $isHtml): void { $this->mail->isHTML($isHtml); }
-    public function addAttachment(string $path, ?string $name = null): void { $this->mail->addAttachment($path, $name ?? ''); }
-    public function clearAddresses(): void { $this->mail->clearAddresses(); $this->mail->clearCCs(); $this->mail->clearBCCs(); }
-    public function clearAttachments(): void { $this->mail->clearAttachments(); }
-    public function addCustomHeader(string $name, string $value): void { $this->mail->addCustomHeader($name, $value); }
-    public function setPriority(int $priority): void { $this->mail->Priority = $priority; }
-    public function setReturnPath(string $address): void { $this->mail->Sender = $address; }
-    public function setDKIM(array $options): void
+    #[\Override]
+    public function setCharSet(string $charset): void
     {
-        // options: ['domain' => '', 'selector' => '', 'private_key_file' => '', 'passphrase' => '']
-        if (!empty($options['private_key_file']) && !empty($options['domain']) && !empty($options['selector'])) {
-            $this->mail->DKIM_domain = $options['domain'];
-            $this->mail->DKIM_private = $options['private_key_file'];
-            $this->mail->DKIM_selector = $options['selector'];
-            if (!empty($options['passphrase'])) {
-                $this->mail->DKIM_passphrase = $options['passphrase'];
-            }
-        }
+        $this->mail->CharSet = $charset;
     }
 
-    public function setMailerOptions(array $options): void
+    #[\Override]
+    public function setDefaultFrom(string $address, string $name = ''): void
     {
-        // map common PHPMailer settings
-        if (isset($options['isSMTP']) && $options['isSMTP'] === true) {
-            $this->mail->isSMTP();
-        }
-        if (!empty($options['host'])) $this->mail->Host = $options['host'];
-        if (isset($options['smtpAuth'])) $this->mail->SMTPAuth = (bool)$options['smtpAuth'];
-        if (!empty($options['username'])) $this->mail->Username = $options['username'];
-        if (!empty($options['password'])) $this->mail->Password = $options['password'];
-        if (!empty($options['port'])) $this->mail->Port = (int)$options['port'];
-        if (!empty($options['encryption'])) $this->mail->SMTPSecure = $options['encryption'];
-        if (isset($options['timeout'])) $this->mail->Timeout = (int)$options['timeout'];
-        if (isset($options['smtpOptions']) && is_array($options['smtpOptions'])) {
-            $this->mail->SMTPOptions = $options['smtpOptions'];
-        }
-        if (isset($options['debug']) && $options['debug']) {
-            $this->mail->SMTPDebug = (int)$options['debug'];
+        $this->defaultFrom = $address;
+        $this->defaultFromName = $name;
+
+        if (!$this->explicitFrom) {
+            $this->guard($this->mail->setFrom(...), $address, $name, false);
         }
     }
 
+    #[\Override]
+    public function setFrom(string $address, string $name = ''): void
+    {
+        $this->explicitFrom = true;
+        $this->guard($this->mail->setFrom(...), $address, $name);
+    }
+
+    #[\Override]
+    public function addAddress(string $address, string $name = ''): void
+    {
+        $this->guard($this->mail->addAddress(...), $address, $name);
+    }
+
+    #[\Override]
+    public function addReplyTo(string $address, string $name = ''): void
+    {
+        $this->guard($this->mail->addReplyTo(...), $address, $name);
+    }
+
+    #[\Override]
+    public function addCC(string $address, string $name = ''): void
+    {
+        $this->guard($this->mail->addCC(...), $address, $name);
+    }
+
+    #[\Override]
+    public function addBCC(string $address, string $name = ''): void
+    {
+        $this->guard($this->mail->addBCC(...), $address, $name);
+    }
+
+    #[\Override]
+    public function setSubject(string $subject): void
+    {
+        $this->mail->Subject = $subject;
+    }
+
+    #[\Override]
+    public function setBody(string $body): void
+    {
+        $this->mail->Body = $body;
+    }
+
+    #[\Override]
+    public function setAltBody(string $alt): void
+    {
+        $this->mail->AltBody = $alt;
+    }
+
+    #[\Override]
+    public function setIsHtml(bool $isHtml): void
+    {
+        $this->mail->isHTML($isHtml);
+    }
+
+    #[\Override]
+    public function addAttachment(string $path, ?string $name = null): void
+    {
+        $this->guard($this->mail->addAttachment(...), $path, $name ?? '');
+    }
+
+    #[\Override]
+    public function clearAddresses(): void
+    {
+        $this->mail->clearAllRecipients();
+        $this->mail->clearReplyTos();
+    }
+
+    #[\Override]
+    public function clearAttachments(): void
+    {
+        $this->mail->clearAttachments();
+    }
+
+    #[\Override]
+    public function addCustomHeader(string $name, string $value): void
+    {
+        $this->guard($this->mail->addCustomHeader(...), $name, $value);
+    }
+
+    #[\Override]
+    public function setPriority(int $priority): void
+    {
+        $this->mail->Priority = \clamp($priority, 1, 5);
+    }
+
+    #[\Override]
+    public function setReturnPath(string $address): void
+    {
+        $this->mail->Sender = $address;
+    }
+
+    #[\Override]
+    public function setDKIM(#[SensitiveParameter] array $options): void
+    {
+        if (empty($options['private_key_file']) || empty($options['domain']) || empty($options['selector'])) {
+            return;
+        }
+
+        $this->mail->DKIM_domain = (string) $options['domain'];
+        $this->mail->DKIM_private = (string) $options['private_key_file'];
+        $this->mail->DKIM_selector = (string) $options['selector'];
+        if (!empty($options['passphrase'])) {
+            $this->mail->DKIM_passphrase = (string) $options['passphrase'];
+        }
+        if (!empty($options['identity'])) {
+            $this->mail->DKIM_identity = (string) $options['identity'];
+        }
+    }
+
+    /**
+     * Accepts the `config/mail.php` choice arrays: `driver` (`smtp` | `native` | `local`) selects the transport
+     * (legacy `isSMTP => true` still works), the remaining keys are mapped by {@see PHPMailerSmtpConfigurator}.
+     */
+    #[\Override]
+    public function setMailerOptions(#[SensitiveParameter] array $options): void
+    {
+        $driver = \is_string($options['driver'] ?? null) ? \strtolower($options['driver']) : null;
+
+        match (true) {
+            ($options['isSMTP'] ?? false) === true, $driver === 'smtp' => $this->mail->isSMTP(),
+            $driver === 'local', $driver === 'sendmail' => $this->mail->isSendmail(),
+            $driver === 'native', $driver === 'mail' => $this->mail->isMail(),
+            default => null,
+        };
+
+        PHPMailerSmtpConfigurator::apply($this->mail, $options);
+    }
+
+    #[\Override]
+    public function reset(): void
+    {
+        $this->mail->clearAllRecipients();
+        $this->mail->clearReplyTos();
+        $this->mail->clearAttachments();
+        $this->mail->clearCustomHeaders();
+        $this->mail->Subject = '';
+        $this->mail->Body = '';
+        $this->mail->AltBody = '';
+        $this->mail->Ical = '';
+        $this->mail->Sender = '';
+        $this->mail->Priority = null;
+        $this->mail->isHTML(false);
+
+        $this->explicitFrom = false;
+        $this->mail->From = $this->defaultFrom;
+        $this->mail->FromName = $this->defaultFromName;
+
+        $this->mail->ErrorInfo = '';
+        $this->error = null;
+        $this->buildError = null;
+    }
+
+    #[\Override]
     public function send(): bool
     {
         $this->error = null;
+
+        if ($this->buildError !== null) {
+            $this->error = $this->buildError;
+            return false;
+        }
+
         try {
-            $res = $this->mail->send();
-            return (bool)$res;
+            return (bool) $this->mail->send();
         } catch (Throwable $e) {
             $this->error = $e->getMessage();
-            return false;
-        } catch (\Exception $e) {
-            $this->error = $e->getMessage();
+            $this->logger->warning('PHPMailerDriver send failed', ['error' => $this->error]);
             return false;
         }
     }
 
+    #[\Override]
     public function getErrorInfo(): ?string
     {
-        if ($this->error !== null) return $this->error;
-        // fallback to PHPMailer->ErrorInfo
-        return $this->mail->ErrorInfo ?? null;
+        return $this->error ?? ($this->mail->ErrorInfo !== '' ? $this->mail->ErrorInfo : null);
+    }
+
+    /**
+     * Runs a PHPMailer builder call and converts its validation exception into a deferred build error.
+     */
+    private function guard(\Closure $operation, mixed ...$arguments): void
+    {
+        try {
+            // PHPMailer created with `$exceptions = false` reports failures through `false` + ErrorInfo.
+            if ($operation(...$arguments) === false && $this->mail->ErrorInfo !== '') {
+                $this->buildError ??= $this->mail->ErrorInfo;
+            }
+        } catch (PHPMailerException | \ValueError $e) {
+            $this->buildError ??= $e->getMessage();
+            $this->logger->warning('PHPMailerDriver rejected message input', ['error' => $e->getMessage()]);
+        }
     }
 }

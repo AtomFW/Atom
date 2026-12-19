@@ -126,20 +126,33 @@ return [
     /**
     * The role of the application.
     *
-    * website   - the application is a website that serves content to users
-    * atpi      - the application is an API that serves data to other atom applications
-    * storage   - the application is a storage that serves files to other atom applications
-    * database  - the application is a database that serves data to other atom applications
-    * livedata  - the application is a livedata that serves real-time data to other atom applications
-    * core      - the application is a core that serves as the main application for other applications and controles to ather atom applications
-    * node      - the application is a node that serves as a part of a distributed system and can be used for various purposes such as processing data,
-    * serving content, update from core to oter atom applications and etc.
+    * website      - full website serving HTML views, assets, and optional API/SSE routes
+    * atpi         - pure API server returning structured data (JSON/NDJSON/Problem+JSON) with zero HTML view overhead
+    * livedata     - real-time Server-Sent Events (`EventSource` / `text/event-stream`) server with zero HTML overhead
+    * microservice - stateless DB-free microservice node
+    * storage      - storage node serving files to other Atom applications
+    * database     - data node serving structured queries to other Atom applications
+    * core         - control-plane application managing child Atom nodes
+    * node         - distributed worker/replica node
     *
-    * supported: website
+    * supported: website, atpi, livedata, microservice
     *
     * @var string
     */
     'atomRole' => env('APP_ATOM_ROLE', 'website'),
+
+    /**
+     * Disable all database usage in Atom (`noDB` mode).
+     *
+     * When set to true (or when `stateless.microservice.on` is true), Atom operates in 100%
+     * database-free stateless mode: no database connection is opened, SQL migrations are skipped,
+     * and user/connection/system events are written to standard `T4LOG` files instead of DB tables.
+     *
+     * Defaults to false.
+     *
+     * @var bool
+     */
+    'noDB' => (bool) env('APP_NO_DB', false),
 
     /**
      * Whether to use get_browser() for browser detection.
@@ -241,15 +254,27 @@ return [
 
     'shrink' => [
         /**
-         * Whether to enable css/js minfy.
+         * Whether to enable minified CSS/JS asset path resolution (`storage/assets`).
          *
-         * When set to true, the application will use css/js minfy.
+         * When set to true, the application resolves CSS/JS paths to minified assets.
          *
          * Defaults to true.
          *
          * @var bool
          */
-        'on' => env('APP_SHRINK', true),
+        'on' => (bool) env('APP_SHRINK', true),
+
+        /**
+         * Automatically scan and minify CSS and JS source files in the Atom kernel on startup.
+         *
+         * Disabled by default to avoid per-request filesystem scanning and CPU overhead;
+         * enable explicitly only when automatic runtime minification is desired, or use `php atom.php minify`.
+         *
+         * Defaults to false.
+         *
+         * @var bool
+         */
+        'autoMinify' => (bool) env('APP_SHRINK_AUTO_MINIFY', false),
         /**
          * if true all js and css files will be merged into one file
          * more speed one file one transfer
@@ -374,6 +399,53 @@ return [
 
     'actionEventSaving' => [
         'on' => env('APP_ACTION_EVENT_SAVING', true),
+    ],
+
+    /**
+     * Automatic SQL migration execution settings during Atom startup.
+     *
+     * Disabled by default. When enabled (and Atom is not in `noDB` or `microservice` mode),
+     * pending SQL migrations from `Atom/DataBase/migrations`, enabled modules, and `/migrations`
+     * are executed automatically.
+     *
+     * @var array
+     */
+    'autoMigrate' => [
+        /**
+         * Master switch for automatic SQL migrations on kernel boot.
+         *
+         * Defaults to false.
+         *
+         * @var bool
+         */
+        'on' => (bool) env('APP_AUTO_MIGRATE', false),
+
+        /**
+         * Automatically migrate Atom core SQL files (`Atom/DataBase/migrations`).
+         *
+         * Defaults to true (when `autoMigrate.on` is enabled).
+         *
+         * @var bool
+         */
+        'core' => (bool) env('APP_AUTO_MIGRATE_CORE', true),
+
+        /**
+         * Automatically migrate enabled Atom module SQL files (`Atom/Modules/<Module>/migration`).
+         *
+         * Defaults to true (when `autoMigrate.on` is enabled).
+         *
+         * @var bool
+         */
+        'modules' => (bool) env('APP_AUTO_MIGRATE_MODULES', true),
+
+        /**
+         * Automatically migrate application SQL/PHP files (`/migrations`).
+         *
+         * Defaults to true (when `autoMigrate.on` is enabled).
+         *
+         * @var bool
+         */
+        'app' => (bool) env('APP_AUTO_MIGRATE_APP', true),
     ],
 
     /**
@@ -521,11 +593,18 @@ return [
          */
         'rateLimiter' => [
             /**
-             * Enable request rate limiting.
+             * Enable early kernel request rate limiting.
              *
              * @var bool
              */
             'on' => (bool) env('APP_RATE_LIMITER', true),
+
+            /**
+             * Backing counter store ('redis' for multi-node clusters or 'memory' for local APCu/SysV/RAM).
+             *
+             * @var string
+             */
+            'driver' => (string) env('APP_RATE_LIMITER_DRIVER', 'memory'),
 
             /**
              * Maximum allowed requests within the window.
@@ -540,6 +619,162 @@ return [
              * @var int
              */
             'decaySeconds' => (int) env('APP_RATE_LIMITER_DECAY_SECONDS', 60),
+
+            /**
+             * Comma-separated list of trusted/internal IPs exempt from rate limiting.
+             *
+             * @var string
+             */
+            'exemptIps' => (string) env('APP_RATE_LIMITER_EXEMPT_IPS', ''),
+
+            /**
+             * Enforce HTTP rate limiting even when invoked from PHP CLI SAPI (used in test harnesses).
+             *
+             * @var bool
+             */
+            'enforceInCli' => (bool) env('APP_RATE_LIMITER_ENFORCE_CLI', false),
+        ],
+
+        /**
+         * Early-kernel IP, CIDR, client fingerprint, ISO country, ASN, and threat blocker (`Atom\Modules\AccessGuard`).
+         *
+         * Every rule below is directly controllable via `.env` variables without code changes.
+         *
+         * @var array<string, mixed>
+         */
+        'blocker' => [
+            /**
+             * Master switch enabling early-kernel traffic & connection blocking.
+             *
+             * @var bool
+             */
+            'on' => (bool) env('SECURITY_BLOCKER_ON', true),
+
+            /**
+             * Backing dynamic ban cache driver (`'memory'` or `'redis'`).
+             *
+             * @var string
+             */
+            'driver' => (string) env('SECURITY_BLOCKER_DRIVER', 'memory'),
+
+            /**
+             * HTTP status code returned for blocked requests (defaults to `403`).
+             *
+             * @var int
+             */
+            'statusCode' => (int) env('SECURITY_BLOCKER_STATUS_CODE', 403),
+
+            /**
+             * Comma-separated allowlisted IPs or IPv4/IPv6 CIDR subnets bypassing all blocks.
+             *
+             * @var string
+             */
+            'allowedIps' => (string) env('SECURITY_ALLOWED_IPS', ''),
+
+            /**
+             * Comma-separated blocked IPs or IPv4/IPv6 CIDR subnets (`e.g. 192.0.2.0/24,2001:db8::/32`).
+             *
+             * @var string
+             */
+            'blockedIps' => (string) env('SECURITY_BLOCKED_IPS', ''),
+
+            /**
+             * Comma-separated blocked client/TLS/HTTP fingerprint hashes (`X-Client-Fingerprint` or computed 32-hex).
+             *
+             * @var string
+             */
+            'blockedFingerprints' => (string) env('SECURITY_BLOCKED_FINGERPRINTS', ''),
+
+            /**
+             * Secret HMAC salt used when computing stateless HTTP client fingerprints.
+             *
+             * @var string
+             */
+            'fingerprintSalt' => (string) env('SECURITY_FINGERPRINT_SALT', 'atom-access-guard-fp-v1'),
+
+            /**
+             * Comma-separated blocked ISO-3166-1 alpha-2 country codes (`e.g. KP,IR`).
+             *
+             * @var string
+             */
+            'blockedCountries' => (string) env('SECURITY_BLOCKED_COUNTRIES', ''),
+
+            /**
+             * Optional strict country allowlist (`e.g. PL,DE,CZ`). When non-empty, all other countries are blocked.
+             *
+             * @var string
+             */
+            'allowedCountries' => (string) env('SECURITY_ALLOWED_COUNTRIES', ''),
+
+            /**
+             * Comma-separated blocked Autonomous System Numbers (`e.g. AS64496,AS64500`).
+             *
+             * @var string
+             */
+            'blockedAsns' => (string) env('SECURITY_BLOCKED_ASNS', ''),
+
+            /**
+             * Comma-separated case-insensitive User-Agent substrings to block (`e.g. sqlmap,nikto,masscan`).
+             *
+             * @var string
+             */
+            'blockedUserAgents' => (string) env('SECURITY_BLOCKED_USER_AGENTS', 'sqlmap,nikto,masscan,acunetix,nessus'),
+
+            /**
+             * Block requests carrying an empty `User-Agent` header.
+             *
+             * @var bool
+             */
+            'blockEmptyUserAgent' => (bool) env('SECURITY_BLOCK_EMPTY_UA', false),
+
+            /**
+             * Block Tor exit nodes (`CF-IPCountry: T1` or `X-Tor-Exit: 1`).
+             *
+             * @var bool
+             */
+            'blockTorExit' => (bool) env('SECURITY_BLOCK_TOR_EXIT', false),
+
+            /**
+             * Block anonymous proxy headers (`X-Anonymous-Proxy: 1`).
+             *
+             * @var bool
+             */
+            'blockAnonymousProxy' => (bool) env('SECURITY_BLOCK_ANONYMOUS_PROXY', false),
+
+            /**
+             * Comma-separated URL path prefixes blocked immediately (`/.env`, `/.git`, etc.).
+             *
+             * @var string
+             */
+            'blockedPaths' => (string) env('SECURITY_BLOCKED_PATHS', '/.env,/.git'),
+
+            /**
+             * Comma-separated HTTP methods rejected immediately (`TRACE,TRACK`).
+             *
+             * @var string
+             */
+            'blockedMethods' => (string) env('SECURITY_BLOCKED_METHODS', 'TRACE,TRACK'),
+
+            /**
+             * Also query SQL tables (`connections_banned` & `access_guard_rules`) with RAM caching when DB is active.
+             *
+             * @var bool
+             */
+            'checkDatabaseBans' => (bool) env('SECURITY_CHECK_DB_BANS', false),
+
+            /**
+             * RAM cache TTL in seconds for SQL ban lookups.
+             *
+             * @var int
+             */
+            'dbCacheTtlSeconds' => (int) env('SECURITY_DB_BANS_CACHE_TTL', 60),
+
+            /**
+             * Enforce blocking rules even when invoked in bare PHP CLI SAPI.
+             *
+             * @var bool
+             */
+            'enforceInCli' => (bool) env('SECURITY_BLOCKER_ENFORCE_CLI', false),
         ],
 
         /**
@@ -573,11 +808,92 @@ return [
         'on' => (bool) env('APP_STATELESS', true),
 
         /**
-         * Runtime execution engine ('fpm', 'swoole', 'frankenphp', 'cli').
+         * Runtime execution engine ('fpm', 'openswoole', 'swoole', 'frankenphp', 'cli').
+         *
+         * Set `APP_RUNTIME_ENGINE=openswoole` (or `OPENSWOOLE_ON=true`) to switch the Atom core
+         * to OpenSwoole coroutine HTTP worker mode with post-response async offloading.
          *
          * @var string
          */
         'runtimeEngine' => env('APP_RUNTIME_ENGINE', 'fpm'),
+
+        /**
+         * Automatically start the OpenSwoole / Swoole HTTP server when `$app->run()` is invoked from CLI
+         * while Swoole / OpenSwoole mode is enabled.
+         *
+         * @var bool
+         */
+        'autoStartServerInCli' => (bool) env('APP_AUTO_START_SERVER_CLI', false),
+
+        /**
+         * OpenSwoole HTTP & coroutine worker settings (simplified turnkey deployment for Atom core).
+         *
+         * @var array<string, mixed>
+         */
+        'openswoole' => [
+            /**
+             * Enable OpenSwoole server mode configuration.
+             *
+             * @var bool
+             */
+            'on' => (bool) env('OPENSWOOLE_ON', false),
+
+            /**
+             * Bind host for the OpenSwoole HTTP server.
+             *
+             * @var string
+             */
+            'host' => (string) env('OPENSWOOLE_HOST', env('SWOOLE_HOST', '0.0.0.0')),
+
+            /**
+             * Bind port for the OpenSwoole HTTP server.
+             *
+             * @var int
+             */
+            'port' => (int) env('OPENSWOOLE_PORT', env('SWOOLE_PORT', 9501)),
+
+            /**
+             * Number of worker processes (0 = auto-detect CPU cores).
+             *
+             * @var int
+             */
+            'workerNum' => (int) env('OPENSWOOLE_WORKER_NUM', env('SWOOLE_WORKER_NUM', 0)),
+
+            /**
+             * Maximum requests handled by a worker before graceful restart to prevent memory leaks.
+             *
+             * @var int
+             */
+            'maxRequest' => (int) env('OPENSWOOLE_MAX_REQUEST', env('SWOOLE_MAX_REQUEST', 10000)),
+
+            /**
+             * Graceful worker reload wait time in seconds.
+             *
+             * @var int
+             */
+            'maxWaitTime' => (int) env('OPENSWOOLE_MAX_WAIT_TIME', env('SWOOLE_MAX_WAIT_TIME', 30)),
+
+            /**
+             * Enable preemptive OpenSwoole coroutine hooks for non-blocking I/O.
+             *
+             * @var bool
+             */
+            'enableCoroutine' => (bool) env('OPENSWOOLE_ENABLE_COROUTINE', true),
+
+            /**
+             * Maximum concurrent coroutines per worker.
+             *
+             * @var int
+             */
+            'maxCoroutine' => (int) env('OPENSWOOLE_MAX_COROUTINE', 100000),
+
+            /**
+             * PID file stored strictly inside the runtime directory.
+             *
+             * @var string
+             */
+            'pidFile' => (string) env('OPENSWOOLE_PID_FILE', __DIR__ . '/../runtime/temp/openswoole.pid'),
+        ],
 
         /**
          * Swoole / OpenSwoole HTTP & coroutine worker settings.
@@ -650,11 +966,23 @@ return [
         ],
 
         /**
-         * Microservice communication and health-check settings.
+         * Microservice communication, health-check, and DB-free stateless mode settings.
+         *
+         * When `on` is true, Atom runs in dedicated stateless microservice mode: database usage
+         * is completely disabled and connection/event/auth logs are routed to standard log files.
          *
          * @var array
          */
         'microservice' => [
+            /**
+             * Enable dedicated stateless microservice mode (disables all database connections and queries).
+             *
+             * Defaults to false.
+             *
+             * @var bool
+             */
+            'on' => (bool) env('APP_MICROSERVICE', false),
+
             /**
              * Logical service name in distributed tracing and service mesh.
              *
@@ -697,5 +1025,89 @@ return [
              */
             'correlationHeader' => env('SERVICE_CORRELATION_HEADER', 'X-Correlation-ID'),
         ],
+    ],
+
+    /**
+     * LiveData (`EventSource` / Server-Sent Events SSE) real-time streaming settings.
+     *
+     * @var array<string, mixed>
+     */
+    'liveData' => [
+        /**
+         * Enable LiveData SSE subsystem (`Atom\LiveData\LiveData`).
+         *
+         * @var bool
+         */
+        'on' => (bool) env('APP_LIVEDATA_ON', true),
+
+        /**
+         * Client `EventSource` reconnection delay hint (`retry:`) in milliseconds.
+         *
+         * @var int
+         */
+        'retryMs' => (int) env('APP_LIVEDATA_RETRY_MS', 3000),
+
+        /**
+         * Keep-alive `: heartbeat` interval in seconds during idle SSE streams.
+         *
+         * @var int
+         */
+        'heartbeatSeconds' => (int) env('APP_LIVEDATA_HEARTBEAT_SECONDS', 15),
+
+        /**
+         * Maximum duration of a single SSE stream cycle in seconds before graceful client auto-reconnect.
+         *
+         * @var int
+         */
+        'maxStreamSeconds' => (int) env('APP_LIVEDATA_MAX_STREAM_SECONDS', 25),
+
+        /**
+         * Bounded ring-buffer size per channel for `Last-Event-ID` catch-up replay (`O(1)` memory).
+         *
+         * @var int
+         */
+        'maxChannelBuffer' => (int) env('APP_LIVEDATA_MAX_CHANNEL_BUFFER', 128),
+
+        /**
+         * Channel replay buffer TTL in seconds.
+         *
+         * @var int
+         */
+        'channelTtlSeconds' => (int) env('APP_LIVEDATA_CHANNEL_TTL_SECONDS', 3600),
+    ],
+
+    /**
+     * HTML view `{{dot.key}}` template data interpolation settings.
+     *
+     * @var array<string, mixed>
+     */
+    'templateData' => [
+        /**
+         * Automatically replace `{{namespace.key}}` placeholders in rendered HTML views.
+         *
+         * @var bool
+         */
+        'on' => (bool) env('APP_TEMPLATE_DATA_ON', true),
+
+        /**
+         * Escape interpolated string values with UTF-8 `htmlspecialchars` by default (XSS protection).
+         *
+         * @var bool
+         */
+        'escapeHtml' => (bool) env('APP_TEMPLATE_DATA_ESCAPE', true),
+    ],
+
+    /**
+     * Quick feature switches mirrored for cluster & MCP server awareness at the app level.
+     *
+     * @var array<string, mixed>
+     */
+    'mcpServer' => [
+        /**
+         * Enable the built-in Model Context Protocol (MCP) server (`config/mcp.php`).
+         *
+         * @var bool
+         */
+        'on' => (bool) env('MCP_SERVER_ON', false),
     ],
 ];

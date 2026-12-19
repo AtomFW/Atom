@@ -1,10 +1,12 @@
 <?php
 
+declare(strict_types=1);
+
 return [
     'name' => 'Atom',
-    'description' => 'Atom is simple, izi use mini php dev framework',
-    'version' => '2.0.0',
-    'versionFloat' => 2.0,
-    'php' => '8.5',
-    'author' => 'Timonix'
+    'description' => 'Atom high-performance stateless PHP 8.6+ framework',
+    'version' => '3.0.0',
+    'versionFloat' => 3.0,
+    'php' => '8.6.0',
+    'author' => 'Timonix',
 ];

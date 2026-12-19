@@ -4,204 +4,201 @@ declare(strict_types=1);
 
 namespace Tests\Atom\Detect;
 
-use PHPUnit\Framework\TestCase;
 use Atom\Detect\BotDetector;
-use PHPUnit\Framework\MockObject\MockObject;
 use Atom\Log\T4LOG;
+use PHPUnit\Framework\TestCase;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
+use ReflectionMethod;
 
 /**
- * Tests for BotDetector class
+ * Tests for BotDetector class.
  */
 final class BotDetectorTest extends TestCase
 {
     private T4LOG $logger;
+    private string $tempDir;
     private string $testUserAgent = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
-    
+
     protected function setUp(): void
     {
-        $_SERVER['REMOTE_ADDR'] = '127.0.0.1';
-        $tempDir = sys_get_temp_dir() . '/t4log_test_' . uniqid() . '/';
-        if (!is_dir($tempDir)) {
-            mkdir($tempDir, 0777, true);
+        $this->tempDir = \dirname(__DIR__, 3) . '/runtime/temp/bot_detector_test_' . \uniqid();
+        if (!\is_dir($this->tempDir)) {
+            \mkdir($this->tempDir, 0777, true);
         }
-        $this->logger = new T4LOG(['logRootDir' => $tempDir]);
+
+        $this->logger = new T4LOG([
+            'logRootDir' => $this->tempDir . '/',
+            'agentLog' => ['on' => true, 'salt' => 'test-bot-detector-salt'],
+        ]);
+
+        // Reset static loader cache between tests for deterministic assertions
+        $resetDetector = new BotDetector($this->logger, '', false, null);
+        $resetDetector->refreshLoads(null, true);
     }
-    
+
     protected function tearDown(): void
     {
-        T4LOG::$LOG_ROOT_DIR = __DIR__ . "/../../runtime/log/";
-        T4LOG::$LOG_ROOT_DEV_DIR = "dev/";
+        $resetDetector = new BotDetector($this->logger, '', false, null);
+        $resetDetector->refreshLoads(null, true);
+
+        T4LOG::$LOG_ROOT_DIR = \dirname(__DIR__, 3) . '/runtime/log/';
+        T4LOG::$LOG_ROOT_DEV_DIR = 'dev/';
+
+        if (\is_dir($this->tempDir)) {
+            $it = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($this->tempDir, RecursiveDirectoryIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::CHILD_FIRST,
+            );
+            foreach ($it as $file) {
+                $p = $file->getPathname();
+                $file->isDir() ? \rmdir($p) : \unlink($p);
+            }
+            \rmdir($this->tempDir);
+        }
     }
-    
-    /**
-     * Test constructor initializes correctly.
-     */
+
     public function test_constructor_initializes_correctly(): void
     {
         $detector = new BotDetector($this->logger, $this->testUserAgent, true, null);
-        
-        $this->assertEquals($this->testUserAgent, $detector->getUserAgent());
-        $this->assertTrue($detector->isBot());
+
+        self::assertSame($this->testUserAgent, $detector->getUserAgent());
+        self::assertTrue($detector->isBot());
+        self::assertTrue(BotDetector::isCrawlerDetectAvailable());
     }
-    
-    /**
-     * Test constructor loads is bot file.
-     */
-    public function test_constructor_loads_is_bot_file(): void
+
+    public function test_default_is_bot_file_resolves_relative_to_atom_core_regardless_of_cwd(): void
     {
-        // Test that constructor doesn't fail when is_bot.php is not found
-        $detector = new BotDetector($this->logger, null, false, __DIR__ . '/fixtures/does_not_exist.php');
-        
-        // Should not throw - just not load anything
-        $this->assertInstanceOf(BotDetector::class, $detector);
+        $originalCwd = \getcwd();
+        \chdir(\dirname(\PHP_BINARY));
+        try {
+            $detector = new BotDetector($this->logger, $this->testUserAgent, false);
+        } finally {
+            if (\is_string($originalCwd) && $originalCwd !== '') {
+                \chdir($originalCwd);
+            }
+        }
+
+        self::assertTrue(BotDetector::isIsBotFileLoaded());
+        self::assertNotNull(BotDetector::getIsBotFilePath());
+        self::assertFileExists((string) BotDetector::getIsBotFilePath());
+        self::assertSame('is_bot_file', $detector->preferredDetector());
+        self::assertTrue($detector->isBot());
     }
-    
-    /**
-     * Test constructor with heuristic bot.
-     */
-    public function test_constructor_with_heuristic_bot(): void
+
+    public function test_missing_custom_is_bot_file_does_not_throw_and_caches_negative_lookup_without_warning_spam(): void
     {
-        $detector = new BotDetector($this->logger, 'curl/7.0', false);
-        $this->assertTrue($detector->isBot());
+        $missingPath = $this->tempDir . '/does_not_exist_custom_is_bot.php';
+
+        $first = new BotDetector($this->logger, 'curl/8.0', false, $missingPath);
+        $second = new BotDetector($this->logger, 'curl/8.0', false, $missingPath);
+        $third = new BotDetector($this->logger, 'Mozilla/5.0', false, $missingPath);
+
+        self::assertFalse(BotDetector::isIsBotFileLoaded());
+        self::assertTrue($first->isBot());
+        self::assertTrue($second->isBot());
+        self::assertTrue($third->isHuman());
+
+        $agentFiles = \glob($this->tempDir . '/agent/*_agent.jsonl') ?: [];
+        $warningCount = 0;
+        foreach ($agentFiles as $agentFile) {
+            $lines = \file($agentFile, \FILE_IGNORE_NEW_LINES | \FILE_SKIP_EMPTY_LINES) ?: [];
+            foreach ($lines as $line) {
+                if (\str_contains($line, 'is_bot file not found or not readable')) {
+                    $warningCount++;
+                }
+            }
+        }
+
+        self::assertSame(1, $warningCount, 'Expected missing custom is_bot.php warning to be logged only once.');
     }
-    
-    /**
-     * Test is bot file loaded.
-     */
-    public function test_is_bot_file_loaded(): void
+
+    public function test_constructor_with_heuristic_bot_when_is_bot_file_disabled(): void
     {
-        $this->assertFalse(BotDetector::isIsBotFileLoaded());
-        
-        // This should still work even if we don't have a real is_bot.php
-        $this->assertFalse(BotDetector::isIsBotFileLoaded());
+        $detector = new BotDetector($this->logger, 'curl/7.0', false, null);
+
+        self::assertFalse(BotDetector::isIsBotFileLoaded());
+        self::assertSame('heuristic', $detector->preferredDetector());
+        self::assertTrue($detector->isBot());
     }
-    
-    /**
-     * Test is crawler detect available.
-     */
-    public function test_is_crawler_detect_available(): void
-    {
-        $this->assertTrue(BotDetector::isCrawlerDetectAvailable());
-    }
-    
-    /**
-     * Test heuristic detection.
-     */
+
     public function test_heuristic_detection(): void
     {
-        $detector = new BotDetector($this->logger, $this->testUserAgent);
-        
-        $method = new \ReflectionMethod(BotDetector::class, 'heuristicIsBot');
-        
-        // Test bot keywords
-        $this->assertTrue($method->invoke($detector, 'Googlebot'));
-        $this->assertTrue($method->invoke($detector, 'crawler'));
-        $this->assertFalse($method->invoke($detector, 'Mozilla/5.0'));
+        $detector = new BotDetector($this->logger, $this->testUserAgent, false, null);
+        $method = new ReflectionMethod(BotDetector::class, 'heuristicIsBot');
+
+        self::assertTrue($method->invoke($detector, 'Googlebot'));
+        self::assertTrue($method->invoke($detector, 'crawler'));
+        self::assertFalse($method->invoke($detector, 'Mozilla/5.0'));
     }
-    
-    /**
-     * Test user agent methods.
-     */
+
     public function test_user_agent_methods(): void
     {
-        $detector = new BotDetector($this->logger, 'Test UA');
-        
-        $this->assertEquals('Test UA', $detector->getUserAgent());
-        
+        $detector = new BotDetector($this->logger, 'Test UA', false, null);
+
+        self::assertSame('Test UA', $detector->getUserAgent());
+
         $detector->setUserAgent('New UA');
-        $this->assertEquals('New UA', $detector->getUserAgent());
+        self::assertSame('New UA', $detector->getUserAgent());
     }
-    
-    /**
-     * Test preferred detector with file.
-     */
-    public function test_preferred_detector_with_file(): void
-    {
-        // This test requires a real is_bot.php file to be loaded first
-        $detector = new BotDetector($this->logger, $this->testUserAgent);
-        $this->assertEquals('heuristic', $detector->preferredDetector());
-    }
-    
-    /**
-     * Test debug state.
-     */
+
     public function test_debug_state(): void
     {
-        $detector = new BotDetector($this->logger, $this->testUserAgent);
+        $detector = new BotDetector($this->logger, $this->testUserAgent, true);
         $debug = $detector->debugState();
-        
-        $this->assertArrayHasKey('ua', $debug);
-        $this->assertEquals($this->testUserAgent, $debug['ua']);
-        $this->assertFalse($debug['is_bot_file_loaded']);
-        $this->assertTrue($debug['crawler_detect_available']);
+
+        self::assertArrayHasKey('ua', $debug);
+        self::assertSame($this->testUserAgent, $debug['ua']);
+        self::assertTrue($debug['is_bot_file_loaded']);
+        self::assertTrue($debug['crawler_detect_available']);
     }
-    
-    /**
-     * Test human detection.
-     */
+
     public function test_human_detection(): void
     {
-        $detector = new BotDetector($this->logger, 'Some human browser');
-        $this->assertTrue($detector->isHuman());
-        
-        $detector = new BotDetector($this->logger, 'Googlebot');
-        $this->assertFalse($detector->isHuman());
+        $detector = new BotDetector($this->logger, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36', false);
+        self::assertTrue($detector->isHuman());
+
+        $bot = new BotDetector($this->logger, 'Googlebot/2.1', false);
+        self::assertFalse($bot->isHuman());
     }
-    
-    /**
-     * Test detect bot name with heuristic.
-     */
+
     public function test_detect_bot_name_with_heuristic(): void
     {
-        $detector = new BotDetector($this->logger, 'curl/7.0');
-        $name = $detector->detectBotName();
-        
-        $this->assertSame('curl', $name);
+        $detector = new BotDetector($this->logger, 'curl/7.0', false, null);
+        self::assertSame('curl', $detector->detectBotName());
     }
-    
-    /**
-     * Test detect bot name with known bot.
-     */
+
     public function test_detect_bot_name_with_known_bot(): void
     {
-        $detector = new BotDetector($this->logger, 'Googlebot/2.1');
-        $name = $detector->detectBotName();
-        
-        // This will return null as Googlebot is not in the known list
-        $this->assertSame('Googlebot', $name);
+        $detector = new BotDetector($this->logger, 'Googlebot/2.1', false, null);
+        self::assertSame('Googlebot', $detector->detectBotName());
     }
-    
-    /**
-     * Test detect bot name with known bot case insensitive.
-     */
+
     public function test_detect_bot_name_with_known_bot_case_insensitive(): void
     {
-        $detector = new BotDetector($this->logger, 'facebookexternalhit/1.0');
-        $name = $detector->detectBotName();
-        
-        // This should match FacebookExternalHit but our heuristic is case sensitive
-        // and doesn't have exact matching for this string in the list
-        $this->assertSame('FacebookExternalHit', $name);
+        $detector = new BotDetector($this->logger, 'facebookexternalhit/1.0', false, null);
+        self::assertSame('FacebookExternalHit', $detector->detectBotName());
     }
-    
-    /**
-     * Test is bot with empty ua.
-     */
-    public function test_is_bot_with_empty_ua(): void
+
+    public function test_is_bot_with_empty_or_null_ua_even_when_is_bot_file_loaded(): void
     {
-        $detector = new BotDetector($this->logger, '');
-        $this->assertFalse($detector->isBot());
+        $emptyDetector = new BotDetector($this->logger, '');
+        self::assertTrue(BotDetector::isIsBotFileLoaded());
+        self::assertFalse($emptyDetector->isBot());
+
+        $nullDetector = new BotDetector($this->logger, null);
+        self::assertFalse($nullDetector->isBot());
     }
-    
-    /**
-     * Test refresh loads.
-     */
+
     public function test_refresh_loads(): void
     {
         $detector = new BotDetector($this->logger);
+        self::assertTrue(BotDetector::isIsBotFileLoaded());
+
         $detector->refreshLoads(null, true);
-        
-        // Should not crash
-        $this->assertInstanceOf(BotDetector::class, $detector);
+        self::assertFalse(BotDetector::isIsBotFileLoaded());
+
+        $detector->refreshLoads(BotDetector::DEFAULT_IS_BOT_FILE, false);
+        self::assertTrue(BotDetector::isIsBotFileLoaded());
     }
 }

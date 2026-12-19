@@ -26,8 +26,8 @@ class LoadEnvironmentVariablesTest extends TestCase
      */
     public function test_checkEnvironmentFileExistsReturnsFalseWhenFileIsNotReadable()
     {
-        $tempDir = __DIR__ . '/not-a-file.env';
-        mkdir($tempDir);
+        $tempDir = dirname(__DIR__, 3) . '/runtime/temp/load_env_not_a_file_' . uniqid() . '.env';
+        mkdir($tempDir, 0777, true);
         $result = $this->invokeMethod('checkEnvironmentFileExists', [$tempDir]);
         rmdir($tempDir);
         $this->assertFalse($result);
@@ -38,7 +38,10 @@ class LoadEnvironmentVariablesTest extends TestCase
      */
     public function test_checkEnvironmentFileExistsReturnsTrueWhenFileExistsAndIsReadable()
     {
-        $tempFile = __DIR__ . '/test_file.env';
+        $tempFile = dirname(__DIR__, 3) . '/runtime/temp/load_env_test_' . uniqid() . '.env';
+        if (!is_dir(dirname($tempFile))) {
+            mkdir(dirname($tempFile), 0777, true);
+        }
         file_put_contents($tempFile, 'TEST=test');
         
         $result = $this->invokeMethod('checkEnvironmentFileExists', [$tempFile]);
@@ -86,6 +89,31 @@ class LoadEnvironmentVariablesTest extends TestCase
         $result = $this->invokeMethod('setEnvironmentPath', [$path, __DIR__]);
         // Should add the default .env extension
         $this->assertSame($path . '.env', $result);
+    }
+
+    public function test_loadHydratesProcessEnvironmentVariablesWithPrecedenceOverDotenv(): void
+    {
+        $tempFile = \dirname(__DIR__, 3) . '/runtime/temp/load_env_override_' . \uniqid() . '.env';
+        if (!\is_dir(\dirname($tempFile))) {
+            \mkdir(\dirname($tempFile), 0777, true);
+        }
+        \file_put_contents($tempFile, "ATOM_TEST_PROC_DB=from_dotenv\nATOM_TEST_ONLY_FILE=from_file\n");
+
+        \putenv('ATOM_TEST_PROC_DB=from_process_env');
+        unset($_ENV['ATOM_TEST_PROC_DB'], $_ENV['ATOM_TEST_ONLY_FILE']);
+
+        try {
+            $this->invokeMethod('load', [$tempFile]);
+
+            $this->assertSame('from_process_env', $_ENV['ATOM_TEST_PROC_DB'] ?? null);
+            $this->assertSame('from_file', $_ENV['ATOM_TEST_ONLY_FILE'] ?? null);
+        } finally {
+            \putenv('ATOM_TEST_PROC_DB');
+            unset($_ENV['ATOM_TEST_PROC_DB'], $_ENV['ATOM_TEST_ONLY_FILE']);
+            if (\is_file($tempFile)) {
+                \unlink($tempFile);
+            }
+        }
     }
 
     /**

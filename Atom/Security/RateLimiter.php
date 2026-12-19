@@ -1,0 +1,376 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Atom\Security;
+
+use Atom\Cache\Contract\RedisAdapterInterface;
+use Atom\Cache\MemoryCacheManager;
+use Atom\Cache\RespRedisAdapter;
+use Atom\Exception\PayloadTooLargeException;
+use Atom\Exception\TooManyRequestsException;
+use Atom\HttpFoundation\Request;
+use Atom\HttpFoundation\Response;
+use SensitiveParameter;
+use Time\Duration;
+
+/**
+ * Ultra-fast, stateless HTTP & API RateLimiter designed for the earliest stage of the `Atom` core.
+ *
+ * Blocks abusive bursts (`429 Too Many Requests`) and oversized payloads (`413 Content Too Large`)
+ * BEFORE database connections, sessions, view engines, or controllers are executed.
+ *
+ * Backends:
+ * - Distributed Redis (`RedisAdapterInterface`: `ext-redis` or PHP 8.6 `\Io\Poll` RESP2 sockets) for multi-node clusters.
+ * - Adaptive local shared RAM (`MemoryCacheManager`: `APCu` -> `SysV` IPC -> bounded LRU RAM) as zero-hop fallback.
+ */
+final class RateLimiter
+{
+    public const string VERSION = '1.0.0';
+
+    private bool $enabled;
+    private bool $enforceInCli;
+    private bool $trustProxy;
+    private int $maxBodyBytes;
+    private string $prefix;
+
+    /** @var array<string, true> */
+    private array $exemptIps = [];
+
+    /**
+     * Bounded map of named rate-limit policies (`policy => [maxAttempts, decaySeconds]`).
+     *
+     * @var array<string, array{maxAttempts: int, decaySeconds: int}>
+     */
+    private array $policies = [];
+
+    private ?RedisAdapterInterface $redis;
+    private MemoryCacheManager $memoryCache;
+
+    /**
+     * @param list<string> $exemptIps
+     */
+    public function __construct(
+        bool $enabled = true,
+        int $defaultMaxAttempts = 120,
+        int|Duration $defaultDecay = 60,
+        ?RedisAdapterInterface $redis = null,
+        ?MemoryCacheManager $memoryCache = null,
+        array $exemptIps = [],
+        bool $trustProxy = false,
+        bool $enforceInCli = false,
+        int $maxBodyBytes = 10_485_760,
+        string $prefix = 'atom:rl:',
+    ) {
+        $this->enabled = $enabled;
+        $this->redis = $redis;
+        $this->memoryCache = $memoryCache ?? new MemoryCacheManager(maxItems: 8192);
+        $this->trustProxy = $trustProxy;
+        $this->enforceInCli = $enforceInCli;
+        $this->maxBodyBytes = \max(0, $maxBodyBytes);
+        $this->prefix = $prefix;
+
+        foreach ($exemptIps as $ip) {
+            $trimmed = \trim($ip);
+            if ($trimmed !== '') {
+                $this->exemptIps[$trimmed] = true;
+            }
+        }
+
+        $this->registerPolicy('global', $defaultMaxAttempts, $defaultDecay);
+    }
+
+    /**
+     * Instantiates `RateLimiter` from `config/app.php` (`security.rateLimiter` & `security.maxBodyBytes`)
+     * and optional `config/cache.php` Redis configuration.
+     *
+     * @param array<string, mixed> $appConfig
+     * @param array<string, mixed> $cacheConfig
+     */
+    public static function fromConfig(
+        #[SensitiveParameter]
+        array $appConfig = [],
+        #[SensitiveParameter]
+        array $cacheConfig = [],
+        ?MemoryCacheManager $memoryCache = null,
+        ?RedisAdapterInterface $redisOverride = null,
+    ): self {
+        $security = \is_array($appConfig['security'] ?? null) ? $appConfig['security'] : [];
+        $rlCfg = \is_array($security['rateLimiter'] ?? null) ? $security['rateLimiter'] : [];
+
+        $enabled = (bool) ($rlCfg['on'] ?? true);
+        $maxAttempts = \clamp((int) ($rlCfg['maxAttempts'] ?? 120), 1, 1_000_000);
+        $decaySeconds = \clamp((int) ($rlCfg['decaySeconds'] ?? 60), 1, 86_400);
+        $maxBodyBytes = \max(0, (int) ($security['maxBodyBytes'] ?? 10_485_760));
+        $trustProxy = \trim((string) ($security['trustedProxies'] ?? '')) !== '';
+        $enforceInCli = (bool) ($rlCfg['enforceInCli'] ?? false);
+
+        $rawExempt = $rlCfg['exemptIps'] ?? '';
+        $exemptList = \is_array($rawExempt)
+            ? \array_values(\array_map(\strval(...), $rawExempt))
+            : (\is_string($rawExempt) && $rawExempt !== '' ? \array_map(\trim(...), \explode(',', $rawExempt)) : []);
+
+        $redis = $redisOverride;
+        $preferredStore = \strtolower(\trim((string) ($rlCfg['driver'] ?? ($cacheConfig['default'] ?? 'memory'))));
+        if ($redis === null && $enabled && $preferredStore === 'redis') {
+            $redisChoices = \is_array($cacheConfig['choices']['redis'] ?? null) ? $cacheConfig['choices']['redis'] : [];
+            if ($redisChoices !== []) {
+                $candidate = new RespRedisAdapter([
+                    'host' => (string) ($redisChoices['host'] ?? '127.0.0.1'),
+                    'port' => (int) ($redisChoices['port'] ?? 6379),
+                    'username' => $redisChoices['username'] ?? null,
+                    'password' => $redisChoices['password'] ?? null,
+                    'database' => (int) ($redisChoices['database'] ?? 0),
+                    'prefix' => (string) ($cacheConfig['prefix'] ?? 'atom_rl_'),
+                    'timeoutMs' => (int) \round(((float) ($redisChoices['timeout'] ?? 0.4)) * 1000),
+                ]);
+                if ($candidate->isAvailable()) {
+                    $redis = $candidate;
+                }
+            }
+        }
+
+        $limiter = new self(
+            enabled: $enabled,
+            defaultMaxAttempts: $maxAttempts,
+            defaultDecay: $decaySeconds,
+            redis: $redis,
+            memoryCache: $memoryCache,
+            exemptIps: $exemptList,
+            trustProxy: $trustProxy,
+            enforceInCli: $enforceInCli,
+            maxBodyBytes: $maxBodyBytes,
+        );
+
+        // Pre-register dedicated policies if configured under `security.rateLimiter.policies`
+        if (\is_array($rlCfg['policies'] ?? null)) {
+            foreach ($rlCfg['policies'] as $policyName => $spec) {
+                if (\is_array($spec)) {
+                    $limiter->registerPolicy(
+                        (string) $policyName,
+                        (int) ($spec['maxAttempts'] ?? $maxAttempts),
+                        (int) ($spec['decaySeconds'] ?? $decaySeconds),
+                    );
+                }
+            }
+        }
+
+        return $limiter;
+    }
+
+    public function isEnabled(): bool
+    {
+        return $this->enabled;
+    }
+
+    /**
+     * Registers or updates a named rate-limit policy (e.g. `'global'`, `'atpi'`, `'livedata'`, `'login'`).
+     */
+    public function registerPolicy(string $policy, int $maxAttempts, int|Duration $decay): self
+    {
+        $cleanName = \trim($policy) !== '' ? \trim($policy) : 'global';
+        if (!isset($this->policies[$cleanName]) && \count($this->policies) >= 128) {
+            $oldest = \array_key_first($this->policies);
+            if ($oldest !== null && $oldest !== 'global') {
+                unset($this->policies[$oldest]);
+            }
+        }
+
+        $decaySec = $decay instanceof Duration ? (int) $decay->seconds : $decay;
+        $this->policies[$cleanName] = [
+            'maxAttempts' => \clamp($maxAttempts, 1, 10_000_000),
+            'decaySeconds' => \clamp($decaySec, 1, 604_800),
+        ];
+
+        return $this;
+    }
+
+    /**
+     * Records `$cost` hit(s) against `$identifier` under `$policy` (or explicit `$maxAttempts` / `$decay`)
+     * and returns an immutable `RateLimitDecision`.
+     */
+    public function attempt(
+        #[SensitiveParameter]
+        string $identifier,
+        ?int $maxAttempts = null,
+        int|Duration|null $decay = null,
+        string $policy = 'global',
+        int $cost = 1,
+        ?int $nowEpoch = null,
+    ): RateLimitDecision {
+        $spec = $this->policies[$policy] ?? $this->policies['global'] ?? ['maxAttempts' => 120, 'decaySeconds' => 60];
+        $limit = $maxAttempts !== null ? \clamp($maxAttempts, 1, 10_000_000) : $spec['maxAttempts'];
+        $decaySec = $decay !== null
+            ? \clamp($decay instanceof Duration ? (int) $decay->seconds : $decay, 1, 604_800)
+            : $spec['decaySeconds'];
+
+        $now = $nowEpoch ?? \time();
+        $windowIndex = \intdiv($now, $decaySec);
+        $resetAt = ($windowIndex + 1) * $decaySec;
+        $ttl = \max(1, $resetAt - $now);
+
+        $hashedId = \hash('xxh3', $identifier);
+        $bucketKey = "{$this->prefix}{$policy}:{$windowIndex}:{$hashedId}";
+
+        if (!$this->enabled) {
+            return new RateLimitDecision(
+                allowed: true,
+                policy: $policy,
+                bucketKey: $bucketKey,
+                limit: $limit,
+                remaining: $limit,
+                hits: 0,
+                resetAtEpoch: $resetAt,
+                retryAfterSeconds: 0,
+            );
+        }
+
+        $step = \clamp($cost, 1, 10_000);
+        $hits = $this->incrementWindowCounter($bucketKey, $step, $ttl);
+        $allowed = $hits <= $limit;
+        $remaining = \max(0, $limit - $hits);
+
+        return new RateLimitDecision(
+            allowed: $allowed,
+            policy: $policy,
+            bucketKey: $bucketKey,
+            limit: $limit,
+            remaining: $remaining,
+            hits: $hits,
+            resetAtEpoch: $resetAt,
+            retryAfterSeconds: $allowed ? 0 : $ttl,
+        );
+    }
+
+    /**
+     * Evaluates an incoming `Request` against `$policy` without throwing.
+     */
+    public function checkRequest(Request $request, string $policy = 'global', ?int $nowEpoch = null): RateLimitDecision
+    {
+        $spec = $this->policies[$policy] ?? $this->policies['global'] ?? ['maxAttempts' => 120, 'decaySeconds' => 60];
+        $now = $nowEpoch ?? \time();
+        $resetAt = (\intdiv($now, $spec['decaySeconds']) + 1) * $spec['decaySeconds'];
+
+        if (!$this->enabled || (\PHP_SAPI === 'cli' && !$this->enforceInCli)) {
+            return new RateLimitDecision(
+                allowed: true,
+                policy: $policy,
+                bucketKey: 'bypass',
+                limit: $spec['maxAttempts'],
+                remaining: $spec['maxAttempts'],
+                hits: 0,
+                resetAtEpoch: $resetAt,
+            );
+        }
+
+        // Preflight `OPTIONS` requests are not charged against client quota
+        if ($request->isOptions()) {
+            return new RateLimitDecision(
+                allowed: true,
+                policy: $policy,
+                bucketKey: 'options_preflight',
+                limit: $spec['maxAttempts'],
+                remaining: $spec['maxAttempts'],
+                hits: 0,
+                resetAtEpoch: $resetAt,
+            );
+        }
+
+        $clientIp = $request->getClientIp(trustProxy: $this->trustProxy);
+        if (isset($this->exemptIps[$clientIp])) {
+            return new RateLimitDecision(
+                allowed: true,
+                policy: $policy,
+                bucketKey: 'exempt:' . $clientIp,
+                limit: $spec['maxAttempts'],
+                remaining: $spec['maxAttempts'],
+                hits: 0,
+                resetAtEpoch: $resetAt,
+            );
+        }
+
+        $identity = $this->resolveRequestIdentity($request, $clientIp);
+        return $this->attempt($identity, policy: $policy, nowEpoch: $now);
+    }
+
+    /**
+     * Earliest-stage kernel guard: validates `maxBodyBytes` (`413`) and rate-limit quota (`429`),
+     * attaching `X-RateLimit-*` / `Retry-After` headers onto `$response`.
+     */
+    public function enforceRequest(
+        Request $request,
+        Response $response,
+        string $policy = 'global',
+        ?int $nowEpoch = null,
+    ): RateLimitDecision {
+        if ($this->maxBodyBytes > 0) {
+            $declaredLength = $request->getContentLength();
+            if ($declaredLength > $this->maxBodyBytes) {
+                throw new PayloadTooLargeException($declaredLength, $this->maxBodyBytes);
+            }
+        }
+
+        $decision = $this->checkRequest($request, $policy, $nowEpoch);
+        if ($decision->bucketKey !== 'bypass' && $decision->bucketKey !== 'options_preflight') {
+            $response->withRateLimitHeaders(
+                limit: $decision->limit,
+                remaining: $decision->remaining,
+                resetAtEpoch: $decision->resetAtEpoch,
+                retryAfterSeconds: $decision->allowed ? null : $decision->retryAfterSeconds,
+            );
+        }
+
+        if (!$decision->allowed) {
+            throw new TooManyRequestsException($decision);
+        }
+
+        return $decision;
+    }
+
+    /**
+     * Resets the current time-window counter for `$identifier` under `$policy`.
+     */
+    public function reset(#[SensitiveParameter] string $identifier, string $policy = 'global', ?int $nowEpoch = null): void
+    {
+        $spec = $this->policies[$policy] ?? $this->policies['global'] ?? ['maxAttempts' => 120, 'decaySeconds' => 60];
+        $now = $nowEpoch ?? \time();
+        $windowIndex = \intdiv($now, $spec['decaySeconds']);
+        $hashedId = \hash('xxh3', $identifier);
+        $bucketKey = "{$this->prefix}{$policy}:{$windowIndex}:{$hashedId}";
+
+        if ($this->redis !== null) {
+            $this->redis->del($bucketKey);
+        }
+        $this->memoryCache->delete($bucketKey);
+    }
+
+    private function resolveRequestIdentity(Request $request, string $clientIp): string
+    {
+        $bearer = $request->getBearerToken();
+        if ($bearer !== null) {
+            return 'bearer:' . $bearer;
+        }
+
+        $apiKey = $request->getApiKey();
+        if ($apiKey !== null) {
+            return 'apikey:' . $apiKey;
+        }
+
+        return 'ip:' . $clientIp;
+    }
+
+    private function incrementWindowCounter(string $bucketKey, int $step, int $ttlSeconds): int
+    {
+        if ($this->redis !== null) {
+            $total = 0;
+            for ($i = 0; $i < $step; $i++) {
+                $total = $this->redis->incr($bucketKey, $ttlSeconds);
+            }
+            if ($total > 0) {
+                return $total;
+            }
+        }
+
+        return $this->memoryCache->increment($bucketKey, $step, Duration::fromSeconds($ttlSeconds));
+    }
+}

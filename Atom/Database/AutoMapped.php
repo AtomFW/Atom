@@ -4,126 +4,114 @@ declare(strict_types=1);
 
 namespace Atom\DataBase;
 
-use Atom\Atom;
-use Atom\Types\Point;
+use Atom\Filter\TypeCaster;
 
 /**
- * The AutoMapped class is a database abstraction layer that provides:
- * - Database connection management with configuration support
- * - Table name handling with prefix functionality
- * - Type conversion utilities for database operations
- * - Query building assistance through method chaining
- * - Transaction handling capabilities
- * - Identifier quoting and escaping
- * 
- * This class serves as a foundation for database interactions in PHP applications,
- * abstracting away low-level database specifics while providing convenient utility methods.
- * It's designed to work with Doctrine DBAL for database operations and provides
- * additional helpful methods for common database tasks.
- * 
- * Key features include:
- * - Dynamic table name resolution with prefix support
- * - Type conversion between PHP and database formats
- * - Automated transaction handling
- * - Flexible column/property name mapping
- * - Support for different database drivers through Doctrine DBAL
- * 
- * Usage example:
- * ```php
- * $db = new AutoMapped($config);
- * $users = $db->table('users')->where('active', 1)->fetchAll();
- * ```
+ * Stateless database <-> PHP value mapper delegating to the unified TypeCaster engine.
  */
-class AutoMapped
+final readonly class AutoMapped
 {
     /**
-     * Maps a value from database to its PHP representation based on type
-     *
-     * @param int|string $value The value as retrieved from the database
-     * @param string $type The database column type
-     * @return mixed The value properly typed for PHP usage
+     * Maps a value retrieved from the database to its typed PHP representation.
      */
-    public static function mapValueFromDB(int|string $value, string $type) {
-        $longitude = $latitude = 0;
-        if ($type == ["point", 'location', 'gps']) {
-            \sscanf($value, "POINT(%f %f)", $longitude, $latitude);
-        }
-
-        $valueParameter = 0;
-        if (strstr((string)$type, ":") && (substr_count($type, ":") === 1)) {
-            [$type, $valueParameter] = explode(":", $type);
-            if (\intval($valueParameter)) {
-                $valueParameter = (int)$valueParameter;
-            }
-            if (\floatval($valueParameter)) {
-                $valueParameter = (float)$valueParameter;
-            }
-        }
-
-        $class = null;
-        if (substr_count($type, "\\") >= 3) {
-            if (class_exists($type)) {
-                $class = new $type();
-                $type = "class";
-            }
-        }
-
-        return match($type) {
-            'int'           => (int)$value,
-            'float'         => (float)$value,
-            'boolean'       => (bool)$value,
-            'string'        => (string)$value,
-            'array'         => (array)$value,
-            'object'        => (object)$value,
-            'null'          => null,
-            'datetime'      => Atom::$app->datetime->atom($value),
-            'date'          => Atom::$app->datetime->atomDate($value),
-            'time'          => Atom::$app->datetime->atomTime($value),
-            'rawdatetime'   => Atom::$app->datetime->parseFromLocale($value, ATOM_LOCAE, ATOM_TIMEZONE),
-            'json'          => json_decode($value, true),
-            'stringJson'    => json_decode($value),
-            'decimal'       => number_format((float)$value, (int)$valueParameter),
-            'point', 'location', 'gps' => new Point((float)$latitude, (float)$longitude),
-            'uuid'          => vsprintf('%s-%s-%s-%s-%s', unpack('H8a/H4b/H4c/H4d/H12e', $value)),
-            'class' => $class->toPHP($value),
-            default    => $value
-        };
-    }
-    
-    /**
-     * Maps a PHP value to its corresponding database representation based on type.
-     *
-     * @param int|string $value The input value to be mapped.
-     * @param string $type The expected data type for mapping (e.g., 'string', 'int', 'datetime').
-     * @return mixed The value after being processed or converted according to the specified type.
-     */
-    public static function mapValueFromPHP(int|string|object|array|null $value, string $type): mixed
+    public static function mapValueFromDB(mixed $value, ?string $type): mixed
     {
-        if ($value == null) {
-            return $value;
-        }
+        return TypeCaster::castFromDatabase($value, $type);
+    }
 
-        $longitude = $latitude = 0;
-        if (\in_array($type, ['point', 'location', 'gps'])) {
-            sscanf($value, "%f,%f", $longitude, $latitude);
-        }
+    /**
+     * Maps a PHP value to its database representation based on target type.
+     */
+    public static function mapValueFromPHP(mixed $value, ?string $type): mixed
+    {
+        return TypeCaster::castToDatabase($value, $type);
+    }
 
-        $class = null;
-        if (substr_count($type, "\\") >= 3) {
-            if (class_exists($type)) {
-                $class = new $type();
-                $type = "class";
+    /**
+     * Maps a raw form/HTTP input value to its typed PHP representation.
+     */
+    public static function mapValueFromForm(
+        mixed $value,
+        ?string $type,
+        bool $allowsNull = false,
+        int|float|null $min = null,
+        int|float|null $max = null,
+    ): mixed {
+        return TypeCaster::castFromForm(
+            value: $value,
+            type: $type,
+            phpType: null,
+            allowsNull: $allowsNull,
+            min: $min,
+            max: $max,
+        );
+    }
+
+    /**
+     * Maps an entire associative database row using a column => type map.
+     *
+     * @param array<string, mixed> $row
+     * @param array<string, string|array<int, string>|callable(mixed): mixed> $types
+     * @return array<string, mixed>
+     */
+    public static function mapRowFromDB(array $row, array $types): array
+    {
+        $mapped = [];
+        foreach ($row as $column => $value) {
+            if (!isset($types[$column])) {
+                $mapped[$column] = $value;
+                continue;
             }
+
+            $spec = $types[$column];
+            if (\is_callable($spec) && !\is_string($spec) && !\is_array($spec)) {
+                $mapped[$column] = $spec($value);
+                continue;
+            }
+
+            $typeName = TypeCaster::extractTypeSpec($spec, forWrite: false);
+            $mapped[$column] = $value === null ? null : TypeCaster::castFromDatabase($value, $typeName);
         }
 
-        return match($type) {
-            'datetime','date', 'time'               => Atom::$app->datetime->toSQL($value),
-            'json'                                  => json_encode($value),
-            'point', 'location', 'gps'              => new Point((float)$latitude, (float)$longitude)->toSql(),
-            'raw_point', 'raw_location', 'raw_gps'  => (object)$value,
-            'uuid'                                  => str_replace('-', "", pack('H8a/H4b/H4c/H4d/H12e', $value)),
-            'class'                                 => $class->toSQL($value),
-            default                                 => $value
-        };
+        return $mapped;
+    }
+
+    /**
+     * Maps an entire associative PHP array to database-ready values using a column => type map.
+     *
+     * @param array<string, mixed> $row
+     * @param array<string, string|array<int, string>|callable(mixed): mixed> $types
+     * @return array<string, mixed>
+     */
+    public static function mapRowFromPHP(array $row, array $types): array
+    {
+        $mapped = [];
+        foreach ($row as $column => $value) {
+            if (!isset($types[$column])) {
+                $mapped[$column] = $value;
+                continue;
+            }
+
+            $spec = $types[$column];
+            if (\is_callable($spec) && !\is_string($spec) && !\is_array($spec)) {
+                $mapped[$column] = $spec($value);
+                continue;
+            }
+
+            $typeName = TypeCaster::extractTypeSpec($spec, forWrite: true);
+            $mapped[$column] = TypeCaster::castToDatabase($value, $typeName);
+        }
+
+        return $mapped;
+    }
+
+    /**
+     * Returns all built-in auto-mapping type identifiers supported without custom classes.
+     *
+     * @return list<string>
+     */
+    public static function supportedTypes(): array
+    {
+        return TypeCaster::supportedTypes();
     }
 }

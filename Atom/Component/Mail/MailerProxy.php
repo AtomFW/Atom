@@ -4,59 +4,90 @@ declare(strict_types=1);
 
 namespace Atom\Component\Mail;
 
-use PHPMailer\PHPMailer\PHPMailer;
+use Atom\Component\Mail\Support\PHPMailerSmtpConfigurator;
+use Atom\Security\SecretMasker;
 use PHPMailer\PHPMailer\Exception as PHPMailerException;
+use PHPMailer\PHPMailer\PHPMailer;
+use PHPMailer\PHPMailer\SMTP;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use Random\Engine\Secure;
+use Random\Randomizer;
+use SensitiveParameter;
 
 /**
- * PHPMailerWrapper
+ * PHPMailer wrapper with secret masking in logs, test mode, and cryptographically safe message headers.
  *
- * - Subclass of PHPMailer to keep a single instantiation and extend with helpers.
- * - Constructor accepts options (array|object) and an optional PSR-3 logger.
- * - Provides convenient methods: configureSMTP, setDKIM, sendHtml, sendText, sendLoop, sendOnce (test mode aware), etc.
+ * Every message built through {@see self::sendHtml()}, {@see self::sendText()} and {@see self::sendLoop()}
+ * starts from a fully reset state, so recipients, Reply-To, headers, bodies and the envelope sender can never
+ * leak from one message into the next. All public `send*` methods honour their `bool` contract: invalid input
+ * is reported through {@see self::getLastError()} instead of escaping as an exception.
  *
+ * Not coroutine-shareable: the instance holds the message under construction, so create one per message/batch
+ * (e.g. through {@see \Atom\Component\Mail\MailerFactory}) instead of sharing it between Swoole coroutines.
  */
 final class MailerProxy extends PHPMailer
 {
-    /** @var LoggerInterface */
-    protected LoggerInterface $logger;
+    /**
+     * Static Atom headers appended to every message built by this proxy.
+     *
+     * @var array<string, string>
+     */
+    private const array ATOM_HEADERS = [
+        'X-Atom' => 'true',
+        'X-Mailer' => 'With Atom Framework',
+    ];
 
-    /** @var array Normalized options */
-    protected array $opts = [];
+    private const int NORMAL_PRIORITY = 3;
+    private const int IDENTITY_MIN = 40000;
+    private const int IDENTITY_MAX = 44444;
+    private const int DEFAULT_TIMEOUT = 60;
 
-    /** @var bool If true, do not actually call network send; used for testing. */
-    protected bool $testMode = false;
+    private readonly LoggerInterface $logger;
+    private readonly SecretMasker $masker;
+    private readonly string $initialFrom;
+    private readonly string $initialFromName;
 
-    /** @var string|null last error message */
-    protected ?string $lastError = null;
+    /** @var array<string, mixed> */
+    private array $opts = [];
 
-    /** @var array|null from address and name */
-    protected ?array $from = null;
+    private bool $testMode = false;
+    private ?string $lastError = null;
+
+    /** @var array{address?: string, name?: string}|null */
+    private ?array $from = null;
 
     /**
-     * @param array|object|null $options SMTP / behavior options (see configureSMTP)
-     * @param LoggerInterface|null $logger PSR-3 logger; if null, NullLogger is used
-     * @param bool $exceptions pass to PHPMailer constructor (enable exceptions)
+     * @param array<string, mixed>|object|null $options
      */
     public function __construct(
-        array|object|null $options = null,
+        #[SensitiveParameter] array|object|null $options = null,
         ?LoggerInterface $logger = null,
-        bool $exceptions = true
+        bool $exceptions = true,
+        ?SecretMasker $masker = null,
     ) {
-        // Call parent constructor once; $exceptions toggles PHPMailer exceptions mode
         parent::__construct($exceptions);
 
         $this->logger = $logger ?? new NullLogger();
+        $this->masker = $masker ?? new SecretMasker();
+        $this->initialFrom = $this->From;
+        $this->initialFromName = $this->FromName;
+
+        // Never echo SMTP debug output (breaks HTTP/Swoole responses): route it to the PSR-3 logger.
+        $this->Debugoutput = $this->logger;
+
         $this->opts = $this->normalizeOptions($options);
 
-        // sensible defaults
-        $this->CharSet = $this->opts['charset'] ?? 'UTF-8';
-        $this->Timeout = (int)($this->opts['timeout'] ?? 60);
-        $this->SMTPKeepAlive = (bool)($this->opts['smtp_keepalive'] ?? true);
+        $this->CharSet = (string) ($this->opts['charset'] ?? 'UTF-8');
+        $this->Timeout = \clamp(
+            (int) ($this->opts['timeout'] ?? self::DEFAULT_TIMEOUT),
+            PHPMailerSmtpConfigurator::MIN_TIMEOUT,
+            PHPMailerSmtpConfigurator::MAX_TIMEOUT,
+        );
+        // Single messages close the SMTP socket right after sending; sendLoop() reuses one connection per batch.
+        $this->SMTPKeepAlive = (bool) ($this->opts['smtp_keepalive'] ?? false);
 
-        // configure transport if requested in options
-        if (!empty($this->opts['mailer'])) {
+        if (!empty($this->opts['mailer']) && \is_string($this->opts['mailer'])) {
             $this->setTransport($this->opts['mailer']);
         }
 
@@ -64,194 +95,115 @@ final class MailerProxy extends PHPMailer
             $this->configureSMTP($this->opts['smtp']);
         }
 
-        // set DKIM if present
         if (!empty($this->opts['dkim']) && \is_array($this->opts['dkim'])) {
             $this->setDKIM($this->opts['dkim']);
         }
 
-        // test mode
-        if (!empty($this->opts['testMode'])) {
+        if (!empty($this->opts['testMode']) || !empty($this->opts['test_mode'])) {
             $this->setTestMode(true);
         }
 
-        if (!empty($this->opts['from'])) {
+        if (!empty($this->opts['from']) && \is_array($this->opts['from'])) {
             $this->from = $this->opts['from'];
         }
 
-        $this->logger->debug('PHPMailerWrapper initialized', ['opts' => $this->opts]);
+        $this->logger->debug('PHPMailerWrapper initialized', ['opts' => $this->masker->maskArray($this->opts)]);
     }
 
-    // -------------------------
-    // Options normalization
-    // -------------------------
-    protected function normalizeOptions(array|object|null $options): array
+    /**
+     * @param array<string, mixed>|object|null $options
+     * @return array<string, mixed>
+     */
+    private function normalizeOptions(#[SensitiveParameter] array|object|null $options): array
     {
         if ($options === null) {
             return [];
         }
 
         if (\is_object($options)) {
-            $options = (array)$options;
+            $options = \get_object_vars($options);
         }
 
-        // allowed / common keys with defaults
-        $allowed = [
-            'mailer', // 'smtp'|'mail'|'sendmail'
-            'charset',
-            'timeout',
-            'smtp' => [], // nested smtp config
-            'dkim' => [], // nested dkim config
-            'smtp_keepalive' => true,
-            'smtp_options' => [], // SMTPOptions
-            'test_mode' => false,
-        ];
-        // merge without strict filtering — keep user keys
-        return array_replace_recursive([
+        return \array_replace_recursive([
             'mailer' => $options['mailer'] ?? $options['transport'] ?? null,
             'charset' => $options['charset'] ?? 'UTF-8',
-            'timeout' => $options['timeout'] ?? 60,
+            'timeout' => $options['timeout'] ?? self::DEFAULT_TIMEOUT,
             'smtp' => $options['smtp'] ?? ($options['smtp_config'] ?? []),
             'dkim' => $options['dkim'] ?? [],
-            'smtp_keepalive' => $options['smtp_keepalive'] ?? true,
+            'smtp_keepalive' => $options['smtp_keepalive'] ?? false,
             'smtp_options' => $options['smtp_options'] ?? [],
             'test_mode' => $options['test_mode'] ?? false,
-        ], (array)$options);
+        ], $options);
     }
 
-    // -------------------------
-    // Transport helpers
-    // -------------------------
-
-    /**
-     * Set transport: 'smtp'|'mail'|'sendmail'
-     */
     public function setTransport(string $mode): void
     {
-        $mode = strtolower($mode);
-        switch ($mode) {
-            case 'smtp':
-                $this->isSMTP();
-                break;
-            case 'sendmail':
-                $this->isSendmail();
-                break;
-            case 'mail':
-            default:
-                $this->isMail();
-                break;
-        }
+        $mode = \strtolower($mode);
+        match ($mode) {
+            'smtp' => $this->isSMTP(),
+            'sendmail', 'local' => $this->isSendmail(),
+            default => $this->isMail(),
+        };
         $this->logger->info('Transport set', ['transport' => $mode]);
     }
 
     /**
-     * Configure SMTP options.
+     * Configures SMTP transport; accepts the `config/mail.php` keys (see {@see PHPMailerSmtpConfigurator}).
      *
-     * Expected keys in $cfg:
-     *   host, port, username, password, encryption ('ssl'|'tls'), smtp_auth (bool), timeout (int),
-     *   keepalive (bool), smtp_options (array for PHPMailer's SMTPOptions)
-     *
-     * @param array|object $cfg
+     * @param array<string, mixed>|object $cfg
      */
-    public function configureSMTP(array|object $cfg): void
+    public function configureSMTP(#[SensitiveParameter] array|object $cfg): void
     {
         if (\is_object($cfg)) {
-            $cfg = (array)$cfg;
+            $cfg = \get_object_vars($cfg);
         }
 
         $this->isSMTP();
-        $this->Host = $cfg['host'] ?? $cfg['smtpHost'] ?? $this->Host;
-        $this->Port = (int)($cfg['port'] ?? $cfg['smtpPort'] ?? $this->Port);
-        $this->SMTPAuth = isset($cfg['smtpAuth']) ? (bool)$cfg['smtpAuth'] : $this->SMTPAuth;
+        PHPMailerSmtpConfigurator::apply($this, $cfg);
 
-        if (!empty($cfg['username'] ?? $cfg['user'] ?? null)) {
-            $this->Username = $cfg['username'] ?? $cfg['user'];
-        }
+        $this->opts['smtp'] = $this->masker->maskArray($cfg);
 
-        if (!empty($cfg['password'] ?? null)) {
-            $this->Password = $cfg['password'];
-        }
-
-        if (!empty($cfg['encryption'] ?? null)) {
-            $enc = strtolower((string)$cfg['encryption']);
-            if ($enc === 'ssl' || $enc === 'tls') {
-                $this->SMTPSecure = $enc;
-            }
-        }
-
-        if (isset($cfg['timeout'])) {
-            $this->Timeout = (int)$cfg['timeout'];
-        }
-
-        if (isset($cfg['keepalive'])) {
-            $this->SMTPKeepAlive = (bool)$cfg['keepalive'];
-        }
-
-        if (!empty($cfg['smtpOptions']) && is_array($cfg['smtpOptions'])) {
-            $this->SMTPOptions = $cfg['smtpOptions'];
-        }
-
-        if (isset($cfg["localDomain"]) || isset($cfg["hostname"])) {
-            $this->Hostname = $cfg['localDomain'] ?? $cfg['hostname'] ?? $this->Hostname;
-        }
-
-        if (isset($cfg['charset'])) {
-            $this->CharSet = $cfg['charset'];
-        }
-
-        // save to opts
-        $this->opts['smtp'] = $cfg;
-
-        $this->logger->info(
-            'SMTP configured',
-            [
-                        'host' => $this->Host,
-                        'port' => $this->Port,
-                        'auth' => $this->SMTPAuth
-                ]
-        );
+        $this->logger->info('SMTP configured', [
+            'host' => $this->Host,
+            'port' => $this->Port,
+            'auth' => $this->SMTPAuth,
+            'secure' => $this->SMTPSecure,
+        ]);
     }
 
-    // -------------------------
-    // DKIM
-    // -------------------------
-
     /**
-     * Set DKIM options for PHPMailer.
-     *
-     * $opts should include: domain, selector, private_key_file, passphrase (optional)
+     * @param array<string, mixed> $opts
      */
-    public function setDKIM(array $opts): void
+    public function setDKIM(#[SensitiveParameter] array $opts): void
     {
-        // minimal validation and assignment to PHPMailer properties
         if (empty($opts['domain']) || empty($opts['selector']) || empty($opts['private_key_file'])) {
-            $this->logger->warning('DKIM options incomplete; skipping DKIM configuration', ['opts' => $opts]);
+            $this->logger->warning('DKIM options incomplete; skipping DKIM configuration', [
+                'opts' => $this->masker->maskArray($opts),
+            ]);
             return;
         }
-        $this->DKIM_domain = $opts['domain'];
-        $this->DKIM_selector = $opts['selector'];
-        $this->DKIM_private = $opts['private_key_file'];
+
+        $this->DKIM_domain = (string) $opts['domain'];
+        $this->DKIM_selector = (string) $opts['selector'];
+        $this->DKIM_private = (string) $opts['private_key_file'];
         if (!empty($opts['passphrase'])) {
-            $this->DKIM_passphrase = $opts['passphrase'];
+            $this->DKIM_passphrase = (string) $opts['passphrase'];
         }
         if (!empty($opts['identity'])) {
-            $this->DKIM_identity = $opts['identity'];
+            $this->DKIM_identity = (string) $opts['identity'];
         }
-        $this->opts['dkim'] = $opts;
-        $this->logger->info('DKIM configured', ['domain' => $opts['domain'], 'selector' => $opts['selector']]);
+
+        $this->opts['dkim'] = $this->masker->maskArray($opts);
+        $this->logger->info('DKIM configured', [
+            'domain' => $opts['domain'],
+            'selector' => $opts['selector'],
+        ]);
     }
 
-    // -------------------------
-    // Test mode
-    // -------------------------
-
-    /**
-     * Enable / disable test mode.
-     * When enabled, send() will not call network and will return true (after logging).
-     */
     public function setTestMode(bool $on = true): void
     {
         $this->testMode = $on;
-        $this->SMTPDebug = $on ? 2 : 0;
+        $this->SMTPDebug = $on ? SMTP::DEBUG_SERVER : SMTP::DEBUG_OFF;
         $this->opts['test_mode'] = $on;
         $this->logger->info('Test mode ' . ($on ? 'enabled' : 'disabled'));
     }
@@ -261,64 +213,38 @@ final class MailerProxy extends PHPMailer
         return $this->testMode;
     }
 
-    // -------------------------
-    // Sending overrides & helpers
-    // -------------------------
-
-    /**
-     * Override send() to support test mode and consistent logging.
-     *
-     * @return bool
-     */
+    #[\Override]
     public function send(): bool
     {
         $this->lastError = null;
 
-        // If test mode, simulate success but go through the motions
         if ($this->testMode) {
             $this->logger->debug('Test mode: send simulated', [
                 'from' => $this->From,
-                'to' => self::getToAddresses(),
+                'to' => $this->getToEmails(includeQueued: true),
                 'subject' => $this->Subject,
             ]);
             return true;
         }
 
         try {
-            parent::send();
-            return true;
+            return (bool) parent::send();
         } catch (PHPMailerException $e) {
-            $this->lastError = $e->getMessage();
-            $this->logger->warning('Email not sent', ['error' => $this->lastError]);
-            $this->logger->error('PHPMailer exception on send', ['exception' => $e]);
-            return false;
+            return $this->fail('PHPMailer exception on send', $e);
         } catch (\Throwable $e) {
-            $this->lastError = $e->getMessage();
-            $this->logger->error('Unexpected exception on send', ['exception' => $e]);
-            return false;
+            return $this->fail('Unexpected exception on send', $e);
         }
     }
 
-    /**
-     * Return last error message (if any).
-     */
     public function getLastError(): ?string
     {
-        return $this->lastError ?? ($this->ErrorInfo);
+        return $this->lastError ?? ($this->ErrorInfo !== '' ? $this->ErrorInfo : null);
     }
 
-    // -------------------------
-    // Convenience send helpers
-    // -------------------------
-
     /**
-     * Send HTML email to single recipient (quick helper).
-     *
-     * @param string $to email or "Name <email>"
-     * @param string $subject
-     * @param string $html
-     * @param string|null $from optional from "Name <email>"
-     * @return bool
+     * @param array<int, array<string, mixed>>|null $addStringAttachments
+     * @param array<int, array<string, mixed>>|null $addEmbeddedImage Items: `cid` + either `content`
+     *        (in-memory data, `filename` used as MIME name) or `path`/`filename` (file on disk).
      */
     public function sendHtml(
         string $to,
@@ -328,71 +254,24 @@ final class MailerProxy extends PHPMailer
         ?string $alt = null,
         ?string $addReplyTo = null,
         ?array $addStringAttachments = null,
-        ?array $addEmbeddedImage = null
+        ?array $addEmbeddedImage = null,
     ): bool {
-        $this->clearAddresses();
-        $this->clearAttachments();
-
-        if ($from !== null) {
-            [$addr, $name] = $this->splitAddressAndName($from);
-            $this->setFrom($addr, $name);
-        } else {
-            $this->setFrom($this->from["address"], $this->from["name"]);
-        }
-
-        [$addr, $name] = $this->splitAddressAndName($to);
-        $this->addAddress($addr, $name);
-
-        $this->isHTML(true);
-        $this->Subject = $subject;
-        $this->Body = $html;
-
-        if ($alt !== null) {
-            $this->AltBody = $alt;
-        } else {
-            $this->AltBody = strip_tags($html);
-        }
-
-        if ($addReplyTo !== null) {
-            $this->addReplyTo($addReplyTo);
-        }
-
-        if ($addStringAttachments !== null) {
-            foreach ($addStringAttachments as $attachment) {
-                $this->addStringAttachment(
-                    $attachment['filename'],
-                    $attachment['content'],
-                    $attachment['encoding'],
-                    $attachment['type'] ?? null,
-                    $attachment['disposition'] ?? null
-                );
-            }
-        }
-
-        if ($addEmbeddedImage !== null) {
-            foreach ($addEmbeddedImage as $attachment) {
-                $this->addEmbeddedImage(
-                    $attachment['filename'],
-                    $attachment['content'],
-                    $attachment['cid'],
-                    $attachment['type'] ?? null,
-                    $attachment['disposition'] ?? null
-                );
-            }
-        }
-
-        $this->XMailer = ' ';
-        $this->addCustomHeader('X-Priority', '3 (Normal)');
-        $this->addCustomHeader('X-Atom', "true");
-        $this->addCustomHeader('X-Mailer', 'With Atom Framework');
-        $this->addCustomHeader('X-Identity', (string)mt_rand(40000, 44444));
-        $this->addCustomHeader('T-Attechment', "true");
-
-        return $this->send();
+        return $this->prepareAndSend(
+            $to,
+            $subject,
+            $html,
+            true,
+            $from,
+            $alt ?? \strip_tags($html),
+            $addReplyTo,
+            $addStringAttachments,
+            $addEmbeddedImage,
+        );
     }
 
     /**
-     * Send plain text email to single recipient (quick helper).
+     * @param array<int, array<string, mixed>>|null $addStringAttachments
+     * @param array<int, array<string, mixed>>|null $addEmbeddedImage
      */
     public function sendText(
         string $to,
@@ -402,217 +281,265 @@ final class MailerProxy extends PHPMailer
         ?string $alt = null,
         ?string $addReplyTo = null,
         ?array $addStringAttachments = null,
-        ?array $addEmbeddedImage = null
+        ?array $addEmbeddedImage = null,
     ): bool {
-        $this->clearAddresses();
-        $this->clearAttachments();
+        return $this->prepareAndSend(
+            $to,
+            $subject,
+            $text,
+            false,
+            $from,
+            $alt,
+            $addReplyTo,
+            $addStringAttachments,
+            $addEmbeddedImage,
+        );
+    }
 
-        if ($from !== null) {
-            [$addr, $name] = $this->splitAddressAndName($from);
-            $this->setFrom($addr, $name);
-        } else {
-            $this->setFrom($this->from["address"], $this->from["name"]);
-        }
+    /**
+     * @param array<int, array<string, mixed>>|null $addStringAttachments
+     * @param array<int, array<string, mixed>>|null $addEmbeddedImage
+     */
+    private function prepareAndSend(
+        string $to,
+        string $subject,
+        string $body,
+        bool $isHtml,
+        ?string $from,
+        ?string $alt,
+        ?string $addReplyTo,
+        ?array $addStringAttachments,
+        ?array $addEmbeddedImage,
+    ): bool {
+        try {
+            $this->resetForNext();
+            $this->applySender($from);
 
-        [$addr, $name] = $this->splitAddressAndName($to);
-        $this->addAddress($addr, $name);
+            [$addr, $name] = $this->splitAddressAndName($to);
+            $this->addAddress($addr, $name);
 
-        $this->isHTML(false);
-        $this->Subject = $subject;
-        $this->Body = $text;
+            $this->isHTML($isHtml);
+            $this->Subject = $subject;
+            $this->Body = $body;
+            $this->AltBody = $alt ?? '';
 
-        if ($alt !== null) {
-            $this->AltBody = $alt;
-        }
+            if ($addReplyTo !== null) {
+                [$replyAddr, $replyName] = $this->splitAddressAndName($addReplyTo);
+                $this->addReplyTo($replyAddr, $replyName);
+            }
 
-        if ($addReplyTo !== null) {
-            $this->addReplyTo($addReplyTo);
-        }
-
-        if ($addStringAttachments !== null) {
-            foreach ($addStringAttachments as $attachment) {
+            foreach ($addStringAttachments ?? [] as $attachment) {
                 $this->addStringAttachment(
-                    $attachment['filename'],
-                    $attachment['content'],
-                    $attachment['encoding'],
-                    $attachment['type'] ?? null,
-                    $attachment['disposition'] ?? null
+                    (string) ($attachment['content'] ?? ''),
+                    (string) ($attachment['filename'] ?? 'attachment.bin'),
+                    (string) ($attachment['encoding'] ?? self::ENCODING_BASE64),
+                    (string) ($attachment['type'] ?? ''),
+                    (string) ($attachment['disposition'] ?? 'attachment'),
                 );
             }
-        }
 
-        if ($addEmbeddedImage !== null) {
-            foreach ($addEmbeddedImage as $attachment) {
-                $this->addEmbeddedImage(
-                    $attachment['filename'],
-                    $attachment['content'],
-                    $attachment['cid'],
-                    $attachment['type'] ?? null,
-                    $attachment['disposition'] ?? null
-                );
+            foreach ($addEmbeddedImage ?? [] as $image) {
+                $this->attachEmbeddedImage($image);
             }
-        }
 
-        $this->XMailer = ' ';
-        $this->addCustomHeader('X-Priority', '3 (Normal)');
-        $this->addCustomHeader('X-Atom', "true");
-        $this->addCustomHeader('X-Mailer', 'With Atom Framework');
-        $this->addCustomHeader('X-Identity', (string)mt_rand(40000, 44444));
-        $this->addCustomHeader('T-Attechment', "true");
+            $this->applyAtomHeaders();
+        } catch (PHPMailerException | \ValueError $e) {
+            return $this->fail('Email rejected before sending', $e);
+        }
 
         return $this->send();
     }
 
     /**
-     * Send multiple envelopes reusing the same PHPMailer instance (no internal new() per message).
+     * Sends a batch of envelopes over one SMTP connection that is always closed at the end of the batch.
+     * One invalid envelope is counted as failed and never aborts the remaining ones.
      *
-     * Each envelope: [
-     *   'to' => ['email' or 'Name <email>' or ['email','name'], ...],
-     *   'subject' => string,
-     *   'body' => string,
-     *   'is_html' => bool (optional),
-     *   'from' => 'Name <email>' or ['email','name'] (optional),
-     *   'attachments' => [ ['path','name'] , ... ],
-     *   'headers' => ['X-Header' => 'value', ...]
-     * ]
+     * Envelope keys: `to` (string|list<string|array{0: string, 1?: string}>), `from` (string|array{0: string, 1?: string}),
+     * `subject`, `body`, `alt`, `is_html`, `headers` (array<string, string>), `attachments` (list<array{0: string, 1?: string}>).
      *
-     * Returns array ['ok'=>int,'failed'=>int]
+     * @param array<int, array<string, mixed>> $envelopes
+     * @return array{ok: int, failed: int}
      */
     public function sendLoop(array $envelopes): array
     {
         $ok = 0;
         $failed = 0;
-
-        // Keep SMTP connection alive across loop if SMTPKeepAlive true
         $keepAlive = $this->SMTPKeepAlive;
+        $this->SMTPKeepAlive = true;
 
-        foreach ($envelopes as $env) {
-            // reset recipients/attachments
-            try {
-                $this->clearAddresses();
-                $this->clearCCs();
-                $this->clearBCCs();
-                $this->clearReplyTos();
-                $this->clearAllRecipients();
-                $this->clearAttachments();
-            } catch (\Throwable $e) {
-                $this->logger->warning('clear* failed on resetForNext', [ 'exception' => $e]);
-            }
-
-            // from
-            if (!empty($env['from'])) {
-                if (\is_array($env['from'])) {
-                    $this->setFrom($env['from'][0] ?? '', $env['from'][1] ?? '');
+        try {
+            foreach ($envelopes as $envelope) {
+                if ($this->sendEnvelope($envelope)) {
+                    $ok++;
                 } else {
-                    [$addr,$name] = $this->splitAddressAndName((string)$env['from']);
-                    $this->setFrom($addr, $name);
+                    $failed++;
                 }
             }
-
-            // to
-            $tos = $env['to'] ?? [];
-
-            if (!\is_array($tos)) {
-                $tos = [$tos];
-            }
-
-            foreach ($tos as $t) {
-                if (\is_array($t)) {
-                    $this->addAddress($t[0] ?? '', $t[1] ?? '');
-                } else {
-                    [$addr,$name] = $this->splitAddressAndName((string)$t);
-                    $this->addAddress($addr, $name);
-                }
-            }
-
-            // headers
-            if (!empty($env['headers']) && \is_array($env['headers'])) {
-                foreach ($env['headers'] as $hn => $hv) {
-                    $this->addCustomHeader($hn, (string)$hv);
-                }
-            }
-
-            // subject/body
-            $this->Subject = (string)($env['subject'] ?? '');
-            $isHtml = isset($env['is_html']) ? (bool)$env['is_html'] : false;
-            $this->isHTML($isHtml);
-            $this->Body = (string)($env['body'] ?? '');
-
-            // attachments
-            if (!empty($env['attachments']) && \is_array($env['attachments'])) {
-                foreach ($env['attachments'] as $att) {
-                    if (!empty($att[0])) {
-                        $this->addAttachment($att[0], $att[1] ?? '');
-                    }
-                }
-            }
-
-            // send
-            $sent = $this->send();
-            if ($sent) {
-                $ok++;
-            } else {
-                $failed++;
-            }
-
-            // If keepAlive disabled, close SMTP between messages
-            if (!$keepAlive) {
-                try {
-                    $this->smtpClose();
-                } catch (\Throwable $e) {
-                    $this->logger->warning('smtpClose failed', ['exception' => $e]);
-                }
-            }
-        }
-
-        // If we kept alive, optionally close at the end (user can call closeSmtp manually)
-        if ($keepAlive) {
-            try {
-                $this->smtpClose();
-            } catch (\Throwable $e) {
-                $this->logger->warning('smtpClose failed', ['exception' => $e]);
-            }
+        } finally {
+            $this->SMTPKeepAlive = $keepAlive;
+            $this->closeSmtp();
         }
 
         return ['ok' => $ok, 'failed' => $failed];
     }
 
-    // -------------------------
-    // Utility methods
-    // -------------------------
-
     /**
-     * Split "Name <email>" or "email" into [email,name]
+     * @param array<string, mixed> $env
      */
-    protected function splitAddressAndName(string $input): array
+    private function sendEnvelope(array $env): bool
     {
-        if (preg_match('/^(.*)<(.+?)>$/', $input, $m)) {
-            $name = trim($m[1], "\" ' ");
-            $email = trim($m[2]);
-            return [$email, $name];
+        try {
+            $this->resetForNext();
+
+            $from = $env['from'] ?? null;
+            $this->applySender(\is_array($from) || \is_string($from) ? $from : null);
+
+            $tos = $env['to'] ?? [];
+            foreach (\is_array($tos) ? $tos : [$tos] as $t) {
+                if (\is_array($t)) {
+                    $this->addAddress((string) ($t[0] ?? ''), (string) ($t[1] ?? ''));
+                } else {
+                    [$addr, $name] = $this->splitAddressAndName((string) $t);
+                    $this->addAddress($addr, $name);
+                }
+            }
+
+            if (!empty($env['headers']) && \is_array($env['headers'])) {
+                foreach ($env['headers'] as $hn => $hv) {
+                    $this->addCustomHeader((string) $hn, (string) $hv);
+                }
+            }
+
+            $this->Subject = (string) ($env['subject'] ?? '');
+            $this->isHTML((bool) ($env['is_html'] ?? false));
+            $this->Body = (string) ($env['body'] ?? '');
+            $this->AltBody = (string) ($env['alt'] ?? '');
+
+            if (!empty($env['attachments']) && \is_array($env['attachments'])) {
+                foreach ($env['attachments'] as $att) {
+                    if (\is_array($att) && !empty($att[0])) {
+                        $this->addAttachment((string) $att[0], (string) ($att[1] ?? ''));
+                    }
+                }
+            }
+        } catch (PHPMailerException | \ValueError $e) {
+            return $this->fail('Envelope rejected before sending', $e);
         }
-        return [trim($input), ''];
+
+        return $this->send();
     }
 
     /**
-     * Clear recipients and attachments to prepare for next send.
+     * Sender resolution order: explicit value -> configured default `from` -> PHPMailer initial sender.
+     *
+     * @param string|array<int, mixed>|null $from
+     */
+    private function applySender(string|array|null $from): void
+    {
+        if (\is_array($from) && !empty($from[0])) {
+            $this->setFrom((string) $from[0], (string) ($from[1] ?? ''));
+            return;
+        }
+
+        if (\is_string($from) && $from !== '') {
+            [$addr, $name] = $this->splitAddressAndName($from);
+            $this->setFrom($addr, $name);
+            return;
+        }
+
+        if ($this->from !== null && !empty($this->from['address'])) {
+            $this->setFrom((string) $this->from['address'], (string) ($this->from['name'] ?? ''));
+            return;
+        }
+
+        $this->From = $this->initialFrom;
+        $this->FromName = $this->initialFromName;
+    }
+
+    /**
+     * @param array<string, mixed> $image
+     */
+    private function attachEmbeddedImage(array $image): void
+    {
+        $cid = (string) ($image['cid'] ?? '');
+        $encoding = (string) ($image['encoding'] ?? self::ENCODING_BASE64);
+        $type = (string) ($image['type'] ?? '');
+        $disposition = (string) ($image['disposition'] ?? 'inline');
+
+        if (isset($image['content'])) {
+            $this->addStringEmbeddedImage(
+                (string) $image['content'],
+                $cid,
+                (string) ($image['filename'] ?? $image['name'] ?? $cid),
+                $encoding,
+                $type,
+                $disposition,
+            );
+            return;
+        }
+
+        $this->addEmbeddedImage(
+            (string) ($image['path'] ?? $image['filename'] ?? ''),
+            $cid,
+            (string) ($image['name'] ?? ''),
+            $encoding,
+            $type,
+            $disposition,
+        );
+    }
+
+    private function applyAtomHeaders(): void
+    {
+        $this->XMailer = ' ';
+        $this->Priority = self::NORMAL_PRIORITY;
+
+        foreach (self::ATOM_HEADERS as $name => $value) {
+            $this->addCustomHeader($name, $value);
+        }
+
+        $identity = (new Randomizer(new Secure()))->getInt(self::IDENTITY_MIN, self::IDENTITY_MAX);
+        $this->addCustomHeader('X-Identity', (string) $identity);
+    }
+
+    private function fail(string $message, \Throwable $e): false
+    {
+        $this->lastError = $e->getMessage();
+        $this->logger->warning($message, ['error' => $this->lastError, 'exception' => $e]);
+
+        return false;
+    }
+
+    /**
+     * @return array{0: string, 1: string}
+     */
+    private function splitAddressAndName(string $input): array
+    {
+        if (\preg_match('/^(.*)<(.+?)>$/', $input, $m) === 1) {
+            return [\trim($m[2]), \trim($m[1], "\"' ")];
+        }
+
+        return [\trim($input), ''];
+    }
+
+    /**
+     * Resets the whole message state (recipients, Reply-To, bodies, attachments, headers, priority,
+     * envelope sender and last error), so nothing can leak into the next message.
      */
     public function resetForNext(): void
     {
-        try {
-            $this->clearAddresses();
-            $this->clearCCs();
-            $this->clearBCCs();
-            $this->clearReplyTos();
-            $this->clearAllRecipients();
-            $this->clearAttachments();
-            // clear custom headers if present
-            if (method_exists($this, 'clearCustomHeaders')) {
-                $this->clearCustomHeaders();
-            }
-        } catch (\Throwable $e) {
-            $this->logger->warning('clear* failed on resetForNext', ['exception' => $e]);
-        }
+        $this->clearAllRecipients();
+        $this->clearReplyTos();
+        $this->clearAttachments();
+        $this->clearCustomHeaders();
+
+        $this->Subject = '';
+        $this->Body = '';
+        $this->AltBody = '';
+        $this->Ical = '';
+        $this->Sender = '';
+        $this->Priority = null;
+        $this->isHTML(false);
+        $this->lastError = null;
     }
 
     public function closeSmtp(): void
@@ -625,34 +552,33 @@ final class MailerProxy extends PHPMailer
     }
 
     /**
-     * Helper: return simplified list of recipients for logging
+     * Returns plain "To" e-mail addresses (without display names).
+     *
+     * Deliberately does NOT override {@see PHPMailer::getToAddresses()}: the inherited method keeps
+     * the original PHPMailer contract (list of `[address, name]` pairs) and its signature, which differs
+     * between PHPMailer releases (`$includeQueued` was added in 7.5.0). Reading the protected state directly
+     * keeps this method behaviour-identical on every supported PHPMailer 7.x version.
+     *
+     * @param bool $includeQueued Also include IDN addresses queued until send(); they are returned
+     *                            as they were added, without punycode conversion.
+     * @return list<string>
      */
-    public function getToAddresses(): array
+    public function getToEmails(bool $includeQueued = false): array
     {
-        $list = [];
-        try {
-            if (method_exists(parent::class, 'getToAddresses')) {
-                // some PHPMailer versions expose getToAddresses method
-                $addresses = parent::getToAddresses();
-                foreach ($addresses as $a) {
-                    $list[] = \is_array($a) ? ($a[0] ?? '') : (string)$a;
-                }
-            } else {
-                // fallback: inspect property
-                if (property_exists($this, 'to') && is_array($this->to)) {
-                    foreach ($this->to as $a) {
-                        if (\is_array($a)) {
-                            $list[] = $a[0] ?? '';
-                        }
-                    }
-                }
-            }
-        } catch (\Throwable $e) {
-            $this->logger->warning('getToAddresses failed', ['exception' => $e]);
+        $emails = \array_column($this->to, 0);
+
+        if ($includeQueued) {
+            $queued = \array_filter(
+                $this->RecipientsQueue,
+                static fn(array $params): bool => ($params[0] ?? null) === 'to',
+            );
+            $emails = [...$emails, ...\array_column($queued, 1)];
         }
-        return $list;
+
+        return \array_values(\array_unique($emails));
     }
 
+    #[\Override]
     public function __destruct()
     {
         $this->closeSmtp();

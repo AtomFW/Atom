@@ -4,38 +4,45 @@ declare(strict_types=1);
 
 namespace Atom\Security;
 
+use Atom\Atom;
 use Atom\DataBase\AutoMapped;
 use Atom\DataBase\Database;
 use Atom\DateTime\DateTime;
-use Atom\Types\Point;
-use Doctrine\DBAL\ParameterType;
+use Atom\Log\T4LOG;
+use RuntimeException;
+
+use function array_map;
+use function date;
+use function filter_var;
+use function is_string;
+use function str_contains;
+use function str_replace;
+use function time;
 
 /**
- * Class ConnectionSaving
- * Class for saving connection data
- * @package Atom\Security
+ * Persists client connection metadata into the `connections` table when DB is enabled,
+ * or writes structured connection entries directly to `T4LOG` in `noDB` / `microservice` mode.
  */
-final class ConnectionSaving {
-    private static Database $database;
-    private static DateTime $datetime;
-    private static int $serverId;
+final class ConnectionSaving
+{
+    private static ?Database $database = null;
+    private static ?DateTime $datetime = null;
+    private static int $serverId = 0;
 
     /**
-     * Returns an array of column names mapped to their respective
-     * @return array
+     * @return array<string, string>
      */
     protected static function attributesTypes(): array
     {
         return [
-            'ip' => "binary",
-            'datetime' => "datetime",
-            'raw_details' => "json",
+            'ip' => 'binary',
+            'datetime' => 'datetime',
+            'raw_details' => 'json',
         ];
     }
 
     /**
-     * Returns an array of column names mapped to their respective
-     * @return array
+     * @return list<string>
      */
     protected static function attributes(): array
     {
@@ -54,61 +61,89 @@ final class ConnectionSaving {
             'unique_id',
             'server_id',
             'datetime',
-            'raw_details'
+            'raw_details',
         ];
     }
 
-    /**
-     * ConnectionSaving constructor.
-     * @param Database $database
-     * @param DateTime $datetime    
-     */
     public function __construct(
-        Database $database,
+        ?Database $database,
         DateTime $datetime,
-        int $serverId
+        int $serverId = 0,
     ) {
         self::$database = $database;
         self::$datetime = $datetime;
         self::$serverId = $serverId;
     }
 
-    /**
-     * @param Database $database
-     */
-    public static function changeDatabase (Database $database) {
+    public static function changeDatabase(?Database $database): void
+    {
         self::$database = $database;
     }
 
-    /**
-     * @param DateTime $datetime
-     */
-    public static function changeDateTime (DateTime $datetime) {
+    public static function changeDateTime(DateTime $datetime): void
+    {
         self::$datetime = $datetime;
     }
-    
-    /**
-     * @param int $serverId
-     */
-    public static function changeServerId (int $serverId) {
+
+    public static function changeServerId(int $serverId): void
+    {
         self::$serverId = $serverId;
     }
 
     /**
-     * @param array $browserDetector
-     * @param array $connectionInformation
-     * @param array $botDetector
-     * @return int
-     * @throws \Exception
+     * Records connection metadata to standard `T4LOG` files without any database access (`noDB` / `microservice` mode).
+     *
+     * @param array<string, mixed> $browserDetector
+     * @param array<string, mixed> $connectionInformation
+     * @param array<string, mixed> $botDetector
+     * @return array<string, mixed>
      */
-    public static function add (array $browserDetector, array $connectionInformation, array $botDetector): int
-    {
+    public static function logOnly(
+        T4LOG $logger,
+        array $browserDetector,
+        array $connectionInformation,
+        array $botDetector,
+        ?DateTime $datetime = null,
+    ): array {
+        if ($datetime !== null) {
+            self::$datetime = $datetime;
+        }
+
+        $payload = self::dataStructure($browserDetector, $connectionInformation, $botDetector);
+        $payload['mode'] = 'noDB';
+
+        $logger->info('Client connection recorded (noDB/stateless mode).', $payload);
+
+        return $payload;
+    }
+
+    /**
+     * @param array<string, mixed> $browserDetector
+     * @param array<string, mixed> $connectionInformation
+     * @param array<string, mixed> $botDetector
+     */
+    public static function add(
+        array $browserDetector,
+        array $connectionInformation,
+        array $botDetector,
+    ): int {
+        if (isset(Atom::$app) && Atom::$app->isNoDbMode()) {
+            if (isset(Atom::$app->log)) {
+                self::logOnly(Atom::$app->log, $browserDetector, $connectionInformation, $botDetector);
+            }
+
+            return 0;
+        }
+
+        if (self::$database === null) {
+            throw new RuntimeException('Connection saving requires an active Database instance.');
+        }
 
         $normalizeData = self::dataStructure($browserDetector, $connectionInformation, $botDetector);
 
         $mapKeysToValues = [];
         foreach ($normalizeData as $key => $value) {
-            if (\is_string($value) && strstr((string)$value, "POINT")) {
+            if (is_string($value) && str_contains($value, 'POINT')) {
                 $mapKeysToValues[$value] = $key;
                 continue;
             }
@@ -116,77 +151,83 @@ final class ConnectionSaving {
         }
 
         $attributesToBindsProperty = self::$database->attributesToBindsProperty($mapKeysToValues);
-        unset($attributesToBindsProperty['x']);
-        unset($attributesToBindsProperty['y']);
-        $attributesToBindsProperty = array_map(function ($value) {
-            return str_replace(":POINT", "POINT", $value);
-        }, $attributesToBindsProperty);
+        unset($attributesToBindsProperty['x'], $attributesToBindsProperty['y']);
 
+        $replacePointPrefix = str_replace(':POINT', 'POINT', ?);
+        $attributesToBindsProperty = array_map($replacePointPrefix, $attributesToBindsProperty);
+
+        $types = self::attributesTypes();
         foreach ($normalizeData as $key => $value) {
-            if (!isset(self::attributesTypes()[$key])) {
-                continue;
+            if (isset($types[$key])) {
+                $normalizeData[$key] = AutoMapped::mapValueFromPHP($value, $types[$key]);
             }
-
-            $normalizeData[$key] = AutoMapped::mapValueFromPHP($value, self::attributesTypes()[$key]);
         }
 
-        $insert = self::$database->insertInto("connections")->values($attributesToBindsProperty)->setParameters($normalizeData);
+        $insert = self::$database
+            ->insertInto('connections')
+            ->values($attributesToBindsProperty)
+            ->setParameters($normalizeData);
 
         $statement = $insert->executeQuery();
-
-        if ($statement->rowCount() === 0) {
-            throw new \Exception("Connection saving failed");
+        try {
+            if ($statement->rowCount() === 0) {
+                throw new RuntimeException('Connection saving failed');
+            }
+        } finally {
+            $statement->free();
         }
 
-        $statement->free();
-
-        return (int)self::$database->pdo->lastInsertId();
+        return (int) self::$database->pdo->lastInsertId();
     }
 
     /**
-     * @param array $browserDetector
-     * @param array $connectionInformation
-     * @param array $botDetector
-     * @return array
+     * @param array<string, mixed> $browserDetector
+     * @param array<string, mixed> $connectionInformation
+     * @param array<string, mixed> $botDetector
+     * @return array<string, mixed>
      */
-    private static function dataStructure(array $browserDetector, array $connectionInformation, array $botDetector) {
-        $geolocation = "POINT(:x, :y)";
+    private static function dataStructure(
+        array $browserDetector,
+        array $connectionInformation,
+        array $botDetector,
+    ): array {
+        $remoteIp = (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
+        if (filter_var($remoteIp, \FILTER_VALIDATE_IP) === false) {
+            $remoteIp = '127.0.0.1';
+        }
 
-        $data = [
+        $rawDetails = [
             'browser' => $browserDetector,
             'connection' => $connectionInformation,
             'bot' => $botDetector,
         ];
 
-        $datetime = self::$datetime->now()->toSQL();
-
-        $idServer = self::getIdServerByIp();
+        $timestampSql = self::$datetime !== null
+            ? self::$datetime->now()->toSQL()
+            : date('Y-m-d H:i:s');
 
         return [
-            'ip' => inet_pton($_SERVER["REMOTE_ADDR"] ?? '127.0.0.1'),
-            'isp' => gethostbyaddr($_SERVER["REMOTE_ADDR"] ?? '127.0.0.1'),
-            'lang' => $_SERVER["GEOIP_COUNTRY_ISO_CODE"] ?? $_SERVER["GEOIP_COUNTRY_CODE"] ?? "",
-            'city' => $_SERVER["GEOIP_CITY"] ?? "",
-            'country' => $_SERVER["GEOIP_COUNTRY_NAME"] ?? "",
-            'user_agent' => $_SERVER["HTTP_USER_AGENT"] ?? "",
-            'browser_sec' => $_SERVER["HTTP_SEC_CH_UA"] ?? null,
-            'coordinates' => $geolocation,
-            'area_code' => $_SERVER["GEOIP_AREA_CODE"] ?? $_SERVER["GEOIP_SUBDIVISION_GEONAME_ID"] ?? null,
-            'dma_code' => $_SERVER["GEOIP_DMA_CODE"] ?? $_SERVER["GEOIP_CONTINENT_GEONAME_ID"] ?? null,
-            'region' => $_SERVER["GEOIP_REGION"] ?? $_SERVER["GEOIP_REGISTERED_COUNTRY_GEONAME_ID"] ?? 0,
-            'unique_id' => $_SERVER["GEOIP_UNIQUE_ID"] ?? $_SERVER["UNIQUE_ID"] ?? $_SERVER["REQUEST_TIME"],
-            'server_id' => $idServer,
-            'datetime' => $datetime,
-            'raw_details' => $data,
-            'x' => $_SERVER["GEOIP_LOCATION_LATITUDE"] ?? $_SERVER["GEOIP_LATITUDE"] ?? 0,
-            'y' => $_SERVER["GEOIP_LOCATION_LONGITUDE"] ?? $_SERVER["GEOIP_LONGITUDE"] ?? 0,
+            'ip' => $remoteIp,
+            'isp' => $remoteIp,
+            'lang' => (string) ($_SERVER['GEOIP_COUNTRY_ISO_CODE'] ?? $_SERVER['GEOIP_COUNTRY_CODE'] ?? ''),
+            'city' => (string) ($_SERVER['GEOIP_CITY'] ?? ''),
+            'country' => (string) ($_SERVER['GEOIP_COUNTRY_NAME'] ?? ''),
+            'user_agent' => (string) ($_SERVER['HTTP_USER_AGENT'] ?? ''),
+            'browser_sec' => $_SERVER['HTTP_SEC_CH_UA'] ?? null,
+            'coordinates' => 'POINT(:x, :y)',
+            'area_code' => $_SERVER['GEOIP_AREA_CODE'] ?? $_SERVER['GEOIP_SUBDIVISION_GEONAME_ID'] ?? null,
+            'dma_code' => $_SERVER['GEOIP_DMA_CODE'] ?? $_SERVER['GEOIP_CONTINENT_GEONAME_ID'] ?? null,
+            'region' => $_SERVER['GEOIP_REGION'] ?? $_SERVER['GEOIP_REGISTERED_COUNTRY_GEONAME_ID'] ?? 0,
+            'unique_id' => $_SERVER['GEOIP_UNIQUE_ID'] ?? $_SERVER['UNIQUE_ID'] ?? ($_SERVER['REQUEST_TIME'] ?? time()),
+            'server_id' => self::getIdServerByIp(),
+            'datetime' => $timestampSql,
+            'raw_details' => $rawDetails,
+            'x' => (float) ($_SERVER['GEOIP_LOCATION_LATITUDE'] ?? $_SERVER['GEOIP_LATITUDE'] ?? 0.0),
+            'y' => (float) ($_SERVER['GEOIP_LOCATION_LONGITUDE'] ?? $_SERVER['GEOIP_LONGITUDE'] ?? 0.0),
         ];
     }
 
-    /**
-     * @return int
-     */
-    private static function getIdServerByIp (): int
+    private static function getIdServerByIp(): int
     {
         return self::$serverId;
     }

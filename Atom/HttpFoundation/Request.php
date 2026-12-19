@@ -4,187 +4,805 @@ declare(strict_types=1);
 
 namespace Atom\HttpFoundation;
 
+use Atom\Atom;
+use Atom\Filter\InputFilter;
+use Atom\Filter\TypeCaster;
+use Atom\Model;
+use SortDirection;
+
 /**
- * Represents an HTTP request.
- *
- * The Request class provides methods for accessing information about the current
- * HTTP request such as headers, cookies, and input data.
+ * HTTP request abstraction supporting isolated DTO data (OpenSwoole / Swoole / FrankenPHP / testing)
+ * and standard PHP superglobal fallbacks, with built-in safe input cleaning, typed model binding,
+ * ATPI authentication & content negotiation helpers, pagination/sorting (`\SortDirection`),
+ * and LiveData (`EventSource` / SSE `Last-Event-ID`) inspection.
  */
 class Request
 {
-    /**
-     * Array to store route parameters.
-     */
+    /** @var array<string, mixed> */
     private array $routeParams = [];
 
     /**
-     * Gets the HTTP method of the request.
-     *
-     * This method returns the HTTP method used for the current request,
-     * ensuring the method is returned in lowercase format.
-     *
-     * @return string The HTTP method in lowercase
+     * @param array<string, mixed>|null $query     Optional isolated GET parameters
+     * @param array<string, mixed>|null $post      Optional isolated POST parameters
+     * @param array<string, mixed>|null $server    Optional isolated server parameters
+     * @param array<string, mixed>|null $cookies   Optional isolated cookies
+     * @param string|null               $rawBody   Optional raw HTTP payload
+     * @param list<string>              $rawFields Fields excluded from trimming (e.g. passwords)
+     * @param array<string, mixed>|null $files     Optional isolated uploaded files bag
      */
-    public function getMethod()
-    {
-        return strtolower($_SERVER['REQUEST_METHOD']);
+    public function __construct(
+        private readonly ?array $query = null,
+        private readonly ?array $post = null,
+        private readonly ?array $server = null,
+        private readonly ?array $cookies = null,
+        private readonly ?string $rawBody = null,
+        private readonly array $rawFields = ['password', 'passwordConfirm', 'currentPassword', 'token', 'secret'],
+        private readonly ?array $files = null,
+    ) {}
+
+    /**
+     * Creates an isolated stateless Request instance from explicit arrays (ideal for OpenSwoole / Swoole HTTP Server).
+     *
+     * @param array<string, mixed> $query
+     * @param array<string, mixed> $post
+     * @param array<string, mixed> $server
+     * @param array<string, mixed> $cookies
+     * @param array<string, mixed> $files
+     */
+    public static function create(
+        array $query = [],
+        array $post = [],
+        array $server = [],
+        array $cookies = [],
+        ?string $rawBody = null,
+        array $files = [],
+    ): self {
+        return new self($query, $post, $server, $cookies, $rawBody, files: $files);
     }
 
     /**
-     * Gets the URL of the current request.
+     * Ergonomic factory building an isolated `Request` from HTTP method, URI, query, body, headers, and server params.
      *
-     * This method returns the path component of the current request URI,
-     * excluding any query string parameters. It processes the REQUEST_URI
-     * server variable to remove the query string portion.
-     *
-     * @return string The URL path without query parameters
+     * @param array<string, mixed> $query
+     * @param array<string, mixed> $post
+     * @param array<string, string> $headers
+     * @param array<string, mixed> $serverParams
+     * @param array<string, mixed> $cookies
      */
-    public function getUrl()
-    {
-        $path = $_SERVER['REQUEST_URI'];
-        $position = strpos($path, '?');
-        if ($position !== false) {
-            $path = substr($path, 0, $position);
+    public static function fromRequest(
+        string $method = 'GET',
+        string $uri = '/',
+        array $query = [],
+        array $post = [],
+        array $headers = [],
+        array $serverParams = [],
+        ?string $rawBody = null,
+        array $cookies = [],
+    ): self {
+        $server = $serverParams;
+        $server['REQUEST_METHOD'] = \strtoupper(\trim($method)) ?: 'GET';
+        $server['REQUEST_URI'] = $uri !== '' ? $uri : '/';
+
+        if (!isset($server['QUERY_STRING']) && $query !== []) {
+            $server['QUERY_STRING'] = \http_build_query($query, '', '&', \PHP_QUERY_RFC3986);
         }
-        return $path;
+
+        foreach ($headers as $name => $value) {
+            $norm = \strtoupper(\str_replace('-', '_', \trim((string) $name)));
+            if ($norm === '') {
+                continue;
+            }
+            if ($norm === 'CONTENT_TYPE' || $norm === 'CONTENT_LENGTH') {
+                $server[$norm] = (string) $value;
+            } else {
+                $server['HTTP_' . $norm] = (string) $value;
+            }
+        }
+
+        return new self($query, $post, $server, $cookies, $rawBody);
+    }
+
+    public function getMethod(): string
+    {
+        $server = $this->server ?? $_SERVER;
+        $method = (string) ($server['REQUEST_METHOD'] ?? 'GET');
+        return \strtolower($method);
+    }
+
+    public function getUrl(): string
+    {
+        $server = $this->server ?? $_SERVER;
+        $path = (string) ($server['REQUEST_URI'] ?? '/');
+        $position = \strpos($path, '?');
+        if ($position !== false) {
+            $path = \substr($path, 0, $position);
+        }
+
+        return $path === '' ? '/' : $path;
     }
 
     /**
-     * Checks if the current request is a GET request.
-     *
-     * This method checks whether the HTTP method of the current request
-     * is 'get' (case-insensitive comparison).
-     *
-     * @return bool True if the request method is 'get', false otherwise
+     * Alias for `getUrl()` returning the normalized URI path without query string.
      */
-    public function isGet()
+    public function getPath(): string
+    {
+        return $this->getUrl();
+    }
+
+    public function getQueryString(): string
+    {
+        $server = $this->server ?? $_SERVER;
+        if (isset($server['QUERY_STRING']) && \is_string($server['QUERY_STRING']) && $server['QUERY_STRING'] !== '') {
+            return $server['QUERY_STRING'];
+        }
+
+        $uri = (string) ($server['REQUEST_URI'] ?? '');
+        $pos = \strpos($uri, '?');
+        return $pos !== false ? \substr($uri, $pos + 1) : '';
+    }
+
+    public function getFullUrl(): string
+    {
+        $scheme = $this->isSecure() ? 'https' : 'http';
+        $host = $this->getHeader('Host') ?? (string) (($this->server ?? $_SERVER)['SERVER_NAME'] ?? 'localhost');
+        $safeHost = \preg_replace('/[^a-zA-Z0-9.\-:\[\]]/', '', $host) ?: 'localhost';
+        $qs = $this->getQueryString();
+
+        return $scheme . '://' . $safeHost . $this->getUrl() . ($qs !== '' ? '?' . $qs : '');
+    }
+
+    public function isSecure(): bool
+    {
+        $server = $this->server ?? $_SERVER;
+        $https = \strtolower((string) ($server['HTTPS'] ?? ''));
+        if ($https === 'on' || $https === '1') {
+            return true;
+        }
+
+        if ((int) ($server['SERVER_PORT'] ?? 80) === 443) {
+            return true;
+        }
+
+        $forwardedProto = \strtolower((string) ($this->getHeader('X-Forwarded-Proto') ?? ''));
+        return $forwardedProto === 'https';
+    }
+
+    public function isGet(): bool
     {
         return $this->getMethod() === 'get';
     }
 
-    /**
-     * Checks if the current request is a POST request.
-     *
-     * This method checks whether the HTTP method of the current request
-     * is 'post' (case-insensitive comparison).
-     *
-     * @return bool True if the request method is 'post', false otherwise
-     */
-    public function isPost()
+    public function isPost(): bool
     {
         return $this->getMethod() === 'post';
     }
 
-    /**
-     * Checks if the current request is a PUT request.
-     *
-     * This method checks whether the HTTP method of the current request
-     * is 'put' (case-insensitive comparison).
-     *
-     * @return bool True if the request method is 'put', false otherwise
-     */
-    public function isPut()
+    public function isPut(): bool
     {
         return $this->getMethod() === 'put';
     }
 
-    /**
-     * Checks if the current request is a DELETE request.
-     *
-     * This method checks whether the HTTP method of the current request
-     * is 'delete' (case-insensitive comparison).
-     *
-     * @return bool True if the request method is 'delete', false otherwise
-     */
-    public function isDelete()
+    public function isDelete(): bool
     {
         return $this->getMethod() === 'delete';
     }
 
-    /**
-     * Checks if the current request is a PATCH request.
-     *
-     * This method checks whether the HTTP method of the current request
-     * is 'patch' (case-insensitive comparison).
-     *
-     * @return bool True if the request method is 'patch', false otherwise
-     */
-    public function isPatch()
+    public function isPatch(): bool
     {
         return $this->getMethod() === 'patch';
     }
 
-    /**
-     * Checks if the current request is an OPTIONS request.
-     *
-     * This method checks whether the HTTP method of the current request
-     * is 'options' (case-insensitive comparison).
-     *
-     * @return bool True if the request method is 'options', false otherwise
-     */
-    public function isOptions()
+    public function isOptions(): bool
     {
         return $this->getMethod() === 'options';
     }
 
-    /**
-     * Checks if the current request is a HEAD request.
-     *
-     * This method checks whether the HTTP method of the current request
-     * is 'head' (case-insensitive comparison).
-     *
-     * @return bool True if the request method is 'head', false otherwise
-     */
-    public function isHead()
+    public function isHead(): bool
     {
         return $this->getMethod() === 'head';
     }
 
-    /**
-     * @return array
-     */
-    public function getBody()
+    public function isJson(): bool
     {
-        $data = [];
-        if ($this->isGet()) {
-            foreach ($_GET as $key => $value) {
-                $data[$key] = filter_input(INPUT_GET, $key, FILTER_SANITIZE_SPECIAL_CHARS);
-            }
-        }
-        if ($this->isPost()) {
-            foreach ($_POST as $key => $value) {
-                $data[$key] = filter_input(INPUT_POST, $key, FILTER_SANITIZE_SPECIAL_CHARS);
-            }
-        }
-        return $data;
+        $server = $this->server ?? $_SERVER;
+        $contentType = (string) ($server['CONTENT_TYPE'] ?? $server['HTTP_CONTENT_TYPE'] ?? '');
+        return \stripos($contentType, 'application/json') !== false
+            || \stripos($contentType, '+json') !== false;
+    }
+
+    public function isAjax(): bool
+    {
+        return \strtolower((string) ($this->getHeader('X-Requested-With') ?? '')) === 'xmlhttprequest';
     }
 
     /**
-     * @param $params
-     * @return self
+     * Returns true when the client expects a JSON response (`Accept: application/json`, JSON body, or ATPI header).
      */
-    public function setRouteParams($params)
+    public function wantsJson(): bool
+    {
+        if ($this->isJson()) {
+            return true;
+        }
+
+        $accept = \strtolower((string) ($this->getHeader('Accept') ?? ''));
+        return \str_contains($accept, 'application/json')
+            || \str_contains($accept, '+json')
+            || $this->getHeader('X-Atom-Atpi') === '1';
+    }
+
+    /**
+     * Returns true when the client is connecting via `EventSource` (`Accept: text/event-stream`) or LiveData header.
+     */
+    public function wantsEventStream(): bool
+    {
+        $accept = \strtolower((string) ($this->getHeader('Accept') ?? ''));
+        return \str_contains($accept, 'text/event-stream')
+            || $this->getHeader('X-Atom-LiveData') === '1';
+    }
+
+    /**
+     * Reads the SSE `Last-Event-ID` header (or fallback `lastEventId` query parameter) for stream resumption.
+     */
+    public function getLastEventId(): ?string
+    {
+        $headerVal = $this->getHeader('Last-Event-ID');
+        if ($headerVal !== null && \trim($headerVal) !== '') {
+            return \trim($headerVal);
+        }
+
+        $queryVal = ($this->query ?? $_GET)['lastEventId'] ?? null;
+        return \is_scalar($queryVal) && \trim((string) $queryVal) !== '' ? \trim((string) $queryVal) : null;
+    }
+
+    /**
+     * Returns true when this request targets an ATPI endpoint (`atomRole === 'atpi'`, `X-Atom-Atpi`, or URL prefix).
+     */
+    public function isAtpiRequest(string $prefix = '/atpi'): bool
+    {
+        if (isset(Atom::$app) && \method_exists(Atom::$app, 'isAtpiMode') && Atom::$app->isAtpiMode()) {
+            return true;
+        }
+
+        if ($this->getHeader('X-Atom-Atpi') === '1') {
+            return true;
+        }
+
+        $normalizedPrefix = '/' . \trim($prefix, '/');
+        if ($normalizedPrefix === '/') {
+            return false;
+        }
+
+        $url = $this->getUrl();
+        return $url === $normalizedPrefix
+            || \str_starts_with($url, $normalizedPrefix . '/')
+            || \str_contains($url, $normalizedPrefix . '/');
+    }
+
+    /**
+     * Checks whether the `Accept` header permits `$mime` (supports wildcards `* / *` and `type / *`).
+     */
+    public function accepts(string $mime): bool
+    {
+        $rawAccept = $this->getHeader('Accept');
+        if ($rawAccept === null || \trim($rawAccept) === '') {
+            return true;
+        }
+
+        $target = \strtolower(\trim($mime));
+        [$targetMain] = [...\explode('/', $target, 2), '*'];
+
+        $headerBag = new Header(['Accept' => $rawAccept], immutable: true, registerHeaderCallback: false);
+        foreach ($headerBag->parseAccept() as $entry) {
+            if ($entry['q'] <= 0.0) {
+                continue;
+            }
+            $candidate = \strtolower($entry['value']);
+            if ($candidate === '*/*' || $candidate === $target || $candidate === $targetMain . '/*') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Negotiates the preferred `ResponseFormat` among `$supported` formats based on `Accept` and request headers.
+     *
+     * @param list<ResponseFormat> $supported
+     */
+    public function negotiateFormat(
+        array $supported = [ResponseFormat::Json, ResponseFormat::EventStream, ResponseFormat::Html],
+        ResponseFormat $fallback = ResponseFormat::Html,
+    ): ResponseFormat {
+        if ($this->wantsEventStream() && \in_array(ResponseFormat::EventStream, $supported, true)) {
+            return ResponseFormat::EventStream;
+        }
+
+        $rawAccept = $this->getHeader('Accept');
+        if ($rawAccept !== null && \trim($rawAccept) !== '') {
+            $headerBag = new Header(['Accept' => $rawAccept], immutable: true, registerHeaderCallback: false);
+            foreach ($headerBag->parseAccept() as $entry) {
+                if ($entry['q'] <= 0.0) {
+                    continue;
+                }
+                foreach ($supported as $fmt) {
+                    if ($fmt->matchesMime($entry['value'])) {
+                        return $fmt;
+                    }
+                }
+            }
+        }
+
+        if ($this->isJson() && \in_array(ResponseFormat::Json, $supported, true)) {
+            return ResponseFormat::Json;
+        }
+
+        return $fallback;
+    }
+
+    /**
+     * Extracts a `Bearer <token>` credential from the `Authorization` header.
+     */
+    public function getBearerToken(): ?string
+    {
+        $auth = $this->getHeader('Authorization');
+        if ($auth === null || \stripos($auth, 'Bearer ') !== 0) {
+            return null;
+        }
+
+        $token = \trim(\substr($auth, 7));
+        return $token !== '' ? $token : null;
+    }
+
+    /**
+     * Extracts HTTP Basic Auth credentials (`Authorization: Basic ...` or `PHP_AUTH_USER`).
+     *
+     * @return array{username: string, password: string}|null
+     */
+    public function getBasicCredentials(): ?array
+    {
+        $server = $this->server ?? $_SERVER;
+        if (isset($server['PHP_AUTH_USER']) && \is_string($server['PHP_AUTH_USER'])) {
+            return [
+                'username' => $server['PHP_AUTH_USER'],
+                'password' => (string) ($server['PHP_AUTH_PW'] ?? ''),
+            ];
+        }
+
+        $auth = $this->getHeader('Authorization');
+        if ($auth === null || \stripos($auth, 'Basic ') !== 0) {
+            return null;
+        }
+
+        $decoded = \base64_decode(\trim(\substr($auth, 6)), true);
+        if (!\is_string($decoded) || !\str_contains($decoded, ':')) {
+            return null;
+        }
+
+        [$user, $pass] = \explode(':', $decoded, 2);
+        return ['username' => $user, 'password' => $pass];
+    }
+
+    /**
+     * Reads an API key from header (default `X-API-Key`) or optional query key.
+     */
+    public function getApiKey(string $headerName = 'X-API-Key', ?string $queryParam = null): ?string
+    {
+        $val = $this->getHeader($headerName);
+        if ($val !== null && \trim($val) !== '') {
+            return \trim($val);
+        }
+
+        if ($queryParam !== null) {
+            $qVal = ($this->query ?? $_GET)[$queryParam] ?? null;
+            if (\is_string($qVal) && \trim($qVal) !== '') {
+                return \trim($qVal);
+            }
+        }
+
+        return null;
+    }
+
+    public function getCorrelationId(string $headerName = 'X-Correlation-ID'): ?string
+    {
+        $id = $this->getHeader($headerName);
+        if ($id === null) {
+            return null;
+        }
+
+        $clean = \preg_replace('/[^a-zA-Z0-9\-_.:]/', '', \trim($id)) ?? '';
+        return $clean !== '' ? \substr($clean, 0, 128) : null;
+    }
+
+    public function getIdempotencyKey(string $headerName = 'Idempotency-Key'): ?string
+    {
+        return $this->getCorrelationId($headerName);
+    }
+
+    /**
+     * Returns declared HTTP `Content-Length` in bytes (or `strlen` of isolated raw body when present).
+     */
+    public function getContentLength(): int
+    {
+        $headerLen = $this->getHeader('Content-Length');
+        if ($headerLen !== null && \ctype_digit(\trim($headerLen))) {
+            return (int) \trim($headerLen);
+        }
+
+        if ($this->rawBody !== null) {
+            return \strlen($this->rawBody);
+        }
+
+        return 0;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function getQueryParams(): array
+    {
+        $source = $this->query ?? $_GET;
+        return InputFilter::cleanArray($source, false, $this->rawFields);
+    }
+
+    /**
+     * Reads a single cleaned query (`GET`) parameter or returns `$default`.
+     */
+    public function query(string $key, mixed $default = null): mixed
+    {
+        $params = $this->getQueryParams();
+        return \array_key_exists($key, $params) ? $params[$key] : $default;
+    }
+
+    /**
+     * Returns the client `User-Agent` header value from isolated request context.
+     */
+    public function getUserAgent(string $default = ''): string
+    {
+        return $this->getHeader('User-Agent', $default) ?? $default;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function getFiles(): array
+    {
+        return $this->files ?? $_FILES;
+    }
+
+    public function getRawBody(): string
+    {
+        if ($this->rawBody !== null) {
+            return $this->rawBody;
+        }
+
+        $input = \file_get_contents('php://input');
+        return $input !== false ? $input : '';
+    }
+
+    /**
+     * Returns cleaned request payload (GET query, POST form, or decoded JSON body) without corrupting passwords/types.
+     *
+     * @return array<string, mixed>
+     */
+    public function getBody(): array
+    {
+        if ($this->isGet()) {
+            $source = $this->query ?? $_GET;
+            return InputFilter::cleanArray($source, false, $this->rawFields);
+        }
+
+        if ($this->isJson()) {
+            $raw = $this->getRawBody();
+            if ($raw !== '') {
+                $decoded = \json_decode($raw, true);
+                if (\is_array($decoded)) {
+                    return InputFilter::cleanArray($decoded, false, $this->rawFields);
+                }
+            }
+        }
+
+        if ($this->isPost()) {
+            $source = $this->post ?? $_POST;
+            return InputFilter::cleanArray($source, false, $this->rawFields);
+        }
+
+        if ($this->isPut() || $this->isPatch() || $this->isDelete()) {
+            if ($this->post !== null && $this->post !== []) {
+                return InputFilter::cleanArray($this->post, false, $this->rawFields);
+            }
+            $raw = $this->getRawBody();
+            if ($raw !== '') {
+                $parsed = [];
+                \parse_str($raw, $parsed);
+                return InputFilter::cleanArray($parsed, false, $this->rawFields);
+            }
+        }
+
+        return [];
+    }
+
+    /**
+     * Returns merged input map (`query` + `body` + `routeParams`, with `routeParams` and `body` taking precedence).
+     *
+     * @return array<string, mixed>
+     */
+    public function all(): array
+    {
+        return [
+            ...$this->getQueryParams(),
+            ...$this->getBody(),
+            ...$this->routeParams,
+        ];
+    }
+
+    public function input(string $key, mixed $default = null): mixed
+    {
+        $all = $this->all();
+        return \array_key_exists($key, $all) ? $all[$key] : $default;
+    }
+
+    public function has(string ...$keys): bool
+    {
+        if ($keys === []) {
+            return false;
+        }
+
+        $all = $this->all();
+        return \array_all($keys, static fn(string $k): bool => \array_key_exists($k, $all) && $all[$k] !== null && $all[$k] !== '');
+    }
+
+    /**
+     * @param list<string> $keys
+     * @return array<string, mixed>
+     */
+    public function only(array $keys): array
+    {
+        $all = $this->all();
+        $out = [];
+        foreach ($keys as $key) {
+            if (\array_key_exists($key, $all)) {
+                $out[$key] = $all[$key];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param list<string> $keys
+     * @return array<string, mixed>
+     */
+    public function except(array $keys): array
+    {
+        $all = $this->all();
+        foreach ($keys as $key) {
+            unset($all[$key]);
+        }
+
+        return $all;
+    }
+
+    public function str(string $key, string $default = ''): string
+    {
+        $val = $this->input($key);
+        return \is_scalar($val) ? (string) $val : $default;
+    }
+
+    public function integer(string $key, int $default = 0, ?int $min = null, ?int $max = null): int
+    {
+        $val = $this->input($key);
+        $intVal = \is_numeric($val) ? (int) $val : $default;
+
+        if ($min !== null && $max !== null) {
+            return \clamp($intVal, $min, $max);
+        }
+        if ($min !== null) {
+            return \max($min, $intVal);
+        }
+        if ($max !== null) {
+            return \min($max, $intVal);
+        }
+
+        return $intVal;
+    }
+
+    public function float(string $key, float $default = 0.0): float
+    {
+        $val = $this->input($key);
+        return \is_numeric($val) ? (float) $val : $default;
+    }
+
+    public function boolean(string $key, bool $default = false): bool
+    {
+        $val = $this->input($key);
+        if (\is_bool($val)) {
+            return $val;
+        }
+        if ($val === null) {
+            return $default;
+        }
+
+        return match (\strtolower(\trim((string) $val))) {
+            '1', 'true', 'yes', 'on' => true,
+            '0', 'false', 'no', 'off' => false,
+            default => $default,
+        };
+    }
+
+    /**
+     * Extracts safe bounded pagination parameters (`page`, `perPage`, `offset`) for ATPI and listings.
+     *
+     * @return array{page: int, perPage: int, offset: int}
+     */
+    public function pagination(
+        int $defaultPerPage = 20,
+        int $maxPerPage = 100,
+        string $pageKey = 'page',
+        string $perPageKey = 'per_page',
+    ): array {
+        $page = $this->integer($pageKey, 1, min: 1, max: 1_000_000);
+        $perPage = $this->integer($perPageKey, $defaultPerPage, min: 1, max: \max(1, $maxPerPage));
+
+        return [
+            'page' => $page,
+            'perPage' => $perPage,
+            'offset' => ($page - 1) * $perPage,
+        ];
+    }
+
+    /**
+     * Resolves a query/body sort direction into PHP 8.6's native `\SortDirection` enum.
+     */
+    public function sortDirection(string $key = 'order', SortDirection $default = SortDirection::Ascending): SortDirection
+    {
+        $raw = \strtolower(\trim($this->str($key)));
+
+        return match ($raw) {
+            'asc', 'ascending', '1', '+' => SortDirection::Ascending,
+            'desc', 'descending', '-1', '-' => SortDirection::Descending,
+            default => $default,
+        };
+    }
+
+    /**
+     * Automatically filters and casts request data directly into a typed Model instance.
+     *
+     * @template T of Model
+     * @param T $model
+     * @return T
+     */
+    public function fillModel(Model $model): Model
+    {
+        TypeCaster::populateFromForm($model, $this->getBody());
+        return $model;
+    }
+
+    public function getCookie(string $name, mixed $default = null): mixed
+    {
+        $cookies = $this->cookies ?? $_COOKIE;
+        return $cookies[$name] ?? $default;
+    }
+
+    /**
+     * Reads an HTTP request header in a case-insensitive, Swoole/CLI/FPM-compatible manner.
+     */
+    public function getHeader(string $name, ?string $default = null): ?string
+    {
+        $normalized = \strtoupper(\str_replace('-', '_', \trim($name)));
+        if ($normalized === '') {
+            return $default;
+        }
+
+        $server = $this->server ?? $_SERVER;
+        $candidates = [
+            'HTTP_' . $normalized,
+            $normalized,
+        ];
+
+        foreach ($candidates as $key) {
+            if (isset($server[$key]) && \is_scalar($server[$key])) {
+                return (string) $server[$key];
+            }
+        }
+
+        return $default;
+    }
+
+    /**
+     * Returns all HTTP headers normalized to Title-Case keys from isolated request server context.
+     *
+     * @return array<string, string>
+     */
+    public function getHeaders(): array
+    {
+        $server = $this->server ?? $_SERVER;
+        $headers = [];
+
+        foreach ($server as $key => $value) {
+            if (!\is_string($key) || !\is_scalar($value)) {
+                continue;
+            }
+
+            if (\str_starts_with($key, 'HTTP_')) {
+                $headerName = \substr($key, 5)
+                    |> \strtolower(...)
+                    |> \str_replace('_', ' ', ?)
+                    |> \ucwords(...)
+                    |> \str_replace(' ', '-', ?);
+                $headers[$headerName] = (string) $value;
+            } elseif (\in_array($key, ['CONTENT_TYPE', 'CONTENT_LENGTH'], true)) {
+                $headerName = $key
+                    |> \strtolower(...)
+                    |> \str_replace('_', ' ', ?)
+                    |> \ucwords(...)
+                    |> \str_replace(' ', '-', ?);
+                $headers[$headerName] = (string) $value;
+            }
+        }
+
+        return $headers;
+    }
+
+    /**
+     * Returns isolated server metadata (`REQUEST_URI`, `SERVER_PROTOCOL`, `HTTPS`, `REMOTE_ADDR`, etc.).
+     *
+     * @return array<string, mixed>
+     */
+    public function getServerParams(): array
+    {
+        return $this->server ?? $_SERVER;
+    }
+
+    /**
+     * Returns isolated cookie map.
+     *
+     * @return array<string, mixed>
+     */
+    public function getCookies(): array
+    {
+        return $this->cookies ?? $_COOKIE;
+    }
+
+    /**
+     * Returns the client IP address from isolated request context (optionally honoring `X-Forwarded-For` when `$trustProxy` is true).
+     */
+    public function getClientIp(string $default = '127.0.0.1', bool $trustProxy = false): string
+    {
+        if ($trustProxy) {
+            $xff = $this->getHeader('X-Forwarded-For');
+            if ($xff !== null && $xff !== '') {
+                $firstIp = \trim(\explode(',', $xff, 2)[0]);
+                if (\filter_var($firstIp, \FILTER_VALIDATE_IP) !== false) {
+                    return $firstIp;
+                }
+            }
+        }
+
+        $server = $this->server ?? $_SERVER;
+        $remote = $server['REMOTE_ADDR'] ?? null;
+
+        return \is_string($remote) && $remote !== '' ? $remote : $default;
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    public function setRouteParams(array $params): self
     {
         $this->routeParams = $params;
         return $this;
     }
 
     /**
-     * @return array
+     * @return array<string, mixed>
      */
-    public function getRouteParams()
+    public function getRouteParams(): array
     {
         return $this->routeParams;
     }
 
-    /**
-     * Get a route parameter value.
-     *
-     * @param  string  $param
-     * @param  mixed  $default
-     * @return mixed
-     */
-    public function getRouteParam($param, $default = null)
+    public function getRouteParam(string $param, mixed $default = null): mixed
     {
         return $this->routeParams[$param] ?? $default;
     }

@@ -54,3 +54,5 @@ doctum.config.php
 !/tests/**/
 !/tests/**/*[Tt]est.php
 !/tests/**/UploadMocks.php
+
+/Atom/Report/AutoReport.php

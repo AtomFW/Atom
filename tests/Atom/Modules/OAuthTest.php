@@ -180,6 +180,37 @@ final class OAuthTest extends TestCase
         self::assertIsArray($claims);
         self::assertFalse(Account::isGuest($this->app));
         self::assertSame(77, $this->app->user?->id);
+        self::assertNull($this->app->session->get('user'), 'A token must not leave a session behind.');
+    }
+
+    public function testStateWorksOnlyInTheBrowserThatAskedForIt(): void
+    {
+        $config = ['providers' => ['github' => [
+            'clientId' => 'gh_client_123',
+            'authorizeUrl' => 'https://github.com/login/oauth/authorize',
+        ]]];
+        $redis = new InMemoryRedisAdapter(true);
+        $oauth = new OAuth($config, $redis, $this->app->account);
+        $attacker = $this->app->session;
+
+        $state = $oauth->createProviderAuthorizationRequest('github')['state'];
+        self::assertArrayNotHasKey('browser', $oauth->consumeCallbackState($state));
+
+        // The victim opens the callback address prepared by the attacker.
+        $state = $oauth->createProviderAuthorizationRequest('github')['state'];
+        $this->app->session = new Session();
+        try {
+            $oauth->consumeCallbackState($state);
+            self::fail('The state of another browser should have been refused.');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('another browser', $e->getMessage());
+        }
+
+        $unbound = new OAuth([...$config, 'pkce' => ['bindStateToSession' => false]], $redis, $this->app->account);
+        $this->app->session = $attacker;
+        $state = $unbound->createProviderAuthorizationRequest('github')['state'];
+        $this->app->session = new Session();
+        self::assertSame('github', $unbound->consumeCallbackState($state)['provider']);
     }
 
     public function testOAuthSqlMigrationsUpAndDown(): void

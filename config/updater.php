@@ -151,6 +151,8 @@ return [
         /**
          * Named backup profiles mapping to relative files and directories inside the project root.
          *
+         * `.env` is added only to encrypted backups (`UPDATER_BACKUP_ENCRYPT` or `--encrypt`).
+         *
          * @var array<string, list<string>>
          */
         'profiles' => [
@@ -265,7 +267,7 @@ return [
      */
     'migrations' => [
         /**
-         * Include Atom core SQL migrations (`Atom/DataBase/migrations`) during update upgrades.
+         * Include Atom core migrations (`Atom/DataBase/migrations`) during update upgrades.
          *
          * @var bool
          */

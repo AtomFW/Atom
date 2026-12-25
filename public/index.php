@@ -18,7 +18,7 @@ $app->router->post('/newatom/public/register', [SiteController::class, 'register
 $app->router->get('/newatom/public/login', [SiteController::class, 'login']);
 $app->router->get('/newatom/public/login/{id}', [SiteController::class, 'login']);
 $app->router->post('/newatom/public/login', [SiteController::class, 'login']);
-$app->router->get('/newatom/public/logout', [SiteController::class, 'logout']);
+$app->router->post('/newatom/public/logout', [SiteController::class, 'logout']);
 $app->router->get('/newatom/public/contact', [SiteController::class, 'contact']);
 $app->router->get('/newatom/public/about', [AboutController::class, 'index']);
 $app->router->get('/newatom/public/profile', [SiteController::class, 'profile']);

@@ -16,7 +16,7 @@ final readonly class SysvQueueManager
 
     public function __construct(
         private int $baseKey,
-        private int $permissions = 0666,
+        private int $permissions = 0600,
         private string $namespace = 'sysv-ipc',
     ) {
         SysvIpcSupport::requireFunction('msg_get_queue', 'sysvmsg');

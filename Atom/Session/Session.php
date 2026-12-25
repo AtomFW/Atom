@@ -4,19 +4,30 @@ declare(strict_types=1);
 
 namespace Atom\Session;
 
+use Atom\HttpFoundation\Request;
+use Atom\HttpFoundation\Response;
+use Atom\Session\Store\SessionStoreInterface;
+
 /**
- * Session manager with PHP 8.6 strict-mode cookie defaults and CLI/Swoole in-memory isolation fallback.
+ * Session manager with PHP 8.6 strict-mode cookie defaults and an in-memory fallback for the command line.
+ *
+ * PHP keeps the native session in the state of the process. On a persistent server (Swoole / OpenSwoole) one process
+ * serves many visitors, so there the kernel creates a separate object for every request with `forRequest()`.
  */
 final class Session
 {
     protected const string FLASH_KEY = 'flash_messages';
+    private const int DEFAULT_LIFETIME_MINUTES = 240;
 
-    private bool $flashMarked = false;
+    /** @var array<string, mixed> Messages already shown in this request, which a view may read more than once */
+    private array $shownFlash = [];
 
     /** @var array<string, mixed> */
     private array $memoryStore = [];
 
     private bool $useMemoryFallback = false;
+
+    private ?RequestSession $requestSession = null;
 
     /**
      * @param array<string, mixed> $config
@@ -24,11 +35,36 @@ final class Session
     public function __construct(private array $config = []) {}
 
     /**
+     * Creates the session of the visitor who sent `$request`. Its changes are stored by `save()`.
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function forRequest(
+        array $config,
+        SessionStoreInterface $store,
+        Request $request,
+        Response $response,
+    ): self {
+        $session = new self($config);
+        $session->requestSession = new RequestSession($store, $request, $response, $config);
+
+        return $session;
+    }
+
+    /**
+     * Stores the changes of a session created by `forRequest()`. PHP stores the native session by itself.
+     */
+    public function save(): bool
+    {
+        return $this->requestSession?->save() ?? true;
+    }
+
+    /**
      * Ensures that the session storage is active (native SAPI session or isolated in-memory store for CLI/Swoole).
      */
     private function ensureSessionStarted(bool $force = false): void
     {
-        if ($this->useMemoryFallback) {
+        if ($this->requestSession !== null || $this->useMemoryFallback) {
             return;
         }
 
@@ -53,25 +89,10 @@ final class Session
             \session_name($sessionName);
         }
 
-        $lifetime = (int) ($cfg['lifetime'] ?? 7200);
-        if (!empty($cfg['expireOnClose'])) {
-            $lifetime = 0;
-        }
-
-        $options = [
-            'cookie_lifetime' => $lifetime,
-            'cookie_path' => (string) ($cfg['path'] ?? '/'),
-            'cookie_domain' => (string) ($cfg['domain'] ?? ''),
-            'cookie_secure' => (bool) ($cfg['secure'] ?? true),
-            'cookie_httponly' => (bool) ($cfg['httpOnly'] ?? true),
-            'cookie_samesite' => (string) ($cfg['sameSite'] ?? 'Lax'),
-            'use_strict_mode' => (bool) ($cfg['useStrictMode'] ?? true),
-        ];
-
         if (\session_status() !== \PHP_SESSION_ACTIVE) {
             \set_error_handler(static fn(): bool => true);
             try {
-                $started = \session_start($options);
+                $started = \session_start(self::nativeOptions($cfg));
             } finally {
                 \restore_error_handler();
             }
@@ -83,10 +104,35 @@ final class Session
     }
 
     /**
+     * @param array<string, mixed> $cfg
+     * @return array<string, bool|int|string> Options of `session_start()`, where times are in seconds
+     */
+    private static function nativeOptions(array $cfg): array
+    {
+        $lifetime = \clamp((int) ($cfg['lifetime'] ?? self::DEFAULT_LIFETIME_MINUTES), 1, 5_256_000) * 60;
+
+        return [
+            'cookie_lifetime' => empty($cfg['expireOnClose']) ? $lifetime : 0,
+            'gc_maxlifetime' => $lifetime,
+            'cookie_path' => (string) ($cfg['path'] ?? '/'),
+            'cookie_domain' => (string) ($cfg['domain'] ?? ''),
+            'cookie_secure' => (bool) ($cfg['secure'] ?? true),
+            'cookie_httponly' => (bool) ($cfg['httpOnly'] ?? true),
+            'cookie_samesite' => (string) ($cfg['sameSite'] ?? 'Lax'),
+            'use_strict_mode' => (bool) ($cfg['useStrictMode'] ?? true),
+        ];
+    }
+
+    /**
      * Regenerates the session ID to prevent session fixation.
      */
     public function newSession(): void
     {
+        if ($this->requestSession !== null) {
+            $this->requestSession->regenerate();
+            return;
+        }
+
         $this->ensureSessionStarted();
         if (!$this->useMemoryFallback && \session_status() === \PHP_SESSION_ACTIVE && !\headers_sent()) {
             \session_regenerate_id(true);
@@ -94,56 +140,53 @@ final class Session
     }
 
     /**
-     * Marks existing flash messages for removal at the end of the request without using references (`&`).
+     * Stores a message until it is shown once, in this request or in a later one.
      */
-    private function ensureFlashMarked(): void
+    public function setFlash(string $key, mixed $message): void
     {
-        if ($this->flashMarked) {
+        $messages = $this->readFlash();
+        $messages[$key] = ['value' => $message];
+        $this->writeFlash($messages);
+    }
+
+    /**
+     * Returns the message, or `false` when there is none. The first read removes it from the session,
+     * and further reads in the same request still return it.
+     */
+    public function getFlash(string $key): mixed
+    {
+        $messages = $this->readFlash();
+        if (isset($messages[$key])) {
+            $this->shownFlash[$key] = $messages[$key]['value'] ?? false;
+            unset($messages[$key]);
+            $this->writeFlash($messages);
+        }
+
+        return $this->shownFlash[$key] ?? false;
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    private function readFlash(): array
+    {
+        $this->ensureSessionStarted();
+        $messages = $this->readRaw(self::FLASH_KEY);
+
+        return \is_array($messages) ? \array_filter($messages, \is_array(...)) : [];
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $messages
+     */
+    private function writeFlash(array $messages): void
+    {
+        if ($messages === []) {
+            $this->remove(self::FLASH_KEY);
             return;
         }
 
-        $this->ensureSessionStarted();
-        $flashMessages = $this->readRaw(self::FLASH_KEY);
-        if (!\is_array($flashMessages)) {
-            $flashMessages = [];
-        }
-
-        $updated = [];
-        foreach ($flashMessages as $key => $flashMessage) {
-            if (\is_array($flashMessage)) {
-                $flashMessage['remove'] = true;
-                $updated[$key] = $flashMessage;
-            }
-        }
-
-        $this->writeRaw(self::FLASH_KEY, $updated);
-        $this->flashMarked = true;
-    }
-
-    public function setFlash(string $key, mixed $message): void
-    {
-        $this->ensureFlashMarked();
-        $flashMessages = $this->readRaw(self::FLASH_KEY);
-        if (!\is_array($flashMessages)) {
-            $flashMessages = [];
-        }
-
-        $flashMessages[$key] = [
-            'remove' => false,
-            'value' => $message,
-        ];
-        $this->writeRaw(self::FLASH_KEY, $flashMessages);
-    }
-
-    public function getFlash(string $key): mixed
-    {
-        $this->ensureSessionStarted();
-        $flashMessages = $this->readRaw(self::FLASH_KEY);
-        if (!\is_array($flashMessages) || !isset($flashMessages[$key]) || !\is_array($flashMessages[$key])) {
-            return false;
-        }
-
-        return $flashMessages[$key]['value'] ?? false;
+        $this->writeRaw(self::FLASH_KEY, $messages);
     }
 
     public function set(string $key, mixed $value): void
@@ -152,6 +195,9 @@ final class Session
         $this->writeRaw($key, $value);
     }
 
+    /**
+     * Returns the stored value, or `null` when the key does not exist.
+     */
     public function get(string $key): mixed
     {
         $this->ensureSessionStarted();
@@ -160,6 +206,11 @@ final class Session
 
     public function remove(string $key): void
     {
+        if ($this->requestSession !== null) {
+            $this->requestSession->remove($key);
+            return;
+        }
+
         $this->ensureSessionStarted();
         if ($this->useMemoryFallback) {
             unset($this->memoryStore[$key]);
@@ -169,33 +220,13 @@ final class Session
         unset($_SESSION[$key]);
     }
 
-    public function __destruct()
-    {
-        $this->removeFlashMessages();
-    }
-
-    private function removeFlashMessages(): void
-    {
-        if (!$this->useMemoryFallback && \session_status() !== \PHP_SESSION_ACTIVE) {
-            return;
-        }
-
-        $flashMessages = $this->readRaw(self::FLASH_KEY);
-        if (!\is_array($flashMessages)) {
-            return;
-        }
-
-        foreach ($flashMessages as $key => $flashMessage) {
-            if (\is_array($flashMessage) && !empty($flashMessage['remove'])) {
-                unset($flashMessages[$key]);
-            }
-        }
-
-        $this->writeRaw(self::FLASH_KEY, $flashMessages);
-    }
-
     protected function sessionDestroy(): void
     {
+        if ($this->requestSession !== null) {
+            $this->requestSession->destroy();
+            return;
+        }
+
         if ($this->useMemoryFallback) {
             $this->memoryStore = [];
             return;
@@ -210,15 +241,24 @@ final class Session
 
     private function readRaw(string $key): mixed
     {
-        if ($this->useMemoryFallback) {
-            return $this->memoryStore[$key] ?? false;
+        if ($this->requestSession !== null) {
+            return $this->requestSession->get($key);
         }
 
-        return $_SESSION[$key] ?? false;
+        if ($this->useMemoryFallback) {
+            return $this->memoryStore[$key] ?? null;
+        }
+
+        return $_SESSION[$key] ?? null;
     }
 
     private function writeRaw(string $key, mixed $value): void
     {
+        if ($this->requestSession !== null) {
+            $this->requestSession->set($key, $value);
+            return;
+        }
+
         if ($this->useMemoryFallback) {
             $this->memoryStore[$key] = $value;
             return;

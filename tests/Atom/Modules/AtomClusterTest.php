@@ -250,4 +250,48 @@ final class AtomClusterTest extends TestCase
         $rolledBack = $runner->migrateDown('AtomCluster', 2);
         self::assertCount(2, $rolledBack);
     }
+
+    public function testServersWithoutACommonKeyDoNotTrustEachOther(): void
+    {
+        $redis = new InMemoryRedisAdapter(true);
+        $node = static fn(string $id, array $encryption = []): AtomCluster => new AtomCluster([
+            'clusterId' => 'no-key',
+            'choices' => ['redis' => ['driver' => 'redis', 'on' => true]],
+            'node' => ['id' => $id, 'role' => 'worker', 'endpoint' => 'https://' . $id],
+            'encryption' => ['on' => true, ...$encryption],
+        ], $redis);
+
+        $publicKey = ['sharedKey' => 'atom-cluster-default-key-no-key'];
+        $node('attacker', $publicKey)->syncState('price', 1);
+        self::assertSame(1, $node('attacker-2', $publicKey)->getSharedState('price'), 'The state must be readable with the right key.');
+        self::assertNull($node('server')->getSharedState('price'));
+    }
+
+    /**
+     * @return iterable<string, array{?string, array<string, mixed>}>
+     */
+    public static function clusterKeys(): iterable
+    {
+        $key = 'a-key-long-enough-for-a-cluster';
+        yield 'no keys' => ['CLUSTER_ENCRYPTION_KEY', []];
+        yield 'short key' => ['CLUSTER_ENCRYPTION_KEY', ['encryption' => ['sharedKey' => 'abc']]];
+        yield 'supervisor without a key' => ['CLUSTER_SUPERVISOR_SECRET_KEY', ['encryption' => ['sharedKey' => $key], 'supervisor' => ['on' => true]]];
+        yield 'supervisor turned off' => [null, ['encryption' => ['sharedKey' => $key], 'supervisor' => ['on' => false]]];
+        yield 'all keys' => [null, ['encryption' => ['sharedKey' => $key], 'supervisor' => ['on' => true, 'secretKey' => $key]]];
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('clusterKeys')]
+    public function testClusterDoesNotStartWithoutKeys(?string $missing, array $config): void
+    {
+        if ($missing !== null) {
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessage($missing);
+        }
+
+        new \ReflectionMethod(AtomCluster::class, 'assertKeysConfigured')->invoke(null, $config);
+        self::assertNull($missing);
+    }
 }

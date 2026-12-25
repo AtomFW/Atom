@@ -33,7 +33,7 @@ class ConfigTest extends TestCase
         if (!is_dir($configDir)) {
             mkdir($configDir, 0777, true);
         }
-        foreach (['app', 'database', 'cache', 'session', 'mail', 'auth', 'filesystem', 'modul', 'logger', 'cluster', 'oauth', 'exchange', 'mcp', 'profiler', 'inspector', 'async', 'uid', 'cron', 'atpi', 'updater'] as $name) {
+        foreach (['app', 'database', 'cache', 'session', 'mail', 'auth', 'filesystem', 'modul', 'logger', 'cluster', 'oauth', 'exchange', 'mcp', 'profiler', 'inspector', 'async', 'uid', 'cron', 'atpi', 'updater', 'http'] as $name) {
             $file = $configDir . '/' . $name . '.php';
             if (!file_exists($file)) {
                 file_put_contents($file, '<?php return [];' );
@@ -76,7 +76,7 @@ class ConfigTest extends TestCase
         if (!is_dir($cacheDir)) {
             mkdir($cacheDir, 0777, true);
         }
-        foreach (['app', 'database', 'cache', 'session', 'mail', 'auth', 'filesystem', 'modul', 'logger', 'cluster', 'oauth', 'exchange', 'mcp', 'profiler', 'inspector', 'async', 'uid', 'cron', 'atpi', 'updater'] as $name) {
+        foreach (['app', 'database', 'cache', 'session', 'mail', 'auth', 'filesystem', 'modul', 'logger', 'cluster', 'oauth', 'exchange', 'mcp', 'profiler', 'inspector', 'async', 'uid', 'cron', 'atpi', 'updater', 'http'] as $name) {
             file_put_contents($cacheDir . '/' . $name . '.php', '<?php return [];' );
         }
     }
@@ -233,6 +233,7 @@ class ConfigTest extends TestCase
             'cron',
             'atpi',
             'updater',
+            'http',
         ];
         
         $this->assertEquals($expected, $result);
@@ -281,5 +282,26 @@ class ConfigTest extends TestCase
         
         $result = Config::autoLoad($this->appPath, false, null);
         $this->assertTrue($result);
+    }
+
+    /**
+     * An application created before `config/http.php` existed must start after an Atom update, also with a cached configuration.
+     */
+    public function test_autoLoad_OptionalConfigMissing_UsesDefaultsAndRebuildsOldCache(): void
+    {
+        file_put_contents($this->appPath . '/.env', '');
+        unlink($this->appPath . '/config/http.php');
+        $this->assertTrue(Config::autoLoad($this->appPath, false));
+        $this->assertSame([], Config::get('http'));
+
+        $cache = $this->appPath . '/runtime/cache/config';
+        if (!is_dir($cache)) {
+            mkdir($cache, 0777, true);
+        }
+        foreach (glob($this->appPath . '/config/*.php') as $file) {
+            file_put_contents($cache . '/' . basename($file), "<?php return ['stale' => true];");
+        }
+        $this->assertTrue(Config::autoLoad($this->appPath, true));
+        $this->assertArrayNotHasKey('stale', Config::get('app'));
     }
 }

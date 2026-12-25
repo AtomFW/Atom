@@ -44,7 +44,15 @@ final class Config extends EnvironmentVariables
         'cron',
         'atpi',
         'updater',
+        'http',
     ];
+
+    /**
+     * Files added to Atom later, whose every setting has a default. Applications created before them start without them.
+     *
+     * @var list<string>
+     */
+    protected static array $optionalConfigFileName = ['http'];
 
     public function __construct(
         string $appPath,
@@ -57,6 +65,17 @@ final class Config extends EnvironmentVariables
         }
     }
 
+    /**
+     * A cache written by an older Atom version lacks the files added since; it is then built again.
+     */
+    private static function isConfigCacheOutdated(string $appPath): bool
+    {
+        return \array_any(
+            static::$optionalConfigFileName,
+            static fn(string $fileName): bool => !\is_file($appPath . self::PATH_CACHED_CONFIG . $fileName . '.php'),
+        );
+    }
+
     public static function autoLoad(
         string $appPath,
         bool $autoLoadConfigFromCacheIfAvailable = true,
@@ -64,7 +83,11 @@ final class Config extends EnvironmentVariables
     ): bool {
         $normalizedAppPath = \rtrim($appPath, '/\\');
 
-        if ($autoLoadConfigFromCacheIfAvailable && self::checkConfigCacheIsAvailable($normalizedAppPath)) {
+        if (
+            $autoLoadConfigFromCacheIfAvailable
+            && self::checkConfigCacheIsAvailable($normalizedAppPath)
+            && !self::isConfigCacheOutdated($normalizedAppPath)
+        ) {
             foreach (self::getConfigFileNames() as $fileName) {
                 $cacheFile = $normalizedAppPath . self::PATH_CACHED_CONFIG . $fileName . '.php';
                 if (!\is_file($cacheFile)) {
@@ -98,6 +121,10 @@ final class Config extends EnvironmentVariables
         foreach (self::getConfigFileNames() as $fileName) {
             $configFile = $normalizedAppPath . \DIRECTORY_SEPARATOR . 'config' . \DIRECTORY_SEPARATOR . $fileName . '.php';
             if (!\is_file($configFile)) {
+                if (\in_array($fileName, static::$optionalConfigFileName, true)) {
+                    static::$from[$fileName] = [];
+                    continue;
+                }
                 throw new FileNotFoundGenerativeException('Config file not found: %s', $configFile);
             }
 

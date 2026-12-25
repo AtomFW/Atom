@@ -35,7 +35,8 @@ final readonly class ClientFingerprint
         return [
             'explicit' => $explicit,
             'computed' => $computed,
-            'effective' => $explicit !== '' ? $explicit : $computed,
+            // A client could otherwise use the identifier of someone else.
+            'effective' => $explicit !== '' && $request->isFromTrustedProxy() ? $explicit : $computed,
         ];
     }
 
@@ -61,65 +62,67 @@ final readonly class ClientFingerprint
     }
 
     /**
-     * Resolves ISO-3166-1 alpha-2 country code (`PL`, `US`, `DE`, `T1`, etc.) from edge/CDN/GeoIP headers or server params.
+     * Returns the ISO-3166-1 alpha-2 country code (`PL`, `US`, `T1` for Tor) found by the web server or by a trusted
+     * proxy, or an empty text when nobody reliable gave it.
      */
     public static function resolveCountryCode(Request $request): string
     {
-        $headerCandidates = [
-            $request->getHeader('CF-IPCountry'),
-            $request->getHeader('CloudFront-Viewer-Country'),
-            $request->getHeader('X-Country-Code'),
-            $request->getHeader('X-Geo-Country'),
-            $request->getHeader('Fastly-Client-Country'),
-        ];
-
-        foreach ($headerCandidates as $candidate) {
-            if (\is_string($candidate) && \trim($candidate) !== '') {
-                $code = \strtoupper(\trim($candidate));
-                if ($code !== 'XX' && \preg_match('/^[A-Z0-9]{2}$/', $code) === 1) {
-                    return $code;
-                }
+        $server = $request->getServerParams();
+        foreach (['GEOIP_COUNTRY_CODE', 'GEOIP_COUNTRY_ISO_CODE', 'MM_COUNTRY_CODE'] as $key) {
+            $code = self::normalizeCountry($server[$key] ?? null);
+            if ($code !== '') {
+                return $code;
             }
         }
 
-        $server = $request->getServerParams();
-        foreach (['GEOIP_COUNTRY_CODE', 'GEOIP_COUNTRY_ISO_CODE', 'MM_COUNTRY_CODE', 'HTTP_CF_IPCOUNTRY', 'HTTP_X_COUNTRY_CODE'] as $sKey) {
-            $raw = $server[$sKey] ?? null;
-            if (\is_string($raw) && \trim($raw) !== '') {
-                $code = \strtoupper(\trim($raw));
-                if ($code !== 'XX' && \preg_match('/^[A-Z0-9]{2}$/', $code) === 1) {
-                    return $code;
-                }
+        return $request->isFromTrustedProxy() ? self::claimedCountryCode($request) : '';
+    }
+
+    /**
+     * Returns the country from the headers, which any client can send. Use it only to refuse, never to let in.
+     */
+    public static function claimedCountryCode(Request $request): string
+    {
+        foreach (['CF-IPCountry', 'CloudFront-Viewer-Country', 'X-Country-Code', 'X-Geo-Country', 'Fastly-Client-Country'] as $header) {
+            $code = self::normalizeCountry($request->getHeader($header));
+            if ($code !== '') {
+                return $code;
             }
         }
 
         return '';
     }
 
+    private static function normalizeCountry(mixed $raw): string
+    {
+        $code = \is_string($raw) ? \strtoupper(\trim($raw)) : '';
+
+        return $code !== 'XX' && \preg_match('/^[A-Z0-9]{2}$/D', $code) === 1 ? $code : '';
+    }
+
     /**
-     * Resolves normalized Autonomous System Number (`AS12345`) when provided by upstream proxy/GeoIP.
+     * Returns the Autonomous System Number (`AS12345`) found by the web server or by a trusted proxy.
      */
     public static function resolveAsn(Request $request): string
     {
-        $raw = $request->getHeader('CF-IPAsn')
-            ?? $request->getHeader('X-ASN')
-            ?? ($request->getServerParams()['GEOIP_ASN'] ?? null)
-            ?? '';
+        $asn = self::normalizeAsn($request->getServerParams()['GEOIP_ASN'] ?? null);
 
-        $clean = \strtoupper(\trim((string) $raw));
-        if ($clean === '') {
-            return '';
-        }
+        return $asn === '' && $request->isFromTrustedProxy() ? self::claimedAsn($request) : $asn;
+    }
 
-        if (\ctype_digit($clean)) {
-            return 'AS' . $clean;
-        }
+    /**
+     * Returns the number from the headers, which any client can send. Use it only to refuse, never to let in.
+     */
+    public static function claimedAsn(Request $request): string
+    {
+        return self::normalizeAsn($request->getHeader('CF-IPAsn') ?? $request->getHeader('X-ASN'));
+    }
 
-        if (\preg_match('/^AS\d+$/', $clean) === 1) {
-            return $clean;
-        }
+    private static function normalizeAsn(mixed $raw): string
+    {
+        $clean = \is_scalar($raw) ? \strtoupper(\trim((string) $raw)) : '';
 
-        return '';
+        return \preg_match('/^(?:AS)?(\d+)$/D', $clean, $match) === 1 ? 'AS' . $match[1] : '';
     }
 
     /**

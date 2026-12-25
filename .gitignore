@@ -19,8 +19,12 @@ doctum.phar
 *.t4log
 /runtime/cache/*
 /runtime/temp/*
+/runtime/state/*
+/runtime/sessions/*
 /storage/public/**/
 /storage/private/**/
+*.sqlite
+*.sqlite-*
 *.cache
 *.tt
 
@@ -54,5 +58,8 @@ doctum.config.php
 !/tests/**/
 !/tests/**/*[Tt]est.php
 !/tests/**/UploadMocks.php
+!/tests/**/*TestCase.php
+!/tests/**/TestDatabases.php
+!/tests/**/server.php
 
 /Atom/Report/AutoReport.php

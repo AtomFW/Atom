@@ -9,6 +9,9 @@ use Atom\Async\OpenSwooleServer;
 use Atom\Async\RuntimeDetector;
 use Atom\Cache\MemoryCacheManager;
 use Atom\Config\Config;
+use Atom\Config\Env\EnvManager;
+use Atom\Config\Env\EnvTerminalCommands;
+use Atom\Config\LoadEnvironmentVariables;
 use Atom\Cron\CronScheduler;
 use Atom\DataBase\Database;
 use Atom\DataBase\Migrations;
@@ -94,12 +97,12 @@ use function unlink;
  * - Startup ASCII Atom logo, framework version, TSR/ZTS status, author, and runtime summary
  * - ANSI colors, formatted tables, and `ProgressBar` integration
  * - Tab-completion (`complete()`, readline integration, Bash/Zsh/PowerShell completion scripts) & fuzzy typo suggestions
- * - Built-in commands (`version`, `about`, `minify`, `migrate`, `module:*`, `cache:*`, `config:*`, `classes`, `types:list`, `call`)
+ * - Built-in commands (`version`, `about`, `minify`, `migrate`, `module:*`, `cache:*`, `config:*`, `env:*`, `classes`, `types:list`, `call`)
  * - Safe dynamic invocation of any `Atom\*` class and method returning structured data
  */
 final class Terminal
 {
-    public const string VERSION = '3.0.0';
+    private const string UNKNOWN_VERSION = 'unknown';
 
     /** @var array<string, string> */
     private const array ANSI_CODES = [
@@ -188,6 +191,13 @@ final class Terminal
             outputStream: null,
             registerBuiltins: true,
         );
+
+        try {
+            // `config/modul.php` reads the switches of modules from these variables (e.g. MODULE_MCP_SERVER).
+            LoadEnvironmentVariables::loadProjectFile($terminal->projectRoot);
+        } catch (Throwable) {
+            // A broken `.env` must not block the console; `env:validate` shows what is wrong
+        }
 
         try {
             $modul = $terminal->createModulInstance();
@@ -370,7 +380,7 @@ final class Terminal
     public function renderBanner(): string
     {
         $about = $this->loadAboutMetadata();
-        $atomVersion = (string) ($about['version'] ?? self::VERSION);
+        $atomVersion = (string) ($about['version'] ?? self::UNKNOWN_VERSION);
         $author = (string) ($about['author'] ?? 'Timonix');
         $description = (string) ($about['description'] ?? 'Atom high-performance stateless PHP 8.6+ framework');
         $tsrStatus = \PHP_ZTS === 1 ? 'ZTS Enabled (TSR Thread-Safe)' : 'NTS (Single-Thread SAPI)';
@@ -463,7 +473,7 @@ final class Terminal
         }
 
         if ($cmd === 'config:show') {
-            $configs = ['app', 'async', 'atpi', 'auth', 'cache', 'cluster', 'cron', 'database', 'exchange', 'filesystem', 'inspector', 'logger', 'mail', 'mcp', 'modul', 'oauth', 'profiler', 'session', 'uid', 'updater'];
+            $configs = ['app', 'async', 'atpi', 'auth', 'cache', 'cluster', 'cron', 'database', 'exchange', 'filesystem', 'http', 'inspector', 'logger', 'mail', 'mcp', 'modul', 'oauth', 'profiler', 'session', 'uid', 'updater'];
             return array_values(array_filter(
                 $configs,
                 static fn(string $c): bool => $argPrefix === '' || str_starts_with($c, $argPrefix),
@@ -815,7 +825,7 @@ BASH,
             $about = $this->loadAboutMetadata();
             $cache = new MemoryCacheManager();
             $rows = [
-                ['Framework', (string) ($about['name'] ?? 'Atom') . ' v' . (string) ($about['version'] ?? self::VERSION)],
+                ['Framework', (string) ($about['name'] ?? 'Atom') . ' v' . (string) ($about['version'] ?? self::UNKNOWN_VERSION)],
                 ['Author', (string) ($about['author'] ?? 'Timonix')],
                 ['PHP Engine', \PHP_VERSION . ' (' . (\PHP_ZTS === 1 ? 'ZTS / TSR Active' : 'NTS') . ')'],
                 ['Operating System', \PHP_OS_FAMILY . ' (' . \php_uname('s') . ' ' . \php_uname('r') . ')'],
@@ -1012,6 +1022,10 @@ BASH,
             $this->success("Cleared {$removed} cached configuration file(s).");
             return 0;
         }, 'Remove cached configuration files from runtime/cache/config');
+
+        foreach (new EnvTerminalCommands(fn(): EnvManager => new EnvManager($this->projectRoot))->definitions() as $name => [$handler, $description]) {
+            $this->bindCommand($name, $handler, $description);
+        }
 
         $this->bindCommand('migrate', function (array $args): int {
             $coreOnly = in_array('--core-only', $args, true);
@@ -1718,7 +1732,7 @@ BASH,
         $this->table(
             ['Property', 'Value'],
             [
-                ['Atom Version', (string) ($status['atomVersion'] ?? self::VERSION)],
+                ['Atom Version', (string) ($status['atomVersion'] ?? self::UNKNOWN_VERSION)],
                 ['Updater Enabled', !empty($status['updaterEnabled']) ? 'YES' : 'NO'],
                 ['HTTP Endpoint', !empty($status['endpointEnabled']) ? 'ENABLED' : 'disabled (CLI/PHP only)'],
                 ['Database Active', !empty($status['databaseActive']) ? 'YES' : 'noDB / stateless'],
@@ -1971,6 +1985,12 @@ BASH,
             $manifest->archiveSizeBytes,
             $manifest->encrypted ? ', AEAD encrypted' : '',
         ));
+        if ($manifest->skippedSecrets !== []) {
+            $this->warn(sprintf(
+                '%s was left out, because the backup is not encrypted. Set UPDATER_SECRET_KEY and use --encrypt to include it.',
+                implode(', ', $manifest->skippedSecrets),
+            ));
+        }
 
         return 0;
     }
@@ -2140,7 +2160,7 @@ BASH,
 
         return [
             'name' => 'Atom',
-            'version' => self::VERSION,
+            'version' => self::UNKNOWN_VERSION,
             'author' => 'Timonix',
         ];
     }

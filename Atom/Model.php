@@ -7,6 +7,8 @@ namespace Atom;
 use Atom\Filter\InputFilter;
 use Atom\Filter\TypeCaster;
 
+use function array_flip;
+use function array_intersect_key;
 use function filter_var;
 use function implode;
 use function in_array;
@@ -78,9 +80,37 @@ class Model
             ? static::attributesTypes()
             : [];
 
-        TypeCaster::populateFromForm($this, $data, $explicitTypes);
+        TypeCaster::populateFromForm($this, $this->onlyFillable($data), $explicitTypes);
 
         return $this;
+    }
+
+    /**
+     * Names the properties a visitor may set through a form or a JSON body. `loadData()` and `Request::fillModel()`
+     * ignore everything else, so nobody can add, for example, a role to the fields of a registration form.
+     *
+     * A form model accepts all its public properties (`null`). A database model accepts only the fields it lists here,
+     * see `DbModel::fillable()`.
+     *
+     * @return list<string>|null
+     */
+    public function fillable(): ?array
+    {
+        return null;
+    }
+
+    /**
+     * Removes the fields that the visitor must not set.
+     *
+     * @param array<int|string, mixed> $data
+     * @return array<int|string, mixed>
+     */
+    public function onlyFillable(array $data): array
+    {
+        unset($data['errors']);
+        $fillable = $this->fillable();
+
+        return $fillable === null ? $data : array_intersect_key($data, array_flip($fillable));
     }
 
     /**
@@ -235,21 +265,7 @@ class Model
                         continue;
                     }
 
-                    $tableName = $className::tableName();
-                    $primaryKey = $className::primaryKey();
-                    $db = Atom::$app->db;
-
-                    $result = $db->selectFrom($tableName, $primaryKey)
-                        ->where("t.{$safeCol} = :unique_val")
-                        ->setParameters(['unique_val' => $value])
-                        ->setMaxResults(1)
-                        ->executeQuery();
-
-                    try {
-                        $exists = $result->fetchOne() !== false;
-                    } finally {
-                        $result->free();
-                    }
+                    $exists = $className::exists([$safeCol => $value]);
 
                     if ($exists) {
                         $this->addErrorByRule($attribute, self::RULE_UNIQUE, ['field' => $this->getLabel($attribute)]);

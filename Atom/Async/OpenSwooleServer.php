@@ -285,6 +285,8 @@ final class OpenSwooleServer
             $this->app->flushAfterResponse();
         } catch (Throwable $postErr) {
             $this->app->log->captureThrowable($postErr, 'openswoole_after_response');
+        } finally {
+            $this->app->closeVisitorScope();
         }
 
         return $body;

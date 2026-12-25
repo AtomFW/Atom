@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Updater;
 
+use Atom\DataBase\Database;
 use InvalidArgumentException;
 use PDO;
 use Random\Engine\Secure;
@@ -151,6 +152,12 @@ final class BackupManager
             : [...($this->profiles[$resolvedProfile->value] ?? []), ...$extraPaths];
 
         $collectedFiles = $this->collectProjectFiles($rootsToScan);
+        $skippedSecrets = [];
+        if (!$shouldEncrypt) {
+            // Whoever gets a plain archive would also get every password of the application.
+            $skippedSecrets = \array_values(\array_filter(\array_keys($collectedFiles), self::isEnvFile(...)));
+            $collectedFiles = \array_diff_key($collectedFiles, \array_flip($skippedSecrets));
+        }
 
         /** @var array<string, array{size: int, sha256: string}> $manifestFiles */
         $manifestFiles = [];
@@ -175,7 +182,7 @@ final class BackupManager
         try {
             if ($shouldDumpDb && $this->pdo !== null) {
                 $tempSqlDumpFile = $this->tempDir . \DIRECTORY_SEPARATOR . $backupId . '.' . $stagingToken . '.sql';
-                $dumpedTables = $this->writeStreamingSqlDump($this->pdo, $tempSqlDumpFile);
+                $dumpedTables = $this->databaseDump($this->pdo)->write($tempSqlDumpFile);
             }
 
             $embeddedManifestPayload = [
@@ -264,6 +271,7 @@ final class BackupManager
             migrationState: $migrationSnapshot ?? ['coreAndApp' => [], 'modules' => []],
             duration: Duration::fromNanoseconds(\clamp($elapsedNs, 0, \PHP_INT_MAX)),
             label: $safeLabel,
+            skippedSecrets: $skippedSecrets,
         );
 
         $this->writeManifestSidecar($manifest);
@@ -444,7 +452,7 @@ final class BackupManager
                 if ($this->pdo === null) {
                     throw new RuntimeException('Cannot restore SQL dump from backup because no active PDO database connection is available.');
                 }
-                $this->restoreStreamingSqlDump($this->pdo, $extractedSqlTempPath);
+                $this->databaseDump($this->pdo)->restore($extractedSqlTempPath);
                 $dbRestored = true;
             }
         } finally {
@@ -822,220 +830,9 @@ final class BackupManager
         return $restored;
     }
 
-    /**
-     * Streams a portable SQL schema + data dump (`SQLite` & `MySQL`/`MariaDB`) to disk in `O(1)` memory.
-     *
-     * @return list<string> Names of dumped tables
-     */
-    private function writeStreamingSqlDump(PDO $pdo, string $targetSqlFile): array
+    private function databaseDump(PDO $pdo): DatabaseDump
     {
-        $driver = \strtolower((string) $pdo->getAttribute(PDO::ATTR_DRIVER_NAME));
-        $tables = $this->discoverDatabaseTables($pdo, $driver);
-
-        $out = \fopen($targetSqlFile, 'wb');
-        if (!\is_resource($out)) {
-            throw new RuntimeException("Failed opening SQL dump staging file: {$targetSqlFile}");
-        }
-
-        $flushOk = true;
-        $closeOk = true;
-
-        try {
-            \fwrite($out, "-- Atom Updater Streaming SQL Backup\n");
-            \fwrite($out, '-- Driver: ' . $driver . ' | Created UTC: ' . \gmdate('Y-m-d H:i:s') . "\n\n");
-
-            if ($driver === 'mysql') {
-                \fwrite($out, "SET FOREIGN_KEY_CHECKS = 0;\n\n");
-            } elseif ($driver === 'sqlite') {
-                \fwrite($out, "PRAGMA foreign_keys = OFF;\n\n");
-            }
-
-            foreach ($tables as $table) {
-                $safeIdent = $this->quoteIdentifier($table, $driver);
-                $createSql = $this->fetchCreateTableStatement($pdo, $table, $driver);
-                if ($createSql !== '') {
-                    \fwrite($out, "DROP TABLE IF EXISTS {$safeIdent};\n");
-                    \fwrite($out, \rtrim($createSql, "; \r\n") . ";\n");
-                }
-
-                $stmt = $pdo->prepare("SELECT * FROM {$safeIdent}");
-                $stmt->execute();
-                try {
-                    $batchValues = [];
-                    $colListSql = '';
-
-                    while (($row = $stmt->fetch(PDO::FETCH_ASSOC)) !== false) {
-                        if ($row === []) {
-                            continue;
-                        }
-
-                        if ($colListSql === '') {
-                            $quotedCols = \array_map(
-                                fn(string $c): string => $this->quoteIdentifier($c, $driver),
-                                \array_keys($row),
-                            );
-                            $colListSql = '(' . \implode(', ', $quotedCols) . ')';
-                        }
-
-                        $escapedCells = [];
-                        foreach ($row as $val) {
-                            $escapedCells[] = $this->quoteSqlLiteral($pdo, $val);
-                        }
-                        $batchValues[] = '(' . \implode(', ', $escapedCells) . ')';
-
-                        if (\count($batchValues) >= $this->dbBatchRows) {
-                            \fwrite($out, "INSERT INTO {$safeIdent} {$colListSql} VALUES " . \implode(', ', $batchValues) . ";\n");
-                            $batchValues = [];
-                        }
-                    }
-
-                    if ($batchValues !== [] && $colListSql !== '') {
-                        \fwrite($out, "INSERT INTO {$safeIdent} {$colListSql} VALUES " . \implode(', ', $batchValues) . ";\n");
-                    }
-                } finally {
-                    $stmt->closeCursor();
-                }
-
-                \fwrite($out, "\n");
-            }
-
-            if ($driver === 'mysql') {
-                \fwrite($out, "SET FOREIGN_KEY_CHECKS = 1;\n");
-            } elseif ($driver === 'sqlite') {
-                \fwrite($out, "PRAGMA foreign_keys = ON;\n");
-            }
-
-            $flushOk = \fflush($out);
-        } finally {
-            $closeOk = \fclose($out);
-        }
-
-        if (!$flushOk || !$closeOk) {
-            throw new RuntimeException('Failed flushing SQL database dump.');
-        }
-
-        return $tables;
-    }
-
-    /**
-     * Streams and executes a `.sql` backup file statement-by-statement in `O(1)` memory.
-     */
-    private function restoreStreamingSqlDump(PDO $pdo, string $sqlFilePath): void
-    {
-        $in = \fopen($sqlFilePath, 'rb');
-        if (!\is_resource($in)) {
-            throw new RuntimeException("Failed opening SQL dump for restoration: {$sqlFilePath}");
-        }
-
-        $statementBuffer = '';
-        try {
-            while (($line = \fgets($in)) !== false) {
-                $trimmedLine = \trim($line);
-                if ($trimmedLine === '' || \str_starts_with($trimmedLine, '--')) {
-                    continue;
-                }
-
-                $statementBuffer .= $line;
-                if (\str_ends_with(\rtrim($line), ';')) {
-                    $sql = \trim($statementBuffer);
-                    $statementBuffer = '';
-                    if ($sql !== '') {
-                        $pdo->exec($sql);
-                    }
-                }
-            }
-
-            $remaining = \trim($statementBuffer);
-            if ($remaining !== '') {
-                $pdo->exec($remaining);
-            }
-        } finally {
-            \fclose($in);
-        }
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function discoverDatabaseTables(PDO $pdo, string $driver): array
-    {
-        $sql = match ($driver) {
-            'sqlite' => "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC",
-            'pgsql' => "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename ASC",
-            default => 'SHOW FULL TABLES WHERE Table_type = \'BASE TABLE\'',
-        };
-
-        $stmt = $pdo->query($sql);
-        if ($stmt === false) {
-            return [];
-        }
-
-        $tables = [];
-        try {
-            while (($row = $stmt->fetch(PDO::FETCH_NUM)) !== false) {
-                if (isset($row[0])) {
-                    $name = (string) $row[0];
-                    if (\preg_match('/^[a-zA-Z0-9_]+$/', $name) === 1) {
-                        $tables[] = $name;
-                    }
-                }
-            }
-        } finally {
-            $stmt->closeCursor();
-        }
-
-        return $tables;
-    }
-
-    private function fetchCreateTableStatement(PDO $pdo, string $table, string $driver): string
-    {
-        if ($driver === 'sqlite') {
-            $stmt = $pdo->prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = :name");
-            $stmt->execute(['name' => $table]);
-            try {
-                $sql = $stmt->fetchColumn();
-                return \is_string($sql) ? $sql : '';
-            } finally {
-                $stmt->closeCursor();
-            }
-        }
-
-        if ($driver === 'mysql') {
-            $quoted = $this->quoteIdentifier($table, $driver);
-            $stmt = $pdo->query("SHOW CREATE TABLE {$quoted}");
-            if ($stmt === false) {
-                return '';
-            }
-            try {
-                $row = $stmt->fetch(PDO::FETCH_NUM);
-                return \is_array($row) && isset($row[1]) ? (string) $row[1] : '';
-            } finally {
-                $stmt->closeCursor();
-            }
-        }
-
-        return '';
-    }
-
-    private function quoteIdentifier(string $identifier, string $driver): string
-    {
-        $clean = \preg_replace('/[^a-zA-Z0-9_]/', '', $identifier) ?? '';
-        return $driver === 'mysql' ? "`{$clean}`" : "\"{$clean}\"";
-    }
-
-    private function quoteSqlLiteral(PDO $pdo, mixed $value): string
-    {
-        if ($value === null) {
-            return 'NULL';
-        }
-        if (\is_bool($value)) {
-            return $value ? '1' : '0';
-        }
-        if (\is_int($value) || \is_float($value)) {
-            return (string) $value;
-        }
-
-        return $pdo->quote((string) $value);
+        return new DatabaseDump(Database::fromExistingPdo($pdo), $this->dbBatchRows);
     }
 
     /**
@@ -1357,6 +1154,14 @@ final class BackupManager
         return $this->normalizeSafeRelativePath(\substr($normFull, \strlen($normRoot)));
     }
 
+    /**
+     * Recognizes `.env`, `.env.local` and similar files, but not the example without passwords.
+     */
+    private static function isEnvFile(string $relPath): bool
+    {
+        return \preg_match('/^\.env(?!\.example$)(?:\..+)?$/Di', \basename($relPath)) === 1;
+    }
+
     private function isExcludedRelativePath(string $relPath): bool
     {
         foreach ($this->excludedPrefixes as $prefix) {
@@ -1414,7 +1219,7 @@ final class BackupManager
             }
         }
 
-        return '3.0.0';
+        return 'unknown';
     }
 
     private function ensureDirectory(string $dir): void

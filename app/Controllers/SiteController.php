@@ -7,18 +7,29 @@ namespace App\Controllers;
 use App\Models\LoginForm;
 use App\Models\User;
 use Atom\Atom;
+use Atom\Component\WebPush\PushSubscriptionStore;
 use Atom\Component\WebPush\WebPushAdapter;
 use Atom\Controller;
 use Atom\FileSytem\BrowserUploadManager;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\UserAuth\Middlewares\AuthMiddleware;
+use InvalidArgumentException;
 
 final class SiteController extends Controller
 {
     public function __construct()
     {
-        $this->registerMiddleware(new AuthMiddleware(['profile']));
+        $this->registerMiddleware(new AuthMiddleware([
+            'profile',
+            'uploads',
+            'uploadsMulti',
+            'upload',
+            'uploadMulti',
+            'webPush',
+            'subscribe',
+            'push',
+        ]));
     }
 
     public function home(): string
@@ -102,126 +113,70 @@ final class SiteController extends Controller
 
     public function upload(Request $request, Response $response): string
     {
-        $uploader = new BrowserUploadManager([
-            'upload_dir' => \dirname(__DIR__, 2) . '/runtime/tempUpload',
-            'temp_dir' => \dirname(__DIR__, 2) . '/runtime/temp',
-            'max_file_size' => 20 * 1024 * 1024,
-            'max_total_size' => 50 * 1024 * 1024,
-            'allowed_extensions' => ['jpg', 'jpeg', 'png', 'pdf', 'zip'],
-            'allowed_mime_types' => ['image/jpeg', 'image/png', 'application/pdf', 'application/zip'],
-            'allow_multiple' => true,
-            'max_files' => 5,
-        ]);
-
-        $body = $request->getBody();
+        $uploader = self::uploader(['max_files' => 5]);
         $result = $uploader->uploadMultipleFromField('file', [
-            'title' => (string) ($body['title'] ?? 'No Title'),
+            'title' => (string) ($request->getBody()['title'] ?? 'No Title'),
         ], $request->getFiles());
 
-        $response->setHeader('Content-Type', 'application/json; charset=utf-8');
-        return (string) \json_encode($result, \JSON_UNESCAPED_UNICODE | \JSON_PRETTY_PRINT);
+        return self::json($response, BrowserUploadManager::withoutServerPaths($result));
     }
 
     public function uploadMulti(Request $request, Response $response): string
     {
-        $uploader = new BrowserUploadManager([
-            'upload_dir' => \dirname(__DIR__, 2) . '/runtime/tempUpload',
-            'temp_dir' => \dirname(__DIR__, 2) . '/runtime/temp',
-            'allow_chunked' => true,
-            'chunk_size' => 100 * 1024,
-        ]);
-
+        $uploader = self::uploader(['chunk_size' => 100 * 1024]);
         $query = $request->getQueryParams();
         $post = $request->getBody();
-        $action = (string) ($query['action'] ?? '');
+        $uploadId = (string) ($post['upload_id'] ?? '');
+        $title = \trim((string) ($post['title'] ?? ''));
 
-        $payload = match ($action) {
+        $payload = match ((string) ($query['action'] ?? '')) {
             'start' => $uploader->startChunkSession(
                 (string) ($post['filename'] ?? 'file.bin'),
                 (int) ($post['total_size'] ?? 0),
                 (int) ($post['total_chunks'] ?? 0),
-                ['title' => (string) ($post['title'] ?? '')],
+                $title === '' ? [] : ['title' => $title],
             ),
-            'chunk' => $uploader->saveChunkFromRequest(
-                (string) ($post['upload_id'] ?? ''),
-                $post,
-                $request->getFiles(),
-            ),
-            'finalize' => $uploader->finalizeChunk((string) ($post['upload_id'] ?? '')),
-            'pause' => $uploader->pause((string) ($post['upload_id'] ?? '')),
-            'resume' => $uploader->resume((string) ($post['upload_id'] ?? '')),
-            'cancel' => $uploader->cancel((string) ($post['upload_id'] ?? '')),
+            'chunk' => $uploader->saveChunkFromRequest($uploadId, $post, $request->getFiles()),
+            'finalize' => $uploader->finalizeChunk($uploadId),
+            'pause' => $uploader->pause($uploadId),
+            'resume' => $uploader->resume($uploadId),
+            'cancel' => $uploader->cancel($uploadId),
             'status' => $uploader->status((string) ($query['upload_id'] ?? '')),
             default => ['ok' => false, 'error' => 'Unknown action.'],
         };
 
-        $response->setHeader('Content-Type', 'application/json; charset=utf-8');
-        return (string) \json_encode($payload, \JSON_UNESCAPED_UNICODE | \JSON_PRETTY_PRINT);
+        return self::json($response, BrowserUploadManager::withoutServerPaths($payload));
     }
 
     public function subscribe(Request $request, Response $response): string
     {
-        $response->setHeader('Content-Type', 'application/json; charset=utf-8');
-
-        $raw = $request->getRawBody();
-        if ($raw === '') {
-            $response->statusCode(400);
-            return (string) \json_encode(['success' => false, 'error' => 'Empty body']);
-        }
-
-        $data = \json_decode($raw, true);
+        $data = \json_decode($request->getRawBody(), true);
         if (!\is_array($data)) {
-            $response->statusCode(400);
-            return (string) \json_encode(['success' => false, 'error' => 'Invalid JSON']);
+            return self::json($response, ['success' => false, 'error' => 'Invalid JSON'], 400);
         }
 
-        $subscriptionsFile = \dirname(__DIR__, 2) . '/runtime/temp/subscriptions.json';
-        $subscriptionsDir = \dirname($subscriptionsFile);
-        if (!\is_dir($subscriptionsDir)) {
-            \mkdir($subscriptionsDir, 0775, true);
+        try {
+            self::subscriptions()->add(self::currentUserId(), $data);
+        } catch (InvalidArgumentException $e) {
+            return self::json($response, ['success' => false, 'error' => $e->getMessage()], 422);
         }
 
-        $list = [];
-        if (\is_file($subscriptionsFile)) {
-            $existing = \file_get_contents($subscriptionsFile);
-            $decoded = $existing !== false ? \json_decode($existing, true) : null;
-            $list = \is_array($decoded) ? $decoded : [];
-        }
-
-        $endpoint = $data['endpoint'] ?? null;
-        $exists = \array_any(
-            $list,
-            static fn(mixed $item): bool => \is_array($item) && ($item['endpoint'] ?? null) === $endpoint,
-        );
-
-        if (!$exists) {
-            $list[] = $data;
-            \file_put_contents(
-                $subscriptionsFile,
-                (string) \json_encode($list, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES),
-                \LOCK_EX,
-            );
-        }
-
-        return (string) \json_encode(['success' => true]);
+        return self::json($response, ['success' => true]);
     }
 
+    /**
+     * Sends a test message to the browsers of the signed-in user.
+     */
     public function push(Request $request, Response $response): string
     {
-        $subscriptionsFile = \dirname(__DIR__, 2) . '/runtime/temp/subscriptions.json';
-        if (!\is_file($subscriptionsFile)) {
-            return 'No subscriptions registered.';
-        }
-
-        $raw = \file_get_contents($subscriptionsFile);
-        $subscriptions = $raw !== false ? \json_decode($raw, true) : null;
-        if (!\is_array($subscriptions)) {
-            return 'Invalid subscriptions store.';
+        $store = self::subscriptions();
+        $subscriptions = $store->ofOwner(self::currentUserId());
+        if ($subscriptions === []) {
+            return self::json($response, ['success' => false, 'error' => 'No subscriptions registered.'], 404);
         }
 
         $appCfg = Atom::$app->config->get('app');
         $webPushCfg = \is_array($appCfg['webPush'] ?? null) ? $appCfg['webPush'] : [];
-
         $webPush = new WebPushAdapter([
             'VAPID' => [
                 'subject' => (string) ($webPushCfg['mail'] ?? ''),
@@ -230,29 +185,75 @@ final class SiteController extends Controller
             ],
         ]);
 
-        foreach ($subscriptions as $item) {
-            if (!\is_array($item)) {
-                continue;
-            }
-            $subscription = WebPushAdapter::subscription($item);
+        foreach ($subscriptions as $subscription) {
             $webPush->queueText(
-                $subscription,
+                WebPushAdapter::subscription($subscription),
                 'Push it works 🚀',
                 'This is a test notification (web push).',
                 ['url' => 'https://example.com'],
             );
         }
 
-        $lines = [];
+        $sent = 0;
+        $failed = 0;
         foreach ($webPush->flush() as $report) {
-            $lines[] = $report->isSuccess() ? 'OK' : $report->getReason();
+            if ($report->isSuccess()) {
+                $sent++;
+                continue;
+            }
+
+            $failed++;
+            // The reason may describe the internal network, so it goes to the log and not to the browser.
+            Atom::$app->log->warning('A push message was not delivered.', ['reason' => $report->getReason()]);
+            if ($report->isSubscriptionExpired()) {
+                $store->removeEndpoint($report->getEndpoint());
+            }
         }
 
-        return \implode(\PHP_EOL, $lines);
+        return self::json($response, ['success' => $failed === 0, 'sent' => $sent, 'failed' => $failed]);
     }
 
     public function webPush(): string
     {
         return $this->render('webPush');
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    private static function uploader(array $options): BrowserUploadManager
+    {
+        $runtime = \dirname(__DIR__, 2) . '/runtime';
+
+        return new BrowserUploadManager([
+            'upload_dir' => $runtime . '/tempUpload',
+            'temp_dir' => $runtime . '/temp',
+            'max_file_size' => 20 * 1024 * 1024,
+            'max_total_size' => 50 * 1024 * 1024,
+            'allowed_extensions' => ['jpg', 'jpeg', 'png', 'pdf', 'zip'],
+            'allowed_mime_types' => ['image/jpeg', 'image/png', 'application/pdf', 'application/zip'],
+            ...$options,
+        ]);
+    }
+
+    private static function subscriptions(): PushSubscriptionStore
+    {
+        return new PushSubscriptionStore(\dirname(__DIR__, 2) . '/runtime/temp/subscriptions.json');
+    }
+
+    private static function currentUserId(): string
+    {
+        return (string) Atom::$app->session->get('user');
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private static function json(Response $response, array $data, int $status = 200): string
+    {
+        $response->statusCode($status);
+        $response->setHeader('Content-Type', 'application/json; charset=utf-8');
+
+        return \json_encode($data, \JSON_UNESCAPED_UNICODE | \JSON_PRETTY_PRINT | \JSON_THROW_ON_ERROR);
     }
 }

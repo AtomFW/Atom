@@ -7,31 +7,38 @@ namespace Atom\Cron\Store;
 use Atom\Cron\Contract\CronStoreInterface;
 use Atom\Cron\CronTaskRecord;
 use Atom\DataBase\Database;
+use Atom\DataBase\Schema\Collation;
+use Atom\DataBase\Schema\ColumnKind;
+use Atom\DataBase\Schema\SchemaBuilder;
+use Atom\DataBase\Schema\TableDefinition;
+use Doctrine\DBAL\ParameterType;
+use Doctrine\DBAL\Query\QueryBuilder;
 use Override;
 use PDO;
 
 /**
- * SQL PDO-backed `CronStoreInterface` supporting MySQL / MariaDB and SQLite
- * with `O(1)` streaming cursors (`Generator` + `try / finally` cursor cleanup)
- * and atomic SQL row-level lease locking.
+ * Cron tasks kept in a database table, with `O(1)` streaming reads and atomic row-level lease locking.
+ * Works on every database supported by Doctrine DBAL.
  */
 final class DatabaseCronStore implements CronStoreInterface
 {
     private const string META_TICK_SENTINEL = '__atom_cron_meta_last_tick__';
 
-    private string $safePrefix;
-    private string $tableName;
+    private readonly Database $database;
+
+    private readonly string $tableName;
+
     private bool $schemaEnsured = false;
 
     public function __construct(
-        private readonly PDO $pdo,
+        PDO|Database $pdo,
         string $tableName = 'cron_tasks',
         string $prefix = '',
         private readonly bool $autoCreateTable = true,
     ) {
-        $this->safePrefix = Database::sanitizePrefix($prefix);
         $safeTable = Database::sanitizePrefix($tableName);
-        $this->tableName = $this->safePrefix . ($safeTable !== '' ? $safeTable : 'cron_tasks');
+        $this->tableName = $safeTable !== '' ? $safeTable : 'cron_tasks';
+        $this->database = ($pdo instanceof PDO ? Database::fromExistingPdo($pdo) : $pdo)->withPrefix($prefix);
     }
 
     #[Override]
@@ -45,81 +52,22 @@ final class DatabaseCronStore implements CronStoreInterface
     {
         $this->ensureSchema();
 
-        $payloadJson = \json_encode($task->payload, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '{}';
-        $table = $this->quotedTable();
-
-        if ($this->isSqlite()) {
-            $sql = "
-                INSERT INTO {$table} (
-                    \"name\", \"handler\", \"payload\", \"interval_seconds\", \"enabled\", \"run_async\",
-                    \"timeout_seconds\", \"last_run_at\", \"next_due_at\", \"last_duration_ms\",
-                    \"run_count\", \"last_status\", \"last_error\"
-                ) VALUES (
-                    :name, :handler, :payload, :interval_seconds, :enabled, :run_async,
-                    :timeout_seconds, :last_run_at, :next_due_at, :last_duration_ms,
-                    :run_count, :last_status, :last_error
-                )
-                ON CONFLICT(\"name\") DO UPDATE SET
-                    \"handler\" = excluded.\"handler\",
-                    \"payload\" = excluded.\"payload\",
-                    \"interval_seconds\" = excluded.\"interval_seconds\",
-                    \"enabled\" = excluded.\"enabled\",
-                    \"run_async\" = excluded.\"run_async\",
-                    \"timeout_seconds\" = excluded.\"timeout_seconds\",
-                    \"last_run_at\" = excluded.\"last_run_at\",
-                    \"next_due_at\" = excluded.\"next_due_at\",
-                    \"last_duration_ms\" = excluded.\"last_duration_ms\",
-                    \"run_count\" = excluded.\"run_count\",
-                    \"last_status\" = excluded.\"last_status\",
-                    \"last_error\" = excluded.\"last_error\"
-            ";
-        } else {
-            $sql = "
-                INSERT INTO {$table} (
-                    `name`, `handler`, `payload`, `interval_seconds`, `enabled`, `run_async`,
-                    `timeout_seconds`, `last_run_at`, `next_due_at`, `last_duration_ms`,
-                    `run_count`, `last_status`, `last_error`
-                ) VALUES (
-                    :name, :handler, :payload, :interval_seconds, :enabled, :run_async,
-                    :timeout_seconds, :last_run_at, :next_due_at, :last_duration_ms,
-                    :run_count, :last_status, :last_error
-                )
-                ON DUPLICATE KEY UPDATE
-                    `handler` = VALUES(`handler`),
-                    `payload` = VALUES(`payload`),
-                    `interval_seconds` = VALUES(`interval_seconds`),
-                    `enabled` = VALUES(`enabled`),
-                    `run_async` = VALUES(`run_async`),
-                    `timeout_seconds` = VALUES(`timeout_seconds`),
-                    `last_run_at` = VALUES(`last_run_at`),
-                    `next_due_at` = VALUES(`next_due_at`),
-                    `last_duration_ms` = VALUES(`last_duration_ms`),
-                    `run_count` = VALUES(`run_count`),
-                    `last_status` = VALUES(`last_status`),
-                    `last_error` = VALUES(`last_error`)
-            ";
-        }
-
-        $stmt = $this->pdo->prepare($sql);
-        try {
-            $stmt->execute([
-                'name' => $task->name,
-                'handler' => $task->handler,
-                'payload' => $payloadJson,
-                'interval_seconds' => $task->intervalSeconds,
-                'enabled' => $task->enabled ? 1 : 0,
-                'run_async' => $task->runAsync ? 1 : 0,
-                'timeout_seconds' => $task->timeoutSeconds,
-                'last_run_at' => $task->lastRunAt,
-                'next_due_at' => $task->nextDueAt,
-                'last_duration_ms' => $task->lastDurationMs,
-                'run_count' => $task->runCount,
-                'last_status' => $task->lastStatus,
-                'last_error' => $task->lastError,
-            ]);
-        } finally {
-            $stmt->closeCursor();
-        }
+        $this->database->upsertRow($this->tableName, [
+            'name' => $task->name,
+            'handler' => $task->handler,
+            'payload' => \json_encode($task->payload, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '{}',
+            'interval_seconds' => $task->intervalSeconds,
+            'enabled' => $task->enabled ? 1 : 0,
+            'run_async' => $task->runAsync ? 1 : 0,
+            'timeout_seconds' => $task->timeoutSeconds,
+            'last_run_at' => $task->lastRunAt,
+            'next_due_at' => $task->nextDueAt,
+            'last_duration_ms' => $task->lastDurationMs,
+            'run_count' => $task->runCount,
+            'last_status' => $task->lastStatus,
+            'last_error' => $task->lastError,
+            'updated_at' => self::now(),
+        ], ['name']);
     }
 
     #[Override]
@@ -130,38 +78,20 @@ final class DatabaseCronStore implements CronStoreInterface
         }
 
         $this->ensureSchema();
-        $table = $this->quotedTable();
-        $col = $this->isSqlite() ? '"name"' : '`name`';
+        $row = $this->database->fetchRow($this->tableName, ['name' => $name]);
 
-        $stmt = $this->pdo->prepare("SELECT * FROM {$table} WHERE {$col} = :name LIMIT 1");
-        $stmt->execute(['name' => $name]);
-        try {
-            $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        } finally {
-            $stmt->closeCursor();
-        }
-
-        return \is_array($row) ? CronTaskRecord::fromArray($row) : null;
+        return $row !== null ? CronTaskRecord::fromArray($row) : null;
     }
 
     #[Override]
     public function listTasks(): iterable
     {
         $this->ensureSchema();
-        $table = $this->quotedTable();
-        $colName = $this->isSqlite() ? '"name"' : '`name`';
-        $colId = $this->isSqlite() ? '"id"' : '`id`';
 
-        $stmt = $this->pdo->prepare("SELECT * FROM {$table} WHERE {$colName} != :sentinel ORDER BY {$colId} ASC");
-        $stmt->execute(['sentinel' => self::META_TICK_SENTINEL]);
-        try {
-            while (($row = $stmt->fetch(PDO::FETCH_ASSOC)) !== false) {
-                if (\is_array($row)) {
-                    yield CronTaskRecord::fromArray($row);
-                }
+        foreach ($this->database->streamTable($this->tableName, orderBy: 'id') as $row) {
+            if (($row['name'] ?? null) !== self::META_TICK_SENTINEL) {
+                yield CronTaskRecord::fromArray($row);
             }
-        } finally {
-            $stmt->closeCursor();
         }
     }
 
@@ -169,18 +99,8 @@ final class DatabaseCronStore implements CronStoreInterface
     public function deleteTask(string $name): bool
     {
         $this->ensureSchema();
-        $table = $this->quotedTable();
-        $col = $this->isSqlite() ? '"name"' : '`name`';
 
-        $stmt = $this->pdo->prepare("DELETE FROM {$table} WHERE {$col} = :name");
-        $stmt->execute(['name' => $name]);
-        try {
-            $deleted = $stmt->rowCount() > 0;
-        } finally {
-            $stmt->closeCursor();
-        }
-
-        return $deleted;
+        return $this->database->deleteRows($this->tableName, ['name' => $name]) > 0;
     }
 
     #[Override]
@@ -193,112 +113,62 @@ final class DatabaseCronStore implements CronStoreInterface
         ?string $errorMessage = null,
     ): void {
         $this->ensureSchema();
-        $table = $this->quotedTable();
 
-        $sql = $this->isSqlite()
-            ? "UPDATE {$table}
-               SET \"last_run_at\" = :last_run,
-                   \"next_due_at\" = :next_due,
-                   \"last_duration_ms\" = :dur,
-                   \"run_count\" = \"run_count\" + 1,
-                   \"last_status\" = :status,
-                   \"last_error\" = :err
-               WHERE \"name\" = :name"
-            : "UPDATE {$table}
-               SET `last_run_at` = :last_run,
-                   `next_due_at` = :next_due,
-                   `last_duration_ms` = :dur,
-                   `run_count` = `run_count` + 1,
-                   `last_status` = :status,
-                   `last_error` = :err
-               WHERE `name` = :name";
-
-        $stmt = $this->pdo->prepare($sql);
-        try {
-            $stmt->execute([
-                'last_run' => $executedAtEpoch,
-                'next_due' => $nextDueEpoch,
-                'dur' => \max(0, $durationMs),
-                'status' => $succeeded ? 'ok' : 'failed',
-                'err' => $succeeded ? null : ($errorMessage !== null ? \substr($errorMessage, 0, 512) : null),
-                'name' => $name,
-            ]);
-        } finally {
-            $stmt->closeCursor();
-        }
+        $runCount = $this->column('run_count');
+        $query = $this->update([
+            'last_run_at' => $executedAtEpoch,
+            'next_due_at' => $nextDueEpoch,
+            'last_duration_ms' => \max(0, $durationMs),
+            'last_status' => $succeeded ? 'ok' : 'failed',
+            'last_error' => $succeeded || $errorMessage === null
+                ? null
+                : \mb_substr(\mb_scrub($errorMessage, 'UTF-8'), 0, 512, 'UTF-8'),
+        ]);
+        $query->set($runCount, "{$runCount} + 1")
+            ->where($query->expr()->eq($this->column('name'), $query->createNamedParameter($name)))
+            ->executeStatement();
     }
 
     #[Override]
     public function acquireLock(string $taskName, string $ownerId, int $nowEpoch, int $ttlSeconds): bool
     {
         $this->ensureSchema();
-        $table = $this->quotedTable();
-        $expiresAt = $nowEpoch + \clamp($ttlSeconds, 1, 86_400);
+        $lock = [
+            'locked_until' => $nowEpoch + \clamp($ttlSeconds, 1, 86_400),
+            'lock_owner' => $ownerId,
+        ];
 
-        $sql = $this->isSqlite()
-            ? "UPDATE {$table}
-               SET \"locked_until\" = :expires, \"lock_owner\" = :owner
-               WHERE \"name\" = :name AND (\"locked_until\" <= :now OR \"lock_owner\" = :owner)"
-            : "UPDATE {$table}
-               SET `locked_until` = :expires, `lock_owner` = :owner
-               WHERE `name` = :name AND (`locked_until` <= :now OR `lock_owner` = :owner)";
+        $query = $this->update($lock);
+        $changed = $query
+            ->where($query->expr()->eq($this->column('name'), $query->createNamedParameter($taskName)))
+            ->andWhere($query->expr()->or(
+                $query->expr()->lte($this->column('locked_until'), $query->createNamedParameter($nowEpoch, ParameterType::INTEGER)),
+                $query->expr()->eq($this->column('lock_owner'), $query->createNamedParameter($ownerId)),
+            ))
+            ->executeStatement();
 
-        $stmt = $this->pdo->prepare($sql);
-        $stmt->execute([
-            'expires' => $expiresAt,
-            'owner' => $ownerId,
-            'name' => $taskName,
-            'now' => $nowEpoch,
-        ]);
-        try {
-            $acquired = $stmt->rowCount() > 0;
-        } finally {
-            $stmt->closeCursor();
-        }
-
-        return $acquired;
+        // MySQL counts only rows whose values changed, so a repeated call of the owner may report none.
+        return $changed > 0 || $this->database->exists($this->tableName, ['name' => $taskName, ...$lock]);
     }
 
     #[Override]
     public function releaseLock(string $taskName, string $ownerId): void
     {
         $this->ensureSchema();
-        $table = $this->quotedTable();
-
-        $sql = $this->isSqlite()
-            ? "UPDATE {$table} SET \"locked_until\" = 0, \"lock_owner\" = NULL WHERE \"name\" = :name AND \"lock_owner\" = :owner"
-            : "UPDATE {$table} SET `locked_until` = 0, `lock_owner` = NULL WHERE `name` = :name AND `lock_owner` = :owner";
-
-        $stmt = $this->pdo->prepare($sql);
-        try {
-            $stmt->execute(['name' => $taskName, 'owner' => $ownerId]);
-        } finally {
-            $stmt->closeCursor();
-        }
+        $this->database->updateRows(
+            $this->tableName,
+            ['locked_until' => 0, 'lock_owner' => null, 'updated_at' => self::now()],
+            ['name' => $taskName, 'lock_owner' => $ownerId],
+        );
     }
 
     #[Override]
     public function getLastSchedulerTick(): ?int
     {
         $this->ensureSchema();
-        $table = $this->quotedTable();
-        $colRun = $this->isSqlite() ? '"last_run_at"' : '`last_run_at`';
-        $colName = $this->isSqlite() ? '"name"' : '`name`';
+        $tick = (int) $this->database->fetchValue($this->tableName, 'last_run_at', ['name' => self::META_TICK_SENTINEL]);
 
-        $stmt = $this->pdo->prepare("SELECT {$colRun} FROM {$table} WHERE {$colName} = :sentinel LIMIT 1");
-        $stmt->execute(['sentinel' => self::META_TICK_SENTINEL]);
-        try {
-            $val = $stmt->fetchColumn();
-        } finally {
-            $stmt->closeCursor();
-        }
-
-        if ($val === false) {
-            return null;
-        }
-
-        $intVal = (int) $val;
-        return $intVal > 0 ? $intVal : null;
+        return $tick > 0 ? $tick : null;
     }
 
     #[Override]
@@ -325,67 +195,64 @@ final class DatabaseCronStore implements CronStoreInterface
             return;
         }
 
-        $table = $this->quotedTable();
-        if ($this->isSqlite()) {
-            $this->pdo->exec("
-                CREATE TABLE IF NOT EXISTS {$table} (
-                    \"id\" INTEGER PRIMARY KEY AUTOINCREMENT,
-                    \"name\" TEXT NOT NULL UNIQUE,
-                    \"handler\" TEXT NOT NULL,
-                    \"payload\" TEXT DEFAULT NULL,
-                    \"interval_seconds\" INTEGER NOT NULL,
-                    \"enabled\" INTEGER NOT NULL DEFAULT 1,
-                    \"run_async\" INTEGER NOT NULL DEFAULT 1,
-                    \"timeout_seconds\" INTEGER NOT NULL DEFAULT 120,
-                    \"last_run_at\" INTEGER NOT NULL DEFAULT 0,
-                    \"next_due_at\" INTEGER NOT NULL DEFAULT 0,
-                    \"last_duration_ms\" INTEGER NOT NULL DEFAULT 0,
-                    \"run_count\" INTEGER NOT NULL DEFAULT 0,
-                    \"last_status\" TEXT NOT NULL DEFAULT 'pending',
-                    \"last_error\" TEXT DEFAULT NULL,
-                    \"locked_until\" INTEGER NOT NULL DEFAULT 0,
-                    \"lock_owner\" TEXT DEFAULT NULL,
-                    \"updated_at\" TEXT DEFAULT CURRENT_TIMESTAMP,
-                    \"created_at\" TEXT DEFAULT CURRENT_TIMESTAMP
-                )
-            ");
-        } else {
-            $this->pdo->exec("
-                CREATE TABLE IF NOT EXISTS {$table} (
-                    `id` int UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-                    `name` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
-                    `handler` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
-                    `payload` json DEFAULT NULL,
-                    `interval_seconds` int UNSIGNED NOT NULL,
-                    `enabled` tinyint UNSIGNED NOT NULL DEFAULT '1',
-                    `run_async` tinyint UNSIGNED NOT NULL DEFAULT '1',
-                    `timeout_seconds` int UNSIGNED NOT NULL DEFAULT '120',
-                    `last_run_at` bigint UNSIGNED NOT NULL DEFAULT '0',
-                    `next_due_at` bigint UNSIGNED NOT NULL DEFAULT '0',
-                    `last_duration_ms` int UNSIGNED NOT NULL DEFAULT '0',
-                    `run_count` bigint UNSIGNED NOT NULL DEFAULT '0',
-                    `last_status` varchar(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'pending',
-                    `last_error` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL,
-                    `locked_until` bigint UNSIGNED NOT NULL DEFAULT '0',
-                    `lock_owner` varchar(120) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
-                    `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-                    `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-                    UNIQUE KEY `{$this->safePrefix}uniq_cron_tasks_name` (`name`),
-                    KEY `{$this->safePrefix}idx_cron_tasks_enabled_due` (`enabled`, `next_due_at`)
-                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin
-            ");
-        }
-
+        SchemaBuilder::forDatabase($this->database)->createTable($this->tableName, self::describeTable(...));
         $this->schemaEnsured = true;
     }
 
-    private function quotedTable(): string
+    /**
+     * Columns of the task table, shared with the migration `at0016_create_cron_tasks`.
+     */
+    public static function describeTable(TableDefinition $table): void
     {
-        return $this->isSqlite() ? "\"{$this->tableName}\"" : "`{$this->tableName}`";
+        $table->comment('Scheduled cron tasks managed by Atom CronScheduler');
+        $table->id(ColumnKind::Integer);
+        $table->string('name', 120)->comment('unique cron task identifier');
+        $table->string('handler')->comment('target Class::method, invokable FQCN, or terminal command');
+        $table->json('payload')->nullable()->comment('optional JSON arguments passed to task handler');
+        $table->integer('interval_seconds')->unsigned()->comment('execution interval in seconds');
+        $table->tinyInteger('enabled')->unsigned()->default(1)->comment('1 = active, 0 = paused');
+        $table->tinyInteger('run_async')->unsigned()->default(1)->comment('1 = run concurrently via Atom Async, 0 = sequential');
+        $table->integer('timeout_seconds')->unsigned()->default(120)->comment('per-task timeout in seconds');
+        $table->bigInteger('last_run_at')->unsigned()->default(0)->comment('Unix epoch seconds of last execution start/anchor');
+        $table->bigInteger('next_due_at')->unsigned()->default(0)->comment('Unix epoch seconds of nominal next execution');
+        $table->integer('last_duration_ms')->unsigned()->default(0)->comment('execution time of last run in milliseconds');
+        $table->bigInteger('run_count')->unsigned()->default(0)->comment('total number of completed executions');
+        $table->string('last_status', 32)->collation(Collation::Ascii)->default('pending')->comment('pending, ok, failed, running');
+        $table->string('last_error', 512)->collation(Collation::Insensitive)->nullable()->comment('last failure message if any');
+        $table->bigInteger('locked_until')->unsigned()->default(0)->comment('distributed lease expiration Unix epoch seconds');
+        $table->string('lock_owner', 120)->collation(Collation::Ascii)->nullable()->comment('worker/node holding active lease');
+        $table->dateTime('updated_at')->useCurrent()->useCurrentOnUpdate();
+        $table->dateTime('created_at')->useCurrent();
+        $table->unique(['name'], '{{prefix}}uniq_cron_tasks_name');
+        $table->index(['enabled', 'next_due_at'], '{{prefix}}idx_cron_tasks_enabled_due');
     }
 
-    private function isSqlite(): bool
+    /**
+     * Starts an update of the given columns; the time of the change is set on every database.
+     *
+     * @param array<string, int|string|null> $values
+     */
+    private function update(array $values): QueryBuilder
     {
-        return \strtolower((string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME)) === 'sqlite';
+        $query = $this->database->updateTable($this->tableName);
+        foreach ([...$values, 'updated_at' => self::now()] as $column => $value) {
+            $query->set($this->column($column), $query->createNamedParameter($value, match (true) {
+                $value === null => ParameterType::NULL,
+                \is_int($value) => ParameterType::INTEGER,
+                default => ParameterType::STRING,
+            }));
+        }
+
+        return $query;
+    }
+
+    private function column(string $name): string
+    {
+        return $this->database->quoteIdentifier($name);
+    }
+
+    private static function now(): string
+    {
+        return new \DateTimeImmutable('now', new \DateTimeZone('UTC'))->format('Y-m-d H:i:s.v');
     }
 }

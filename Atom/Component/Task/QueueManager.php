@@ -7,6 +7,7 @@ namespace Atom\Component\Task;
 use Atom\Component\Task\Driver\DoctrineDriver;
 use Atom\Component\Task\Driver\MessageDriverInterface;
 use Atom\Component\Task\Driver\RedisDriver;
+use Atom\DataBase\Database;
 use Closure;
 use SensitiveParameter;
 use Symfony\Component\Serializer\Encoder\JsonEncoder;
@@ -93,13 +94,14 @@ final class QueueManager
         }
 
         if (\str_starts_with($lower, 'doctrine://') || \str_starts_with($lower, 'mysql://')) {
-            if (empty($options['pdo']) || !($options['pdo'] instanceof \PDO)) {
+            $database = $options['pdo'] ?? null;
+            if (!$database instanceof \PDO && !$database instanceof Database) {
                 throw new \InvalidArgumentException(
-                    'Doctrine driver requires a PDO instance passed in options["pdo"] when used outside of Symfony.',
+                    'Doctrine driver requires a PDO or Database instance passed in options["pdo"] when used outside of Symfony.',
                 );
             }
 
-            return new DoctrineDriver($options['pdo'], (string) ($options['table'] ?? 'queue_messages'));
+            return new DoctrineDriver($database, (string) ($options['table'] ?? 'queue_messages'));
         }
 
         throw new \InvalidArgumentException('Unsupported DSN: ' . $dsn);

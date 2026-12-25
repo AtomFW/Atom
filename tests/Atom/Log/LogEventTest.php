@@ -72,32 +72,15 @@ class LogEventTest extends TestCase
      */
     public function testAddStoresEventSuccessfully(): void
     {
-        $entityType = 'server';
-        $eventTypeId = 1;
-        $severityId = 2;
-        $actorTypeId = 3;
-        $description = 'Test event';
+        $this->database->expects($this->once())
+            ->method('insertRow')
+            ->with('system_events', $this->callback(static fn(array $row): bool => $row['entity_type'] === 'server'
+                && $row['new_values'] === '{"a":"ż"}'
+                && $row['old_values'] === null
+                && $row['server_id'] === 1))
+            ->willReturn(42);
 
-        $query = $this->createMock(\Doctrine\DBAL\Query\QueryBuilder::class);
-        $statement = $this->createMock(\Doctrine\DBAL\Result::class);
-        $query->method('values')->willReturnSelf();
-        $query->method('setParameters')->willReturnSelf();
-        $query->method('executeQuery')->willReturn($statement);
-        $statement->method('rowCount')->willReturn(1);
-        $statement->expects($this->once())->method('free');
-        $this->database->method('attributesToBindsProperty')->willReturn(['event_time' => ':event_time']);
-        $this->database->method('insertInto')->willReturn($query);
-        $this->database->method('lastInsertId')->willReturn('42');
-
-        $result = $this->logEvent->add(
-            $entityType,
-            $eventTypeId,
-            $severityId,
-            $actorTypeId,
-            $description
-        );
-
-        $this->assertIsInt($result);
+        $this->assertSame(42, $this->logEvent->add('server', 1, 2, 3, 'Test event', newValues: ['a' => 'ż']));
     }
 
     /**
@@ -112,7 +95,7 @@ class LogEventTest extends TestCase
         $description = 'Test event';
 
         // Mock the insert to always fail
-        $this->database->method('insertInto')
+        $this->database->method('insertRow')
             ->willThrowException(new \Exception('Database error'));
 
         $this->expectException(\Exception::class);
@@ -197,7 +180,7 @@ class LogEventTest extends TestCase
 
     public function testNoDbModeLogsDirectlyToT4LogWithoutDatabase(): void
     {
-        $this->database->expects($this->never())->method('insertInto');
+        $this->database->expects($this->never())->method('insertRow');
         $this->log->expects($this->once())->method('info')->with('User login recorded', $this->isArray());
 
         $statelessLogEvent = new LogEvent(

@@ -1,7 +1,7 @@
 <?php
 /** @var $model \Atom\Model */
 
-use Atom\form\Form;
+use Atom\Form\Form;
 
 $form = new Form();
 ?>

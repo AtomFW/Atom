@@ -12,6 +12,7 @@ use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
+use Atom\Security\ReplayGuard;
 use Atom\Terminal\Terminal;
 use Generator;
 use Io\Poll\Context as PollContext;
@@ -738,6 +739,8 @@ final class AtomExchange implements AtomModuleInterface
             signingSecretKeyHex: (string) ($encCfg['signingSecretKey'] ?? ''),
             requireSignature: (bool) ($encCfg['requireSignature'] ?? false),
             maxExpansionRatio: (int) ($frameCfg['maxExpansionRatio'] ?? 64),
+            replayGuard: ReplayGuard::shared('exchange-replay'),
+            replayScope: $this->localNodeId,
         );
     }
 

@@ -78,6 +78,15 @@ return [
     'lockTtlSeconds' => (int) env('CRON_LOCK_TTL', 300),
 
     /**
+     * Namespaces of classes that a task read from the storage (`Class::method`) may run, separated by commas.
+     *
+     * Tasks registered in the code of the application are not limited.
+     *
+     * @var string
+     */
+    'handlerNamespaces' => (string) env('CRON_HANDLER_NAMESPACES', 'App,Atom'),
+
+    /**
      * Available Cron task storage driver configurations.
      *
      * @var array<string, array<string, mixed>>

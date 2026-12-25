@@ -8,7 +8,6 @@ use Atom\DataBase\AutoMapped;
 use Atom\DataBase\Database;
 use Atom\DateTime\DateTime;
 use DateTimeInterface;
-use Doctrine\DBAL\ParameterType;
 use InvalidArgumentException;
 use Psr\SimpleCache\CacheInterface;
 
@@ -162,19 +161,7 @@ final class ServerDataVariable
 
     public function exists(string $ip): bool
     {
-        $binaryIp = $this->ipToBinary($ip);
-
-        $qb = $this->connection->selectFrom($this->tableName)
-            ->where($this->ipBinaryColumn . ' = :ip')
-            ->setParameter('ip', $binaryIp, ParameterType::BINARY)
-            ->setMaxResults(1);
-
-        $result = $qb->executeQuery();
-        try {
-            return (bool) $result->fetchOne();
-        } finally {
-            $result->free();
-        }
+        return $this->connection->exists($this->tableName, [$this->ipBinaryColumn => $this->ipToBinary($ip)], $this->binaryTypes());
     }
 
     /**
@@ -233,19 +220,8 @@ final class ServerDataVariable
      */
     private function fetchByBinaryIp(string $binaryIp): array
     {
-        $qb = $this->connection->selectFrom($this->tableName)
-            ->where($this->ipBinaryColumn . ' = :ip')
-            ->setParameter('ip', $binaryIp, ParameterType::BINARY)
-            ->setMaxResults(1);
-
-        $result = $qb->executeQuery();
-        try {
-            $row = $result->fetchAssociative();
-        } finally {
-            $result->free();
-        }
-
-        if ($row === false) {
+        $row = $this->connection->fetchRow($this->tableName, [$this->ipBinaryColumn => $binaryIp], types: $this->binaryTypes());
+        if ($row === null) {
             return [];
         }
 
@@ -258,22 +234,7 @@ final class ServerDataVariable
      */
     private function insertRow(array $data): void
     {
-        $qb = $this->connection->insertInto($this->tableName);
-
-        foreach ($data as $column => $value) {
-            $safeCol = \preg_replace('/[^a-zA-Z0-9_]/', '', $column) ?? '';
-            if ($safeCol === '') {
-                continue;
-            }
-            $qb->setValue($safeCol, ':' . $safeCol);
-            $qb->setParameter(
-                $safeCol,
-                $value,
-                $safeCol === $this->ipBinaryColumn ? ParameterType::BINARY : ParameterType::STRING
-            );
-        }
-
-        $qb->executeStatement();
+        $this->connection->insertRow($this->tableName, self::withSafeColumns($data), $this->binaryTypes());
     }
 
     /**
@@ -285,21 +246,37 @@ final class ServerDataVariable
             return 0;
         }
 
-        $qb = $this->connection->updateTable($this->tableName);
+        return $this->connection->updateRows(
+            $this->tableName,
+            self::withSafeColumns($data),
+            [$this->ipBinaryColumn => $binaryIp],
+            $this->binaryTypes(),
+        );
+    }
 
+    /**
+     * @return array<string, string>
+     */
+    private function binaryTypes(): array
+    {
+        return [$this->ipBinaryColumn => 'binary'];
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    private static function withSafeColumns(array $data): array
+    {
+        $safe = [];
         foreach ($data as $column => $value) {
-            $safeCol = \preg_replace('/[^a-zA-Z0-9_]/', '', $column) ?? '';
-            if ($safeCol === '') {
-                continue;
+            $name = \preg_replace('/[^a-zA-Z0-9_]/', '', $column) ?? '';
+            if ($name !== '') {
+                $safe[$name] = $value;
             }
-            $qb->set($safeCol, ':' . $safeCol);
-            $qb->setParameter($safeCol, $value);
         }
 
-        $qb->where($this->ipBinaryColumn . ' = :ip')
-            ->setParameter('ip', $binaryIp, ParameterType::BINARY);
-
-        return $qb->executeStatement();
+        return $safe;
     }
 
     /**

@@ -8,12 +8,16 @@ use Atom\Atom;
 use Atom\Config\Config;
 use Atom\DataBase\Database;
 use Atom\DataBase\Migrations;
+use Atom\DataBase\Schema\Collation;
+use Atom\DataBase\Schema\SchemaBuilder;
+use Atom\DataBase\Schema\TableDefinition;
 use Atom\DateTime\DateTime;
 use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\HttpFoundation\ResponseFormat;
 use Atom\Modules\ModuleMigrationRunner;
+use Atom\Security\ReplayGuard;
 use InvalidArgumentException;
 use PDO;
 use Random\Engine\Secure;
@@ -36,6 +40,8 @@ use Time\Duration;
  */
 final class UpdateManager
 {
+    private const string CHECKPOINTS_TABLE = 'updater_checkpoints';
+
     private string $projectRoot;
     private bool $enabled;
     private string $checkpointDir;
@@ -116,6 +122,7 @@ final class UpdateManager
             keyId: $epKeyId,
             replayWindow: Duration::fromSeconds($replaySec),
             allowedIps: (string) ($epCfg['allowedIps'] ?? ''),
+            replayGuard: ReplayGuard::shared('updater-replay'),
         );
 
         $this->backupManager = new BackupManager(
@@ -1092,9 +1099,7 @@ final class UpdateManager
         }
 
         $dt = new DateTime();
-        $db = Database::fromExistingPdo($this->pdo);
-        $db->pdo = $this->pdo;
-        $db->tablePrefix = $this->safeTablePrefix;
+        $db = $this->store($this->pdo);
 
         Atom::$ROOT_DIR = $this->projectRoot . \DIRECTORY_SEPARATOR;
 
@@ -1175,48 +1180,26 @@ final class UpdateManager
         }
     }
 
-    private function checkpointsTableName(): string
+    /**
+     * Connection that adds the configured table prefix.
+     */
+    private function store(PDO $pdo): Database
     {
-        return $this->safeTablePrefix . 'updater_checkpoints';
+        return Database::fromExistingPdo($pdo)->withPrefix($this->safeTablePrefix);
     }
 
-    private function ensureCheckpointsTable(): void
+    private function ensureCheckpointsTable(Database $store): void
     {
-        if ($this->pdo === null) {
-            return;
-        }
-
-        $table = $this->checkpointsTableName();
-        $driver = \strtolower((string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME));
-
-        if ($driver === 'sqlite') {
-            $this->pdo->exec("
-                CREATE TABLE IF NOT EXISTS \"{$table}\" (
-                    \"update_id\" TEXT PRIMARY KEY,
-                    \"from_version\" TEXT NOT NULL,
-                    \"to_version\" TEXT NOT NULL,
-                    \"status\" TEXT NOT NULL,
-                    \"backup_id\" TEXT NULL,
-                    \"payload_json\" TEXT NOT NULL,
-                    \"created_at\" TEXT NOT NULL,
-                    \"updated_at\" TEXT NOT NULL
-                )
-            ");
-            return;
-        }
-
-        $this->pdo->exec("
-            CREATE TABLE IF NOT EXISTS `{$table}` (
-                `update_id` VARCHAR(120) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
-                `from_version` VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-                `to_version` VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-                `status` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-                `backup_id` VARCHAR(160) CHARACTER SET ascii COLLATE ascii_bin NULL,
-                `payload_json` JSON NOT NULL,
-                `created_at` VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-                `updated_at` VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin
-        ");
+        SchemaBuilder::forDatabase($store)->createTable(self::CHECKPOINTS_TABLE, static function (TableDefinition $table): void {
+            $table->string('update_id', 120)->collation(Collation::Ascii)->primary();
+            $table->string('from_version', 64)->collation(Collation::Ascii);
+            $table->string('to_version', 64)->collation(Collation::Ascii);
+            $table->string('status', 32)->collation(Collation::Ascii);
+            $table->string('backup_id', 160)->collation(Collation::Ascii)->nullable();
+            $table->json('payload_json');
+            $table->string('created_at', 40)->collation(Collation::Ascii);
+            $table->string('updated_at', 40)->collation(Collation::Ascii);
+        });
     }
 
     private function persistCheckpointToDatabase(UpdateCheckpoint $checkpoint): void
@@ -1225,38 +1208,18 @@ final class UpdateManager
             return;
         }
 
-        $this->ensureCheckpointsTable();
-        $table = $this->checkpointsTableName();
-        $driver = \strtolower((string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME));
-        $json = (string) \json_encode($checkpoint->toArray(), \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
-
-        $sql = $driver === 'sqlite'
-            ? "INSERT INTO \"{$table}\" (\"update_id\", \"from_version\", \"to_version\", \"status\", \"backup_id\", \"payload_json\", \"created_at\", \"updated_at\")
-               VALUES (:id, :from_v, :to_v, :status, :bkp, :json, :created, :updated)
-               ON CONFLICT(\"update_id\") DO UPDATE SET
-                   \"status\" = excluded.\"status\",
-                   \"backup_id\" = excluded.\"backup_id\",
-                   \"payload_json\" = excluded.\"payload_json\",
-                   \"updated_at\" = excluded.\"updated_at\""
-            : "INSERT INTO `{$table}` (`update_id`, `from_version`, `to_version`, `status`, `backup_id`, `payload_json`, `created_at`, `updated_at`)
-               VALUES (:id, :from_v, :to_v, :status, :bkp, :json, :created, :updated)
-               ON DUPLICATE KEY UPDATE
-                   `status` = VALUES(`status`),
-                   `backup_id` = VALUES(`backup_id`),
-                   `payload_json` = VALUES(`payload_json`),
-                   `updated_at` = VALUES(`updated_at`)";
-
-        $stmt = $this->pdo->prepare($sql);
-        $stmt->execute([
-            'id' => $checkpoint->updateId,
-            'from_v' => $checkpoint->fromVersion,
-            'to_v' => $checkpoint->toVersion,
+        $store = $this->store($this->pdo);
+        $this->ensureCheckpointsTable($store);
+        $store->upsertRow(self::CHECKPOINTS_TABLE, [
+            'update_id' => $checkpoint->updateId,
+            'from_version' => $checkpoint->fromVersion,
+            'to_version' => $checkpoint->toVersion,
             'status' => $checkpoint->status,
-            'bkp' => $checkpoint->backupId,
-            'json' => $json,
-            'created' => $checkpoint->createdAtUtc,
-            'updated' => $checkpoint->updatedAtUtc,
-        ]);
+            'backup_id' => $checkpoint->backupId,
+            'payload_json' => $checkpoint->toArray(),
+            'created_at' => $checkpoint->createdAtUtc,
+            'updated_at' => $checkpoint->updatedAtUtc,
+        ], ['update_id'], ['status', 'backup_id', 'payload_json', 'updated_at']);
     }
 
     /**
@@ -1269,28 +1232,15 @@ final class UpdateManager
         }
 
         try {
-            $this->ensureCheckpointsTable();
-            $table = $this->checkpointsTableName();
-            $driver = \strtolower((string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME));
-            $quoted = $driver === 'sqlite' ? "\"{$table}\"" : "`{$table}`";
-            $stmt = $this->pdo->query("SELECT payload_json FROM {$quoted}");
-            if ($stmt === false) {
-                return [];
-            }
+            $store = $this->store($this->pdo);
+            $this->ensureCheckpointsTable($store);
 
             $items = [];
-            try {
-                while (($col = $stmt->fetchColumn()) !== false) {
-                    $raw = (string) $col;
-                    if (\json_validate($raw)) {
-                        $decoded = \json_decode($raw, true);
-                        if (\is_array($decoded)) {
-                            $items[] = UpdateCheckpoint::fromArray($decoded);
-                        }
-                    }
+            foreach ($store->pluck(self::CHECKPOINTS_TABLE, 'payload_json', limit: 0) as $payload) {
+                $decoded = \json_decode((string) $payload, true);
+                if (\is_array($decoded)) {
+                    $items[] = UpdateCheckpoint::fromArray($decoded);
                 }
-            } finally {
-                $stmt->closeCursor();
             }
 
             return $items;
@@ -1326,7 +1276,7 @@ final class UpdateManager
             }
         }
 
-        return '3.0.0';
+        return 'unknown';
     }
 
     private function ensureDirectory(string $dir): void

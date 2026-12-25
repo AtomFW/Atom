@@ -64,7 +64,7 @@ final class ExpandedAutoMappingTest extends TestCase
         self::assertSame('+48123456789', TypeCaster::castFromForm('+48 (123) 456-789', 'phone'));
         self::assertSame('00:1a:2b:3c:4d:5e', TypeCaster::castFromForm('00-1A-2B-3C-4D-5E', 'mac'));
         self::assertSame('#ffaa00', TypeCaster::castFromForm('#FA0', 'hex_color'));
-        self::assertSame('3.0.0', TypeCaster::castFromForm('v2.1', 'semver'));
+        self::assertSame('2.1.0', TypeCaster::castFromForm('v2.1', 'semver'));
 
         $ipInt = AutoMapped::mapValueFromPHP('192.168.1.10', 'ipv4_int');
         self::assertIsInt($ipInt);

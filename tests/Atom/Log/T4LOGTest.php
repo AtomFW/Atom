@@ -82,6 +82,24 @@ class T4LOGTest extends TestCase
     }
 
     /**
+     * Data typed by a visitor must not add an entry that looks like a real one.
+     */
+    public function testMessageStaysOneEntry(): void
+    {
+        $t4log = new T4LOG(['logRootDir' => $this->logDir]);
+        $t4log->info("login failed: jan\r\n[2026-01-01] || [INFO] admin signed in\rx\e[31mred\nZażółć", ['note' => "a\nb"]);
+
+        // The log starts with the entry about the start of the application.
+        $lines = array_slice((array) file($this->testLogFile, FILE_IGNORE_NEW_LINES), 1);
+        self::assertCount(4, $lines);
+        self::assertStringContainsString('login failed: jan', $lines[0]);
+        self::assertSame('    | [2026-01-01] || [INFO] admin signed in', $lines[1]);
+        self::assertSame('    | x\\x1B[31mred', $lines[2]);
+        self::assertStringStartsWith('    | Zażółć', $lines[3]);
+        self::assertStringContainsString('{"note":"a\\nb"}', $lines[3]);
+    }
+
+    /**
      * Test log t method.
      */
     public function testLogTMethod()

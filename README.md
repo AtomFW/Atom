@@ -37,6 +37,101 @@ php atom.php migrate
 php atom.php module:migrate
 ```
 
+5. Point the web server at `public/`, see [Web Server](#web-server).
+
+## Web Server
+
+Only `public/` and static files may be reachable from a browser. The project directory also holds `.env`, `runtime/`, `vendor/`, `atom.php`, and `cron.php`, so set the document root to `public/` and publish the static directories separately.
+
+Apache:
+
+```apache
+DocumentRoot "/var/www/atom/public"
+Alias "/resources" "/var/www/atom/resources"
+Alias "/storage/assets" "/var/www/atom/storage/assets"
+<Directory "/var/www/atom">
+    AllowOverride All
+    Require all granted
+</Directory>
+```
+
+nginx (it does not read `.htaccess`, so this part is required):
+
+```nginx
+root /var/www/atom/public;
+location / { try_files $uri /index.php$is_args$args; }
+location ~ ^/(resources/(css|js|font|image|movie|sound|svg)|storage/assets)/ {
+    root /var/www/atom;
+    location ~ \.php { return 403; }
+}
+location = /index.php { include fastcgi_params; fastcgi_param SCRIPT_FILENAME $document_root/index.php; fastcgi_pass php:9000; }
+```
+
+If the document root has to stay in the project directory, the `.htaccess` file there closes everything except `public/`, the static parts of `resources/`, `storage/assets/`, and `storage/public/`. It needs `mod_rewrite` and `AllowOverride All`. `atom.php` and `cron.php` also refuse to run for a browser.
+
+## Security Defaults
+
+These protections work without any configuration. The variables in brackets change them.
+
+| Protection | Behaviour |
+|---|---|
+| Forms (CSRF) | `POST`, `PUT`, `PATCH` and `DELETE` requests from pages of other sites get 403. `Form::begin()` adds the token; in hand-written forms use `Form::csrfField()`. Requests with a Bearer token, an API key or no session cookie are not affected. Sites and paths that must be open, such as a payment return page: `APP_SECURITY_CSRF_TRUSTED_ORIGINS`, `APP_SECURITY_CSRF_EXCEPT` |
+| Model fields | A form can fill only the fields listed in `form()` or `rules()` of a database model. Set roles and statuses in code |
+| Signing in | 5 failed attempts per account and address, 20 per address, 50 per account in 15 minutes (`AUTH_LOCKOUT_*`) |
+| Request limit | 120 requests per minute per address, also with a token (`APP_RATE_LIMITER_*`) |
+| HTTPS | Pages opened over HTTP move to HTTPS when `APP_URL` starts with `https://`; local addresses do not (`APP_FORCE_HTTPS`) |
+| Uploads | Executable files are refused; the size limit is `FILESYSTEM_MAX_UPLOAD_BYTES` (10 MB) |
+| Images | Images above 64 million pixels are refused before decoding (`FILESYSTEM_IMAGE_MAX_PIXELS`) |
+| Profiler and traffic inspector | Open only from the same computer (`PROFILER_ALLOWED_IPS`, `TRAFFIC_INSPECTOR_ALLOWED_IPS`) |
+| Cluster | Does not start without `CLUSTER_ENCRYPTION_KEY` and `CLUSTER_SUPERVISOR_SECRET_KEY` |
+| Backups | `.env` is added only to encrypted backups (`UPDATER_BACKUP_ENCRYPT`) |
+
+Behind a reverse proxy or a CDN, set `APP_TRUSTED_PROXIES`. Without it Atom sees the address of the proxy instead of
+the address of the visitor, so all visitors share one request limit.
+
+Limits and used signatures are kept in `runtime/state`, separately on every server. PHP must be able to write there.
+
+## Databases
+
+The core, its modules and their migrations are written once and run on every database below. Choose it with `DB_DRIVER` in `.env`; the drivers are described in `config/database.php`.
+
+| `DB_DRIVER` | Database | Needs | Checked |
+|---|---|---|---|
+| `mysql` | MySQL 8, MariaDB | `pdo_mysql` | integration tests on MySQL 8.4; MariaDB: generated SQL only |
+| `sqlite` | SQLite | `pdo_sqlite`; no `DB_HOST` or login, optional `DB_PATH` | integration tests |
+| `pgsql` | PostgreSQL | `pdo_pgsql` | integration tests on PGlite (PostgreSQL in WebAssembly) |
+| `sqlsrv` | SQL Server | `pdo_sqlsrv` | generated SQL only |
+
+A migration that works everywhere is a file named `<name>.schema.php`:
+
+```php
+<?php
+
+use Atom\DataBase\Schema\{SchemaBuilder, SchemaMigration, TableDefinition};
+
+return new class implements SchemaMigration {
+    public function up(SchemaBuilder $schema): void
+    {
+        $schema->createTable('notes', static function (TableDefinition $table): void {
+            $table->id();
+            $table->string('title')->unique();
+            $table->dateTime('created_at')->useCurrent();
+        });
+    }
+
+    public function down(SchemaBuilder $schema): void
+    {
+        $schema->dropTable('notes');
+    }
+};
+```
+
+Table names get the configured prefix by themselves. Plain `<name>.up.sql` and `<name>.down.sql` files still work, but they are written for one database. Differences to keep in mind:
+
+- SQLite adds foreign keys only while a table is being created, so the core migrations leave them out there.
+- PostgreSQL compares text case-sensitively, also in columns that ignore case on MySQL and SQLite.
+- Only MySQL and MariaDB refresh `updated_at` by themselves; set it in your code to stay portable.
+
 ## Key Features
 
 - **Adaptive PHP RAM Cache (`Atom\Cache\MemoryCacheManager`)**: Unified cross-platform in-memory cache automatically selecting `apcu`, System V IPC shared memory (`sysvshm` + `sysvsem` + `sysvmsg`), or bounded PHP runtime memory with automatic `\Time\Duration` TTL self-purging, tags, lists/sets, locks, and queues.
@@ -46,6 +141,7 @@ php atom.php module:migrate
 - **Atom CLI Terminal (`Atom\Terminal\Terminal` / `atom.php`)**: Interactive REPL and command runner with Atom ASCII banner, TSR/ZTS status, ANSI colors, `ProgressBar`, tab-completion (`bash`/`zsh`/`pwsh`), automatic CSS/JS minification (`minify`), module migrations, and dynamic invocation of any `Atom\*` class (`call`).
 
 - **Async Engine (`Atom\Async`)**: Swoole / OpenSwoole coroutines when available, otherwise native `\Fiber` + `\Io\Poll\Context` scheduling on FPM, CLI, FrankenPHP, and Windows, with runtime detection.
+- **HTTP Client & Webhooks (`Atom\HttpClient`)**: Native asynchronous client (`Atom::$app->http`) running hundreds of requests at once on cURL multi, with HTTP/2, reused connections, streams, retries, SSRF protection, and signed webhooks. See [HTTP Client](#http-client--webhooks).
 - **ATPI (`Atom\Atpi`)**: Pure-data API routing with versioned groups, resources, SSE, per-route output formats (JSON, XML, Problem JSON, NDJSON, text, binary), CORS, rate limiting, and HMAC-SHA256 request signing between Atom instances.
 - **LiveData (`Atom\LiveData`)**: Server-Sent Events with `Last-Event-ID` catch-up and keep-alive heartbeats, usable in single routes or as a dedicated microservice (`APP_ATOM_ROLE=livedata`).
 - **Cron Scheduler (`Atom\Cron`)**: One entry point (`cron.php` or `cron:run`) for all tasks, with database, Redis, file, and memory stores and distributed per-task locks.
@@ -76,7 +172,7 @@ Modules are switched on and off in `config/modul.php` or through `.env`. Default
 - `Atom/` — Core framework components and built-in modules (`Atom/Modules/`)
 - `app/` — Application controllers, models, and views
 - `config/` — Framework and application configuration files
-- `migrations/` — Core database migrations
+- `migrations/` — Application database migrations (the core keeps its own in `Atom/DataBase/migrations/`)
 - `public/` — Web entry point (`public/index.php`)
 - `runtime/` — Generated cache, logs, temporary files, and test runtime artifacts
 - `atom.php` — CLI terminal entry point
@@ -96,7 +192,7 @@ php atom.php about
 # Automatically scan and minify CSS and JS assets with progress bar
 php atom.php minify
 
-# Manage modules and module SQL migrations (up & downgrade)
+# Manage modules and module migrations (up & downgrade)
 php atom.php module:list
 php atom.php module:verify
 php atom.php module:migrate
@@ -105,6 +201,10 @@ php atom.php module:downgrade ErrorDebugger --steps=1
 # Check migration status, or roll back core migrations
 php atom.php migrate:status
 php atom.php migrate:down
+
+# Check .env against the installed Atom version, or look one variable up in the PHP files
+php atom.php env:validate
+php atom.php env:validate CACHE_DRIVER
 
 # Start the Swoole / OpenSwoole HTTP worker and inspect the runtime
 php atom.php serve
@@ -124,11 +224,125 @@ php atom.php call Filter\TypeCaster::supportedTypes
 php atom.php call Modules\NameGenerator\Name::generate 16 usr_
 ```
 
+Every command returns its result as the exit code (`0` = success), so scripts and CI can rely on it.
+
+## Safe Access to `.env` (MCP Agents & Terminal)
+
+Agents and the terminal can work with **single variables** of `.env`. PHP reads and writes the file; its content is never sent.
+
+| MCP tool | Terminal | Purpose |
+| --- | --- | --- |
+| `atom.env.list` | `env:list [--all]` | Names and access levels, never values |
+| `atom.env.get` | `env:get KEY` | Read one variable |
+| `atom.env.set` | `env:set KEY VALUE` | Change one variable |
+| `atom.env.validate` | `env:validate [KEY]` | Check the file, or whether PHP code reads the variable |
+
+Access is off until the owner switches it on by hand:
+
+```dotenv
+MCP_ENV_ON=true          # off without this exact line
+MCP_ENV_READ_ONLY=true   # false also allows changes
+MCP_ENV_WRITABLE=        # optional list, e.g. APP_LOCALE,CACHE_*
+MCP_ENV_DENY=            # optional list of additionally refused variables
+```
+
+- The switches are read from the `.env` file itself. Process variables, the configuration cache, `config/mcp.php`, and agents cannot open access.
+- **Refused completely:** passwords, tokens, keys, user names, the database name and type, e-mail addresses, variables unknown to the PHP code, and any value that looks like a secret.
+- **Read-only:** addresses, paths, security switches, and all `MCP_*` settings.
+- MCP changes also need `MCP_ALLOW_WRITE_ACTIONS=true`, and all `.env` tools need `MCP_AUTH_ON=true`. The server itself needs `MCP_SERVER_ON=true` and `MODULE_MCP_SERVER=true`.
+- `env:validate` works in the terminal even when access is off, because it shows no values.
+- Changes and refused attempts are recorded in `runtime/log/env_changes.log`.
+- Agents cannot run `env:*`, `call`, `config:show`, `backup:restore`, or key generation through `atom.terminal.run`.
+- Keep `MCP_ALLOW_CLASS_INVOCATION=false`: running arbitrary PHP methods cannot be fully contained.
+
+## HTTP Client & Webhooks
+
+`Atom::$app->http` connects to other sites. Settings live in `config/http.php` (`HTTPCLIENT_*` in `.env`); every setting has a default.
+
+```php
+$http = Atom::$app->http;
+
+// One request
+$name = $http->get('https://api.example/users/7')->json('name');
+
+// Many at once: the total time is that of the slowest one, not their sum
+$results = $http->pool([
+    'user'  => 'https://api.example/users/7',
+    'order' => $http->request('POST', 'https://shop.example/orders', ['id' => 7]),
+]);
+$results['user']->json('name');   // throws if this request got no response
+$results->errors();               // requests without a response
+
+// Start now, collect later
+$weather = $http->getAsync('https://weather.example/now');
+$orders = loadOrdersFromDatabase();
+$weather->await()->json();
+
+// A reusable client: every setting returns a new, immutable one
+$api = $http->baseUrl('https://api.example/v2')->withToken($token)->timeout(10)->retry(3)->throwOnError();
+$api->post('/invoices', ['total' => 100]);
+```
+
+| Need | Methods |
+| --- | --- |
+| Requests | `get` `post` `put` `patch` `delete` `head` `options` `send`, and `getAsync` `postAsync` … returning a `Future` |
+| Many at once | `pool` (all results), `each` / `asCompleted` (as they arrive, also from endless generators), `race` (first success), `awaitAll` |
+| Waiting for a condition | `waitFor`, `waitForAsync` (repeat until a remote job is done) |
+| Files | `download`, `downloadMany`, `upload`, `attachFile`, `attach`, `saveTo`, `onProgress` |
+| Streams | `stream()->chunks()` / `lines()` / `jsonLines()` / `events()`, and `events()` with automatic reconnection (SSE) |
+| Data format | `asJson` (default), `asForm`, `asMultipart`, `acceptJson`, `withQuery`, `withHeaders`, `withCookies`, `withCookieJar` |
+| Login | `withToken`, `withBasicAuth`, `withDigestAuth`, `withClientCertificate` |
+| Reliability | `timeout`, `retry`, `withIdempotencyKey`, `cache`, `throwOnError`, `beforeSending`, `afterResponse` |
+| Response | `ok` `failed` `status` `json` `into` `intoList` `xml` `header` `cookies` `links` `throw` `save` `timings` |
+
+- **Safety:** private and loopback addresses are blocked by default (SSRF), also after redirects and when a public name points to them. List trusted internal hosts in `HTTPCLIENT_ALLOWED_PRIVATE_HOSTS` or call `allowPrivateNetwork('10.0.0.5')`. Call `onlyPublicNetwork()` whenever the URL comes from a user. Tokens and cookies are not passed on to another site by a redirect.
+- **Retries:** off by default. POST and PATCH are repeated only when the server has certainly not received them or with an `Idempotency-Key`.
+- **Tests:** `$fake = $http->fake(['GET https://api.example/*' => ['name' => 'Anna']])`, then `$fake->assertSent(...)`.
+
+Receiving a signed webhook (sources are listed under `webhooks` in `config/http.php`: Standard Webhooks, GitHub, Stripe, or any HMAC header):
+
+```php
+$app->router->post('/hooks/shop', static function (Request $request, Response $response): string {
+    try {
+        // Verified now, processed after the response is sent; repeated deliveries are skipped
+        Atom::$app->http->webhooks('default')->accept($request, static function (WebhookMessage $message): void {
+            processOrder($message->type, $message->json());
+        });
+    } catch (WebhookException $e) {
+        $response->statusCode($e->status());
+        return 'Rejected';
+    }
+    return 'OK';
+});
+```
+
+Another Atom site sends it with `$http->sendWebhook('https://partner.example/hooks/shop', ['type' => 'order.paid'], $secret)`.
+A message may still arrive twice in rare cases, so make the handler safe to repeat.
+
+## Placeholders in Views
+
+A view or layout file may contain placeholders, which are filled in with view parameters, `$this->assign()` values,
+`atom_data()` values or settings:
+
+```php
+<h1>{{page.title}}</h1>            <!-- escaped -->
+<div>{!! page.trustedHtml !!}</div> <!-- raw HTML, only for content you trust -->
+<footer>{{config:app.name}}</footer>
+```
+
+- Only placeholders **written in the view file** are replaced. Text printed by PHP (`<?= $comment ?>`) stays as it is, so a visitor who types `{{config:...}}` sees exactly that.
+- `{{config:...}}` never shows secrets, user names or database settings, even when the view asks for them.
+- Render partial views with `<?= $this->renderViewOnly('parts/header', $params) ?>`. Placeholders are not filled in files loaded with `include`.
+- `$this->interpolateHtml($html)` replaces every placeholder in the given text, so never pass it text that contains data from visitors.
+- Views with placeholders are prepared once in `runtime/cache/views`. The directory must be writable; `php atom.php cache:clear` empties it.
+
 ## Testing & Code Quality
 
 Temporary files created during test runs are stored in `runtime/temp/` and cleaned up automatically. Both `tests/Atom` and per-module `Atom/Modules/*/tests` suites run together during global test execution:
 
 ```bash
+# Database tests always run on SQLite; to include MySQL and PostgreSQL, set ATOM_TEST_MYSQL_DSN
+# and ATOM_TEST_PGSQL_DSN (see tests/Atom/Database/TestDatabases.php)
 # Run PHPUnit tests (Core + App + Modules)
 composer test
 

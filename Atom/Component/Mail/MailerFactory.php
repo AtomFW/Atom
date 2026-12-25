@@ -54,6 +54,7 @@ final readonly class MailerFactory
     /**
      * Creates a fresh, isolated {@see MailerProxy} configured from `config/mail.php`.
      * When the selected driver is `'log'`, `testMode` is automatically enabled so no network socket is opened.
+     * The proxy is built on PHPMailer, so the `'symfony'` driver is available only through {@see self::create()}.
      */
     public function createProxy(?string $driverName = null): MailerProxy
     {
@@ -64,7 +65,9 @@ final readonly class MailerFactory
         $transport = match ($type) {
             'smtp' => 'smtp',
             'local', 'sendmail' => 'sendmail',
-            default => 'mail',
+            'log', 'native', 'mail' => 'mail',
+            'symfony' => throw new \InvalidArgumentException('MailerProxy cannot use the "symfony" driver. Use create() instead.'),
+            default => throw new \InvalidArgumentException(\sprintf('Unsupported mail driver "%s".', $type)),
         };
 
         $dkim = $this->resolveDkim($cfg);

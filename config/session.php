@@ -13,10 +13,12 @@ return [
      * This is the session driver that will be used by default.
      *
      * Available drivers:
-     * cookie - stores session data in cookies
-     * database - stores session data in a database (comming soon)
-     * file - stores session data in a file  (comming soon)
-     * redis - stores session data in a Redis server (comming soon)
+     * cookie - native PHP sessions; the browser keeps only the session identifier
+     * redis - under Swoole / OpenSwoole the data is kept in Redis (in files when Redis is unavailable)
+     * file, database - not separate stores yet, they work like `cookie`
+     *
+     * Under Swoole / OpenSwoole every visitor has a separate session, kept in `runtime/sessions`
+     * unless the driver is `redis`.
      *
      * @var string
      */
@@ -74,13 +76,13 @@ return [
     'expireOnClose' => env('SESSION_EXPIRE_ON_CLOSE', false), // Whether the session should expire when the browser is closed. If true, the session will expire when the browser is closed.
 
     /**
-     * Whether the session data should be encrypted.
+     * Not used yet: Atom does not encrypt stored sessions, whatever is set here.
      *
-     * If true, the session data will be encrypted before being stored.
+     * Protect the storage instead: the directory of sessions or a separate Redis user with a password.
      *
      * @var bool
      */
-    'encrypt' => env('SESSION_ENCRYPT', false), // Whether the session data should be encrypted. If true, the session data will be encrypted before being stored.
+    'encrypt' => env('SESSION_ENCRYPT', false),
 
     /**
      * Whether a new session should be created when a user logs in.

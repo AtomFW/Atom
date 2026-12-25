@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Types;
 
+use Atom\DataBase\Schema\Type\PointType;
 use Atom\Filter\TypeConvertibleInterface;
 use InvalidArgumentException;
 use Stringable;
@@ -14,9 +15,7 @@ use function is_array;
 use function is_string;
 use function preg_replace;
 use function sprintf;
-use function sscanf;
 use function str_contains;
-use function stripos;
 use function trim;
 
 /**
@@ -127,18 +126,12 @@ final readonly class Point implements TypeConvertibleInterface, Stringable
         }
 
         if (is_string($value)) {
-            $trimmed = trim($value);
-            if (stripos($trimmed, 'POINT') === 0) {
-                $first = 0.0;
-                $second = 0.0;
-                if (str_contains($trimmed, ',')) {
-                    sscanf($trimmed, 'POINT(%f, %f)', $first, $second);
-                } else {
-                    sscanf($trimmed, 'POINT(%f %f)', $first, $second);
-                }
-                return new self((float) $first, (float) $second);
+            $stored = PointType::coordinates($value);
+            if ($stored !== null) {
+                return new self(...$stored);
             }
 
+            $trimmed = trim($value);
             if (str_contains($trimmed, ',')) {
                 [$lat, $lng] = array_map(trim(...), explode(',', $trimmed, 2));
                 return new self((float) $lat, (float) $lng);

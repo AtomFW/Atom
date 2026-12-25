@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Filter;
 
 use Atom\Atom;
+use Atom\DataBase\Schema\Type\PointType;
 use Atom\Uuid\Contract\Binary128UidInterface;
 use Atom\Uuid\Ulid;
 use Atom\Uuid\Uuid;
@@ -47,7 +48,6 @@ use function method_exists;
 use function number_format;
 use function pack;
 use function preg_match;
-use function sscanf;
 use function str_contains;
 use function str_ends_with;
 use function str_replace;
@@ -477,6 +477,14 @@ final class TypeCaster
     }
 
     /**
+     * Tells whether the values of an `sql_*` type are converted here instead of by a function of the database.
+     */
+    public static function convertsSqlType(string $type): bool
+    {
+        return \in_array($type, ['sql_bin_to_uuid', 'sql_bin_to_uuid_swap', 'sql_uuid_to_bin', 'sql_uuid_to_bin_swap'], true);
+    }
+
+    /**
      * Converts a PHP value to its database-storable scalar representation.
      */
     public static function castToDatabase(mixed $value, ?string $type): mixed
@@ -572,8 +580,8 @@ final class TypeCaster
             'point', 'location', 'gps' => self::toPoint($value)->toSql(),
             'raw_point', 'raw_location', 'raw_gps' => (object) $value,
             'uuid' => is_string($value) ? str_replace('-', '', pack('H8a/H4b/H4c/H4d/H12e', $value)) : $value,
-            'uuid_bin', 'bin_uuid' => is_string($value) ? self::uuidToBinary($value) : $value,
-            'uuid_swap', 'bin_uuid_swap' => is_string($value) ? Uuid::parse($value)->toMysqlBinary(true) : $value,
+            'uuid_bin', 'bin_uuid', 'sql_uuid_to_bin' => is_string($value) ? self::uuidToBinary($value) : $value,
+            'uuid_swap', 'bin_uuid_swap', 'sql_uuid_to_bin_swap' => is_string($value) ? Uuid::parse($value)->toMysqlBinary(true) : $value,
             'ulid' => is_string($value) ? (new Ulid($value))->toBase32() : $value,
             'ulid_bin', 'bin_ulid' => is_string($value) ? (new Ulid($value))->toBinary() : $value,
             default => self::castCustomToDatabase($value, $type),
@@ -1179,17 +1187,12 @@ final class TypeCaster
         }
 
         if (is_string($value)) {
-            $trimmed = trim($value);
-            if (stripos($trimmed, 'POINT') === 0) {
-                $first = 0.0;
-                $second = 0.0;
-                if (str_contains($trimmed, ',')) {
-                    sscanf($trimmed, 'POINT(%f, %f)', $first, $second);
-                } else {
-                    sscanf($trimmed, 'POINT(%f %f)', $first, $second);
-                }
-                return new Point((float) $first, (float) $second);
+            $stored = PointType::coordinates($value);
+            if ($stored !== null) {
+                return new Point(...$stored);
             }
+
+            $trimmed = trim($value);
 
             if (str_contains($trimmed, ',')) {
                 [$lat, $lng] = array_map(trim(...), explode(',', $trimmed, 2));

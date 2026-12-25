@@ -15,7 +15,7 @@ final readonly class SysvIpcManager
 
     public function __construct(
         private int $baseKey,
-        private int $permissions = 0666,
+        private int $permissions = 0600,
         private int $shmSize = 1_048_576,
         int|Duration $defaultTtl = 3600,
         private string $namespace = 'sysv-ipc',

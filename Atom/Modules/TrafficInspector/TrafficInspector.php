@@ -9,6 +9,7 @@ use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Modules\UserAuth\UserModel;
+use Atom\Security\AddressGate;
 use Atom\Support\RuntimeProbeInterface;
 use Atom\Terminal\Terminal;
 use Override;
@@ -57,6 +58,7 @@ final class TrafficInspector implements AtomModuleInterface, RuntimeProbeInterfa
     private bool $trackIncludedFiles;
     private int $maxBodyPreviewBytes;
     private bool $exposeHttpDashboard;
+    private AddressGate $dashboardGate;
     private string $dashboardPath;
 
     /** @var list<string> */
@@ -152,12 +154,14 @@ final class TrafficInspector implements AtomModuleInterface, RuntimeProbeInterfa
             $base = \rtrim($this->dashboardPath, '/');
 
             $app->router->get($base, function (Request $req, Response $res): string {
+                $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'text/html; charset=utf-8');
                 $traceId = (string) ($req->getQueryParams()['trace'] ?? '');
                 return $this->renderVisualInspector($traceId !== '' ? $traceId : null);
             });
 
             $app->router->get($base . '/json', function (Request $req, Response $res): string {
+                $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'application/json; charset=utf-8');
                 $traceId = (string) ($req->getQueryParams()['trace'] ?? '');
                 $trace = $traceId !== '' ? $this->getTrace($traceId) : $this->lastTrace();
@@ -415,6 +419,7 @@ final class TrafficInspector implements AtomModuleInterface, RuntimeProbeInterfa
         $this->maxBodyPreviewBytes = \clamp((int) ($cap['maxBodyPreviewBytes'] ?? 4096), 256, 131_072);
         $this->exposeHttpDashboard = (bool) ($cap['exposeHttpDashboard'] ?? true);
         $this->dashboardPath = (string) ($cap['dashboardPath'] ?? '/_atom/traffic');
+        $this->dashboardGate = new AddressGate((string) ($cap['allowedIps'] ?? AddressGate::LOCAL_ONLY));
 
         $redact = $cap['redactKeys'] ?? ['password', 'passwd', 'secret', 'token', 'api_key', 'apikey', 'authorization', 'cookie', 'session', 'sessid', 'private_key', 'card', 'cvv'];
         $this->redactKeys = \is_array($redact) ? \array_values(\array_map(\strtolower(...), \array_map(\strval(...), $redact))) : [];
@@ -430,7 +435,7 @@ final class TrafficInspector implements AtomModuleInterface, RuntimeProbeInterfa
         $method = \strtoupper($request->getMethod());
         $url = $request->getUrl();
 
-        $clientIp = $request->getClientIp('127.0.0.1');
+        $clientIp = $request->getClientIp(trustProxy: true);
         $forwardedFor = $rawHeaders['X-Forwarded-For'] ?? $rawHeaders['Cf-Connecting-Ip'] ?? null;
         $proxyChain = $forwardedFor !== null
             ? \array_map(\trim(...), \explode(',', $forwardedFor))

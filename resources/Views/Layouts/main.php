@@ -1,4 +1,10 @@
-<?php use Atom\Atom; ?>
+<?php
+
+use Atom\Atom;
+use Atom\Filter\InputFilter;
+use Atom\Form\Form;
+
+?>
 <!doctype html>
 <html lang="pl">
 
@@ -11,7 +17,7 @@
     <link rel="stylesheet" href="https://timonix.pl/files/css/timonix_styles_rezult.css">
     <script src="https://code.jquery.com/jquery-3.5.1.slim.min.js" integrity="sha384-DfXdz2htPH0lsSSs5nCTpuj/zy4C+OGpamoFVy38MVBnE+IbbVYUew+OrCXaRkfj" crossorigin="anonymous"></script>
     <script src="https://timonix.pl/files/js/timonix_styles_rezult.js"></script>
-    <title><?php echo $this->title ?></title>
+    <title><?php echo InputFilter::escapeHtml($this->title) ?></title>
 </head>
 
 <body>
@@ -66,9 +72,11 @@
                             </a>
                         </li>
                         <li class="nav-item active">
-                            <a class="nav-link" href="<?php echo Atom::$ROOT_URI ?>/public/logout">
-                                <?php echo Atom::$app->user->getDisplayName() ?> (Logout)
-                            </a>
+                            <?php Form::begin(Atom::$ROOT_URI . '/public/logout', 'post') ?>
+                                <button type="submit" class="nav-link">
+                                    <?php echo InputFilter::escapeHtml(Atom::$app->user->getDisplayName()) ?> (Logout)
+                                </button>
+                            <?php Form::end() ?>
                         </li>
                     </ol>
                 <?php endif; ?>
@@ -96,7 +104,7 @@
     <main class="tsr container">
         <?php if (Atom::$app->session->getFlash('success')) : ?>
             <div class="alert alert-success">
-                <p><?php echo Atom::$app->session->getFlash('success') ?></p>
+                <p><?php echo InputFilter::escapeHtml(Atom::$app->session->getFlash('success')) ?></p>
             </div>
         <?php endif; ?>
         {{content}}

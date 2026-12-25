@@ -4,30 +4,43 @@ declare(strict_types=1);
 
 namespace Atom\DataBase;
 
+use Atom\DataBase\Schema\MigrationLock;
+use Atom\DataBase\Schema\SchemaInspector;
+use Atom\DataBase\Schema\SchemaInspectorInterface;
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use PDO;
 
 /**
- * Stateless, collision-free SQL migration batch executor for MySQL 8.4+/9.x, MariaDB, and SQLite.
+ * Runs `.sql` migrations statement by statement.
  *
- * Performs pre-flight schema and data existence checks (`information_schema` / `sqlite_master` / `PRAGMA`)
- * before executing DDL and seed DML statements so migrations remain idempotent on pre-populated or
- * partially-migrated databases without overwriting existing production records.
+ * MySQL, MariaDB and SQLite: existing tables, columns, indexes, relations and rows are checked first, so a migration
+ * can be repeated without errors or overwritten data; MySQL syntax is adapted for SQLite. Other databases get the
+ * statements exactly as written. Migrations that should work on every database are written as `<name>.schema.php`.
  */
 final readonly class SqlMigrationExecutor
 {
+    private Connection $connection;
+
+    private SchemaInspectorInterface $inspector;
+
     public function __construct(
-        private PDO $pdo,
+        PDO|Connection $pdo,
         private bool $collisionFreeInserts = true,
-    ) {}
+        ?SchemaInspectorInterface $inspector = null,
+    ) {
+        $this->connection = $pdo instanceof PDO ? Database::fromExistingPdo($pdo) : $pdo;
+        $this->inspector = $inspector ?? new SchemaInspector($this->connection);
+    }
 
     public function isSqlite(): bool
     {
-        return \strtolower((string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME)) === 'sqlite';
+        return $this->connection->getDatabasePlatform() instanceof SQLitePlatform;
     }
 
     /**
-     * Executes a callable inside an advisory database migration lock on MySQL/MariaDB
-     * to prevent concurrent startup/CLI race conditions across FPM/Swoole workers and cluster nodes.
+     * Executes a callable inside a database lock, so workers and cluster nodes do not run migrations at the same time.
      *
      * @template T
      * @param callable(): T $callback
@@ -35,47 +48,7 @@ final readonly class SqlMigrationExecutor
      */
     public function withMigrationLock(string $lockNamespace, callable $callback, int $timeoutSeconds = 15): mixed
     {
-        if ($this->isSqlite()) {
-            return $callback();
-        }
-
-        $safeTimeout = \clamp($timeoutSeconds, 1, 300);
-        $lockName = 'atom_mig_' . \substr(\hash('sha256', $lockNamespace), 0, 40);
-        $acquired = false;
-
-        try {
-            $stmt = $this->pdo->prepare('SELECT GET_LOCK(:lock_name, :timeout)');
-            $stmt->execute([
-                'lock_name' => $lockName,
-                'timeout' => $safeTimeout,
-            ]);
-            try {
-                $res = $stmt->fetchColumn();
-                $acquired = $res !== false && (int) $res === 1;
-            } finally {
-                $stmt->closeCursor();
-            }
-        } catch (\Throwable) {
-            $acquired = false;
-        }
-
-        try {
-            return $callback();
-        } finally {
-            if ($acquired) {
-                try {
-                    $rel = $this->pdo->prepare('SELECT RELEASE_LOCK(:lock_name)');
-                    $rel->execute(['lock_name' => $lockName]);
-                    try {
-                        $rel->fetchColumn();
-                    } finally {
-                        $rel->closeCursor();
-                    }
-                } catch (\Throwable) {
-                    // Connection close automatically releases session lock
-                }
-            }
-        }
+        return new MigrationLock($this->connection)->run($lockNamespace, $callback, $timeoutSeconds);
     }
 
     /**
@@ -89,7 +62,7 @@ final readonly class SqlMigrationExecutor
             return;
         }
 
-        $isSqlite = $this->isSqlite();
+        $platform = $this->connection->getDatabasePlatform();
 
         foreach ($statements as $rawStatement) {
             $trimmed = \trim($rawStatement);
@@ -97,14 +70,16 @@ final readonly class SqlMigrationExecutor
                 continue;
             }
 
-            $preparedStatements = $isSqlite
-                ? $this->prepareForSqlite($trimmed)
-                : $this->prepareForMysql($trimmed);
+            $preparedStatements = match (true) {
+                $platform instanceof SQLitePlatform => $this->prepareForSqlite($trimmed),
+                $platform instanceof AbstractMySQLPlatform => $this->prepareForMysql($trimmed),
+                default => [$trimmed],
+            };
 
             foreach ($preparedStatements as $executableSql) {
                 $cleanSql = \trim($executableSql);
                 if ($cleanSql !== '') {
-                    $this->pdo->exec($cleanSql);
+                    $this->connection->executeStatement($cleanSql);
                 }
             }
         }
@@ -112,180 +87,26 @@ final readonly class SqlMigrationExecutor
 
     public function tableExists(string $tableName): bool
     {
-        $cleanTable = self::unquoteIdentifier($tableName);
-        if ($cleanTable === '') {
-            return false;
-        }
-
-        if ($this->isSqlite()) {
-            $stmt = $this->pdo->prepare(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = :table"
-            );
-            $stmt->execute(['table' => $cleanTable]);
-            try {
-                return (int) $stmt->fetchColumn() > 0;
-            } finally {
-                $stmt->closeCursor();
-            }
-        }
-
-        $stmt = $this->pdo->prepare('
-            SELECT COUNT(*)
-            FROM information_schema.TABLES
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = :table
-        ');
-        $stmt->execute(['table' => $cleanTable]);
-        try {
-            return (int) $stmt->fetchColumn() > 0;
-        } finally {
-            $stmt->closeCursor();
-        }
+        return $this->inspector->tableExists(self::unquoteIdentifier($tableName));
     }
 
     public function columnExists(string $tableName, string $columnName): bool
     {
-        $cleanTable = self::unquoteIdentifier($tableName);
-        $cleanColumn = self::unquoteIdentifier($columnName);
-        if ($cleanTable === '' || $cleanColumn === '') {
-            return false;
-        }
-
-        if ($this->isSqlite()) {
-            if (!$this->tableExists($cleanTable)) {
-                return false;
-            }
-            $safeTable = self::sanitizeIdentifier($cleanTable);
-            $stmt = $this->pdo->query("PRAGMA table_info(\"{$safeTable}\")");
-            if ($stmt === false) {
-                return false;
-            }
-            try {
-                while (($row = $stmt->fetch(PDO::FETCH_ASSOC)) !== false) {
-                    if (\is_array($row) && \strcasecmp((string) ($row['name'] ?? ''), $cleanColumn) === 0) {
-                        return true;
-                    }
-                }
-            } finally {
-                $stmt->closeCursor();
-            }
-            return false;
-        }
-
-        $stmt = $this->pdo->prepare('
-            SELECT COUNT(*)
-            FROM information_schema.COLUMNS
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = :table
-              AND COLUMN_NAME = :column
-        ');
-        $stmt->execute([
-            'table' => $cleanTable,
-            'column' => $cleanColumn,
-        ]);
-        try {
-            return (int) $stmt->fetchColumn() > 0;
-        } finally {
-            $stmt->closeCursor();
-        }
+        return $this->inspector->columnExists(self::unquoteIdentifier($tableName), self::unquoteIdentifier($columnName));
     }
 
     public function indexExists(string $tableName, string $indexName): bool
     {
-        $cleanTable = self::unquoteIdentifier($tableName);
-        $cleanIndex = self::unquoteIdentifier($indexName);
-        if ($cleanIndex === '') {
-            return false;
-        }
-
-        if ($this->isSqlite()) {
-            $stmt = $this->pdo->prepare(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = :idx"
-            );
-            $stmt->execute(['idx' => $cleanIndex]);
-            try {
-                if ((int) $stmt->fetchColumn() > 0) {
-                    return true;
-                }
-            } finally {
-                $stmt->closeCursor();
-            }
-
-            if ($cleanTable !== '' && $this->tableExists($cleanTable)) {
-                $safeTable = self::sanitizeIdentifier($cleanTable);
-                $listStmt = $this->pdo->query("PRAGMA index_list(\"{$safeTable}\")");
-                if ($listStmt !== false) {
-                    try {
-                        while (($row = $listStmt->fetch(PDO::FETCH_ASSOC)) !== false) {
-                            if (\is_array($row) && \strcasecmp((string) ($row['name'] ?? ''), $cleanIndex) === 0) {
-                                return true;
-                            }
-                        }
-                    } finally {
-                        $listStmt->closeCursor();
-                    }
-                }
-            }
-
-            return false;
-        }
-
-        if ($cleanTable === '') {
-            return false;
-        }
-
-        $stmt = $this->pdo->prepare('
-            SELECT COUNT(*)
-            FROM information_schema.STATISTICS
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = :table
-              AND INDEX_NAME = :idx
-        ');
-        $stmt->execute([
-            'table' => $cleanTable,
-            'idx' => $cleanIndex,
-        ]);
-        try {
-            return (int) $stmt->fetchColumn() > 0;
-        } finally {
-            $stmt->closeCursor();
-        }
+        return $this->inspector->indexExists(self::unquoteIdentifier($tableName), self::unquoteIdentifier($indexName));
     }
 
     public function foreignKeyExists(string $tableName, string $constraintName): bool
     {
-        if ($this->isSqlite()) {
-            return false;
-        }
-
-        $cleanTable = self::unquoteIdentifier($tableName);
-        $cleanConstraint = self::unquoteIdentifier($constraintName);
-        if ($cleanTable === '' || $cleanConstraint === '') {
-            return false;
-        }
-
-        $stmt = $this->pdo->prepare('
-            SELECT COUNT(*)
-            FROM information_schema.KEY_COLUMN_USAGE
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = :table
-              AND CONSTRAINT_NAME = :constraint_name
-              AND REFERENCED_TABLE_NAME IS NOT NULL
-        ');
-        $stmt->execute([
-            'table' => $cleanTable,
-            'constraint_name' => $cleanConstraint,
-        ]);
-        try {
-            return (int) $stmt->fetchColumn() > 0;
-        } finally {
-            $stmt->closeCursor();
-        }
+        return $this->inspector->foreignKeyExists(self::unquoteIdentifier($tableName), self::unquoteIdentifier($constraintName));
     }
 
     /**
-     * Checks whether an identical single-column or composite foreign key relationship already exists on `$tableName`
-     * regardless of constraint name.
+     * Checks whether the same single-column foreign key exists on `$tableName` under any name.
      *
      * @param list<string> $localColumns
      * @param list<string> $referencedColumns
@@ -296,39 +117,12 @@ final readonly class SqlMigrationExecutor
         string $referencedTable,
         array $referencedColumns,
     ): bool {
-        if ($this->isSqlite() || \count($localColumns) !== 1 || \count($referencedColumns) !== 1) {
-            return false;
-        }
-
-        $cleanTable = self::unquoteIdentifier($tableName);
-        $cleanLocalCol = self::unquoteIdentifier($localColumns[0]);
-        $cleanRefTable = self::unquoteIdentifier($referencedTable);
-        $cleanRefCol = self::unquoteIdentifier($referencedColumns[0]);
-
-        if ($cleanTable === '' || $cleanLocalCol === '' || $cleanRefTable === '' || $cleanRefCol === '') {
-            return false;
-        }
-
-        $stmt = $this->pdo->prepare('
-            SELECT COUNT(*)
-            FROM information_schema.KEY_COLUMN_USAGE
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = :table
-              AND COLUMN_NAME = :column
-              AND REFERENCED_TABLE_NAME = :ref_table
-              AND REFERENCED_COLUMN_NAME = :ref_column
-        ');
-        $stmt->execute([
-            'table' => $cleanTable,
-            'column' => $cleanLocalCol,
-            'ref_table' => $cleanRefTable,
-            'ref_column' => $cleanRefCol,
-        ]);
-        try {
-            return (int) $stmt->fetchColumn() > 0;
-        } finally {
-            $stmt->closeCursor();
-        }
+        return \count($localColumns) === 1 && \count($referencedColumns) === 1 && $this->inspector->relationExists(
+            self::unquoteIdentifier($tableName),
+            self::unquoteIdentifier($localColumns[0]),
+            self::unquoteIdentifier($referencedTable),
+            self::unquoteIdentifier($referencedColumns[0]),
+        );
     }
 
     /**
@@ -344,40 +138,22 @@ final readonly class SqlMigrationExecutor
         string $referencedTable,
         array $referencedColumns,
     ): bool {
-        if ($this->isSqlite() || \count($localColumns) !== 1 || \count($referencedColumns) !== 1) {
+        if (\count($localColumns) !== 1 || \count($referencedColumns) !== 1) {
             return false;
         }
 
-        $safeTable = self::sanitizeIdentifier($tableName);
-        $safeLocalCol = self::sanitizeIdentifier($localColumns[0]);
-        $safeRefTable = self::sanitizeIdentifier($referencedTable);
-        $safeRefCol = self::sanitizeIdentifier($referencedColumns[0]);
-
-        if ($safeTable === '' || $safeLocalCol === '' || $safeRefTable === '' || $safeRefCol === '') {
-            return false;
-        }
-
-        if (!$this->tableExists($safeTable) || !$this->tableExists($safeRefTable)) {
+        $child = self::unquoteIdentifier($tableName);
+        $parent = self::unquoteIdentifier($referencedTable);
+        if (!$this->inspector->tableExists($child) || !$this->inspector->tableExists($parent)) {
             return true;
         }
 
-        $sql = "
-            SELECT 1
-            FROM `{$safeTable}` AS `_child`
-            LEFT JOIN `{$safeRefTable}` AS `_parent`
-                ON `_parent`.`{$safeRefCol}` = `_child`.`{$safeLocalCol}`
-            WHERE `_child`.`{$safeLocalCol}` IS NOT NULL
-              AND `_parent`.`{$safeRefCol}` IS NULL
-            LIMIT 1
-        ";
-
-        $stmt = $this->pdo->prepare($sql);
-        $stmt->execute();
-        try {
-            return $stmt->fetchColumn() !== false;
-        } finally {
-            $stmt->closeCursor();
-        }
+        return $this->inspector->hasOrphans(
+            $child,
+            self::unquoteIdentifier($localColumns[0]),
+            $parent,
+            self::unquoteIdentifier($referencedColumns[0]),
+        );
     }
 
     /**
@@ -388,33 +164,13 @@ final readonly class SqlMigrationExecutor
      */
     public function hasDuplicateValuesForUniqueIndex(string $tableName, array $columns): bool
     {
-        $safeTable = self::sanitizeIdentifier($tableName);
-        if ($safeTable === '' || $columns === [] || !$this->tableExists($safeTable)) {
+        $names = \array_map(self::extractColumnIdentifier(...), $columns);
+        if ($names === [] || \in_array('', $names, true)) {
             return false;
         }
 
-        $safeCols = [];
-        foreach ($columns as $rawCol) {
-            $colOnly = self::extractColumnIdentifier($rawCol);
-            if ($colOnly === '') {
-                return false;
-            }
-            $safeCols[] = $this->isSqlite() ? "\"{$colOnly}\"" : "`{$colOnly}`";
-        }
-
-        $quotedTable = $this->isSqlite() ? "\"{$safeTable}\"" : "`{$safeTable}`";
-        $colList = \implode(', ', $safeCols);
-        $notNullChecks = \implode(' AND ', \array_map(static fn(string $c): string => "{$c} IS NOT NULL", $safeCols));
-
-        $sql = "SELECT 1 FROM {$quotedTable} WHERE {$notNullChecks} GROUP BY {$colList} HAVING COUNT(*) > 1 LIMIT 1";
         try {
-            $stmt = $this->pdo->prepare($sql);
-            $stmt->execute();
-            try {
-                return $stmt->fetchColumn() !== false;
-            } finally {
-                $stmt->closeCursor();
-            }
+            return $this->inspector->hasDuplicates(self::unquoteIdentifier($tableName), $names);
         } catch (\Throwable) {
             return false;
         }

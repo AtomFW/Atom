@@ -28,6 +28,7 @@ use Uri\Rfc3986\Uri;
 final class OAuth implements AtomModuleInterface
 {
     public const string VERSION = '1.0.0';
+    private const string BROWSER_KEY = '_oauth_browser';
 
     /** @var array<string, mixed> */
     private array $config;
@@ -43,6 +44,7 @@ final class OAuth implements AtomModuleInterface
     private bool $allowPlainPkce;
     private bool $rotateRefreshTokens;
     private bool $syncSession;
+    private bool $bindStateToSession;
     private bool $hydrateBearerOnRequest;
     private string $authHeaderName;
 
@@ -62,6 +64,7 @@ final class OAuth implements AtomModuleInterface
         $pkceCfg = \is_array($options['pkce'] ?? null) ? $options['pkce'] : [];
         $this->pkceRequired = (bool) ($pkceCfg['required'] ?? true);
         $this->allowPlainPkce = (bool) ($pkceCfg['allowPlainMethod'] ?? false);
+        $this->bindStateToSession = (bool) ($pkceCfg['bindStateToSession'] ?? true);
         $this->stateTtl = Duration::fromSeconds(\clamp((int) ($pkceCfg['stateTtlSeconds'] ?? 600), 30, 7200));
         $this->authCodeTtl = Duration::fromSeconds(\clamp((int) ($pkceCfg['authCodeTtlSeconds'] ?? 300), 30, 3600));
 
@@ -143,6 +146,7 @@ final class OAuth implements AtomModuleInterface
         $this->refreshTtl = $reconfigured->refreshTtl;
         $this->rotateRefreshTokens = $reconfigured->rotateRefreshTokens;
         $this->syncSession = $reconfigured->syncSession;
+        $this->bindStateToSession = $reconfigured->bindStateToSession;
         $this->hydrateBearerOnRequest = $reconfigured->hydrateBearerOnRequest;
         $this->authHeaderName = $reconfigured->authHeaderName;
 
@@ -166,6 +170,8 @@ final class OAuth implements AtomModuleInterface
     /**
      * Builds an RFC 7636 PKCE (`S256`) external OAuth2 provider authorization URL and persists
      * the anti-CSRF `state` + `codeVerifier` in Redis / `OAuthStore`.
+     *
+     * The `state` works only in the browser that asked for it, because it is bound to the session of the visitor.
      *
      * @param list<string> $extraScopes
      * @return array{url: string, state: string, codeVerifier: string, codeChallenge: string}
@@ -196,6 +202,7 @@ final class OAuth implements AtomModuleInterface
             'redirectUri' => $redirectUri,
             'scopes' => $scopes,
             'issuedAt' => \time(),
+            'browser' => $this->browserMark(create: true),
         ], $this->stateTtl);
 
         $baseUri = new Uri((string) $provider['authorizeUrl']);
@@ -236,7 +243,35 @@ final class OAuth implements AtomModuleInterface
             throw new RuntimeException('Invalid, expired, or already-used OAuth state parameter.');
         }
 
+        $browser = (string) ($stored['browser'] ?? '');
+        if ($browser !== '' && !\hash_equals($browser, $this->browserMark(create: false))) {
+            throw new RuntimeException('The OAuth state parameter was issued to another browser.');
+        }
+        unset($stored['browser']);
+
         return $stored;
+    }
+
+    /**
+     * Mark of the browser kept in its session. Empty when there is no session or the binding is turned off.
+     */
+    private function browserMark(bool $create): string
+    {
+        $session = isset(Atom::$app) ? Atom::$app->session : null;
+        if (!$this->bindStateToSession || $session === null) {
+            return '';
+        }
+
+        $secret = $session->get(self::BROWSER_KEY);
+        if (!\is_string($secret) || $secret === '') {
+            if (!$create) {
+                return '';
+            }
+            $secret = \bin2hex($this->randomizer->getBytes(16));
+            $session->set(self::BROWSER_KEY, $secret);
+        }
+
+        return \hash('sha256', $secret);
     }
 
     /**
@@ -492,10 +527,8 @@ final class OAuth implements AtomModuleInterface
         }
 
         if ($resolvedUser instanceof UserModel) {
+            // Only for this request. A session would let the visitor stay signed in after the token expires or is revoked.
             $targetApp->user = $resolvedUser;
-            if ($this->syncSession && isset($targetApp->session)) {
-                $targetApp->session->set('user', $userId);
-            }
         }
 
         return $claims;

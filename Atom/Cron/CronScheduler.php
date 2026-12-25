@@ -42,6 +42,7 @@ use Time\Duration;
 final class CronScheduler
 {
     public const string VERSION = '2.0.0';
+    private const array DEFAULT_HANDLER_NAMESPACES = ['App', 'Atom'];
 
     private bool $enabled;
     private CronTimingMode $timingMode;
@@ -61,6 +62,16 @@ final class CronScheduler
      */
     private array $callableRegistry = [];
 
+    /**
+     * Handlers named by the code of this process, so they need no further check.
+     *
+     * @var array<string, true>
+     */
+    private array $registeredHandlers = [];
+
+    /**
+     * @param list<string> $handlerNamespaces Namespaces of classes that a task read from the storage may run
+     */
     public function __construct(
         private readonly CronStoreInterface $store,
         bool $enabled = true,
@@ -74,6 +85,7 @@ final class CronScheduler
         private readonly ?T4LOG $logger = null,
         ?string $workerOwnerId = null,
         private readonly ?string $projectRoot = null,
+        private readonly array $handlerNamespaces = self::DEFAULT_HANDLER_NAMESPACES,
     ) {
         $this->enabled = $enabled;
         $this->timingMode = $timingMode;
@@ -134,7 +146,19 @@ final class CronScheduler
             async: $async ?? (isset(Atom::$app) && isset(Atom::$app->async) ? Atom::$app->async : null),
             logger: $logger ?? (isset(Atom::$app) && isset(Atom::$app->log) ? Atom::$app->log : null),
             projectRoot: $resolvedRoot,
+            handlerNamespaces: self::namespacesFrom($cfg['handlerNamespaces'] ?? null),
         );
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function namespacesFrom(mixed $configured): array
+    {
+        $names = \is_array($configured) ? $configured : \explode(',', \is_string($configured) ? $configured : '');
+        $names = \array_filter(\array_map(static fn(mixed $name): string => \trim((string) $name, '\\ '), $names));
+
+        return $names === [] ? self::DEFAULT_HANDLER_NAMESPACES : \array_values($names);
     }
 
     /**
@@ -210,6 +234,7 @@ final class CronScheduler
 
         if (\is_string($handler)) {
             $handlerKey = \trim($handler);
+            $this->registeredHandlers[$handlerKey] = true;
         } else {
             $handlerKey = 'callable:' . $cleanName;
             $this->bindHandler($handlerKey, $handler);
@@ -473,6 +498,17 @@ final class CronScheduler
         return $errorMessage;
     }
 
+    /**
+     * The name of the class comes from the storage, so it must not lead to any class of an installed package.
+     */
+    private function isAllowedNamespace(string $class): bool
+    {
+        return \array_any(
+            $this->handlerNamespaces,
+            static fn(string $namespace): bool => \stripos($class, \trim($namespace, '\\ ') . '\\') === 0,
+        );
+    }
+
     private function invokeHandler(CronTaskRecord $task): mixed
     {
         if (isset($this->callableRegistry[$task->handler])) {
@@ -498,6 +534,9 @@ final class CronScheduler
             [$className, $methodName] = \explode('::', $task->handler, 2);
             $fqcn = \ltrim(\trim($className), '\\');
             $method = \trim($methodName);
+            if (!isset($this->registeredHandlers[$task->handler]) && !$this->isAllowedNamespace($fqcn)) {
+                throw new RuntimeException("Cron handler '{$fqcn}::{$method}()' is outside the namespaces allowed in config/cron.php.");
+            }
 
             if (!\class_exists($fqcn) || !\method_exists($fqcn, $method)) {
                 throw new RuntimeException("Cron handler '{$fqcn}::{$method}()' does not exist.");

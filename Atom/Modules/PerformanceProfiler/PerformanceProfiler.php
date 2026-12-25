@@ -8,6 +8,7 @@ use Atom\Atom;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
+use Atom\Security\AddressGate;
 use Atom\Support\RuntimeProbeInterface;
 use Atom\Terminal\Terminal;
 use Override;
@@ -35,6 +36,7 @@ final class PerformanceProfiler implements AtomModuleInterface, RuntimeProbeInte
     private string $mode;
     private string $dashboardPath;
     private bool $exposeHttpDashboard;
+    private AddressGate $dashboardGate;
     private string $timonixProjectKey;
     private bool $writeTimonixNdjson;
     private string $timonixNdjsonPath;
@@ -225,12 +227,14 @@ final class PerformanceProfiler implements AtomModuleInterface, RuntimeProbeInte
             $base = \rtrim($this->dashboardPath, '/');
 
             $app->router->get($base, function (Request $req, Response $res): string {
+                $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'text/html; charset=utf-8');
                 $traceId = (string) ($req->getQueryParams()['trace'] ?? '');
                 return $this->renderVisualReport($traceId !== '' ? $traceId : null);
             });
 
             $app->router->get($base . '/agent', function (Request $req, Response $res): string {
+                $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'application/json; charset=utf-8');
                 $traceId = (string) ($req->getQueryParams()['trace'] ?? '');
                 return \json_encode(
@@ -240,6 +244,7 @@ final class PerformanceProfiler implements AtomModuleInterface, RuntimeProbeInte
             });
 
             $app->router->get($base . '/cloud', function (Request $req, Response $res): string {
+                $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'application/json; charset=utf-8');
                 $traceId = (string) ($req->getQueryParams()['trace'] ?? '');
                 return \json_encode(
@@ -496,6 +501,7 @@ final class PerformanceProfiler implements AtomModuleInterface, RuntimeProbeInte
         $visualCfg = \is_array($options['choices']['visual'] ?? null) ? $options['choices']['visual'] : [];
         $this->exposeHttpDashboard = (bool) ($visualCfg['exposeHttpDashboard'] ?? true);
         $this->dashboardPath = (string) ($visualCfg['dashboardPath'] ?? '/_atom/profiler');
+        $this->dashboardGate = new AddressGate((string) ($visualCfg['allowedIps'] ?? AddressGate::LOCAL_ONLY));
 
         $cloudCfg = \is_array($options['choices']['timonix_cloud'] ?? null) ? $options['choices']['timonix_cloud'] : [];
         $this->timonixProjectKey = (string) ($cloudCfg['projectKey'] ?? '');

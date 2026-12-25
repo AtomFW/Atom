@@ -78,7 +78,8 @@ final class ClusterSupervisor
 
         $secretKey = (string) ($supervisorConfig['secretKey'] ?? '');
         if ($secretKey === '') {
-            $secretKey = 'atom-default-supervisor-key-change-in-production';
+            // Known only to this object: configuration signed by another server is refused until a common key is set.
+            $secretKey = \bin2hex(\random_bytes(32));
         }
 
         $this->supervisorCipher = new ExchangeCipher(

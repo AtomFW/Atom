@@ -1,0 +1,48 @@
+<?php
+
+declare(strict_types=1);
+
+use Atom\DataBase\Schema\SchemaBuilder;
+use Atom\DataBase\Schema\SchemaMigration;
+use Atom\Uuid\Uuid;
+
+return new class implements SchemaMigration {
+    public function up(SchemaBuilder $schema): void
+    {
+        $now = $schema->context->now;
+        $schema->insertMissing(
+            'users',
+            [[
+                'id' => 1,
+                'user_uuid' => Uuid::v7()->toBinary(),
+                'is_online' => 1,
+                'username' => 'Atom',
+                'email' => 'atom@localhost',
+                'country' => 'PL',
+                'language' => 'pl',
+                'gender' => 1,
+                'account_type_id' => 44,
+                'role_id' => 44,
+                'status_id' => 44,
+                'avatar_uri' => $schema->context->domain . '/resources/image/atom.webp',
+                'phone_verified' => 0,
+                'two_factor_enabled' => 0,
+                'registration_ip_id' => 0,
+                'last_login_ip_id' => 0,
+                'password_hash' => '',
+                'created_at' => $now,
+                'updated_at' => $now,
+                'last_active_at' => $now,
+                'last_login_at' => $now,
+            ]],
+            uniqueKeys: [['id'], ['username'], ['email']],
+            types: ['user_uuid' => 'binary'],
+            idColumn: 'id',
+        );
+    }
+
+    public function down(SchemaBuilder $schema): void
+    {
+        $schema->deleteRows('users', ['id' => 1]);
+    }
+};

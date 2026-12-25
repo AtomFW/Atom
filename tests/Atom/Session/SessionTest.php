@@ -57,8 +57,11 @@ final class SessionTest extends TestCase
      */
     public function testGetNonExistentSessionValue(): void
     {
-        $result = $this->session->get('non_existent_key');
-        $this->assertFalse($result);
+        $this->assertNull($this->session->get('non_existent_key'));
+        $this->assertSame('default', $this->session->get('non_existent_key') ?? 'default');
+
+        $this->session->set('disabled', false);
+        $this->assertFalse($this->session->get('disabled'));
     }
 
     /**
@@ -73,7 +76,7 @@ final class SessionTest extends TestCase
         $this->session->remove($key);
 
         $result = $this->session->get($key);
-        $this->assertFalse($result);
+        $this->assertNull($result);
     }
 
     /**
@@ -109,6 +112,70 @@ final class SessionTest extends TestCase
     }
 
     /**
+     * A layout checks the message and then prints it, so both reads must work, but only in one request.
+     */
+    public function testFlashMessageIsShownInOneRequestOnly(): void
+    {
+        $this->session->setFlash('success', 'Saved');
+
+        $second = $this->nextRequest($this->session);
+        $this->assertSame('Saved', $second->getFlash('success'));
+        $this->assertSame('Saved', $second->getFlash('success'));
+
+        $third = $this->nextRequest($second);
+        $this->assertFalse($third->getFlash('success'));
+    }
+
+    public function testFlashMessageShownAtOnceDoesNotReturnLater(): void
+    {
+        $this->session->setFlash('error', 'Wrong password');
+        $this->assertSame('Wrong password', $this->session->getFlash('error'));
+
+        $this->assertFalse($this->nextRequest($this->session)->getFlash('error'));
+    }
+
+    public function testUnreadFlashMessageWaitsForAPageThatShowsIt(): void
+    {
+        $this->session->setFlash('404', 'Saved');
+        $second = $this->nextRequest($this->session);
+        $second->setFlash('error', 'Another one');
+        $this->assertSame('Another one', $second->getFlash('error'));
+
+        $this->assertSame('Saved', $this->nextRequest($second)->getFlash('404'));
+    }
+
+    public function testNewFlashMessageReplacesTheShownOne(): void
+    {
+        $this->session->setFlash('success', 'First');
+        $this->session->getFlash('success');
+        $this->session->setFlash('success', 'Second');
+
+        $second = $this->nextRequest($this->session);
+        $this->assertSame('Second', $this->session->getFlash('success'));
+        $this->assertSame('Second', $second->getFlash('success'));
+    }
+
+    /**
+     * Opens the stored session data in a new object, as the next HTTP request does.
+     */
+    private function nextRequest(Session $previous): Session
+    {
+        $stored = $_SESSION ?? null;
+        $_SESSION = new \ReflectionProperty(Session::class, 'memoryStore')->getValue($previous);
+        try {
+            $next = new Session();
+            $next->get('any');
+        } finally {
+            $_SESSION = $stored;
+            if ($stored === null) {
+                unset($_SESSION);
+            }
+        }
+
+        return $next;
+    }
+
+    /**
      * Test session destroy.
      */
     public function testSessionDestroy(): void
@@ -128,5 +195,16 @@ final class SessionTest extends TestCase
         $this->expectNotToPerformAssertions();
         // Test if regenerate id works without throwing errors
         $this->session->newSession();
+    }
+
+    public function testLifetimeIsGivenInMinutes(): void
+    {
+        $options = static fn(array $config): array => new \ReflectionMethod(Session::class, 'nativeOptions')->invoke(null, $config);
+
+        self::assertSame(240 * 60, $options([])['cookie_lifetime']);
+        self::assertSame(30 * 60, $options(['lifetime' => '30'])['cookie_lifetime']);
+        self::assertSame(30 * 60, $options(['lifetime' => 30])['gc_maxlifetime']);
+        self::assertSame(0, $options(['lifetime' => 30, 'expireOnClose' => true])['cookie_lifetime']);
+        self::assertSame(30 * 60, $options(['lifetime' => 30, 'expireOnClose' => true])['gc_maxlifetime']);
     }
 }

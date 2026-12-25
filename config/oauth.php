@@ -79,7 +79,9 @@ return [
      */
     'userAuth' => [
         /**
-         * Synchronize OAuth authentication into `Account::login()` / `$app->session`.
+         * Let `OAuth::loginUser()` also sign the user in to the session (`Account::login()`).
+         *
+         * A Bearer token never creates a session: it is checked with every request.
          *
          * @var bool
          */
@@ -116,6 +118,9 @@ return [
         'required' => (bool) env('OAUTH_PKCE_REQUIRED', true),
         'allowPlainMethod' => (bool) env('OAUTH_PKCE_ALLOW_PLAIN', false),
         'stateTtlSeconds' => (int) env('OAUTH_STATE_TTL', 600),
+        // The browser that started signing in must finish it. Turn it off only for providers that answer with a form
+        // (`response_mode=form_post`), because browsers do not send the session cookie then.
+        'bindStateToSession' => (bool) env('OAUTH_BIND_STATE_TO_SESSION', true),
         'authCodeTtlSeconds' => (int) env('OAUTH_CODE_TTL', 300),
     ],
 

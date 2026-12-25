@@ -7,6 +7,7 @@ namespace Tests\Atom\DataBase;
 use Atom\Atom;
 use Atom\DataBase\Database;
 use Atom\DataBase\DbModel;
+use Atom\DateTime\DateTime;
 use InvalidArgumentException;
 use PDO;
 use PHPUnit\Framework\TestCase;
@@ -29,6 +30,28 @@ final class HelperTestItemModel extends DbModel
     public static function attributes(): array
     {
         return ['skuCode', 'stockQty'];
+    }
+}
+
+/** Without `attributes()` the whole row is read and its columns are matched with properties by name. */
+final class HelperTestDigitModel extends DbModel
+{
+    public int $id = 0;
+    public bool $force_2fa = false;
+    public int $backup2fa = 0;
+    public string $sha_256Sum = '';
+
+    public static function tableName(): string
+    {
+        return 'digits';
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function attributes(): array
+    {
+        return [];
     }
 }
 
@@ -60,7 +83,7 @@ final class DatabaseHelpersTest extends TestCase
         self::assertSame('at_', $this->db->getPrefix());
         self::assertSame('at_', $this->db->prefix());
         self::assertSame('at_items', $this->db->prefix('items'));
-        self::assertSame('at_items', $this->db->prefix('at_items'));
+        self::assertSame('at_items', $this->db->prefix('at_items', alreadyPrefixed: true));
         self::assertSame('items', $this->db->stripPrefix('at_items'));
         self::assertSame('SELECT * FROM at_items', $this->db->interpolatePrefix('SELECT * FROM {{prefix}}items'));
     }
@@ -175,5 +198,101 @@ final class DatabaseHelpersTest extends TestCase
                 Atom::$app = $prevApp;
             }
         }
+    }
+
+    /**
+     * @return iterable<string, array{Database}>
+     */
+    private static function everyWayToConnect(): iterable
+    {
+        yield 'DSN from config/database.php' => [new Database(new DateTime(), ['dsn' => 'sqlite::memory:', 'prefix' => 'at_'])];
+        yield 'ready PDO' => [Database::fromExistingPdo(new PDO('sqlite::memory:'))->setTablePrefix('at_')];
+        yield 'Doctrine parameters' => [Database::fromAppConfig(['driver' => 'pdo_sqlite', 'memory' => true, 'prefix' => 'at_'])];
+    }
+
+    public function testInheritedDoctrineMethodsWorkOnEveryConnection(): void
+    {
+        foreach (self::everyWayToConnect() as $name => [$db]) {
+            $db->executeStatement('CREATE TABLE at_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT)');
+            self::assertSame(1, $db->insertRow('notes', ['body' => 'first']), $name);
+            self::assertEquals(1, $db->lastInsertId(), $name);
+
+            $db->insert('at_notes', ['body' => "it's second"]);
+            self::assertEquals(2, $db->lastInsertId(), $name);
+            self::assertSame("'it''s second'", $db->quote("it's second"), $name);
+            self::assertSame(['first', "it's second"], $db->executeQuery('SELECT body FROM at_notes ORDER BY id')->fetchFirstColumn(), $name);
+            self::assertSame('at_', $db->getTablePrefix(), $name);
+        }
+    }
+
+    public function testTransactionIncludesHelpersAndInheritedMethods(): void
+    {
+        foreach (self::everyWayToConnect() as $name => [$db]) {
+            $db->executeStatement('CREATE TABLE at_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT)');
+            $db->beginTransaction();
+            $db->insertRow('notes', ['body' => 'one']);
+            $db->insertBatch('notes', [['body' => 'two'], ['body' => 'three']]);
+            $db->insert('at_notes', ['body' => 'four']);
+            self::assertSame(4, $db->countRows('notes'), $name);
+            $db->rollBack();
+
+            self::assertSame(0, $db->countRows('notes'), $name);
+        }
+    }
+
+    public function testConnectionMadeFromPdoWorksAfterClose(): void
+    {
+        $db = new Database(new DateTime(), ['dsn' => 'sqlite::memory:']);
+        $db->rawExecute('CREATE TABLE notes (id INTEGER)');
+        $db->close();
+
+        self::assertSame(0, $db->countRows('notes'));
+        self::assertSame($db->pdo, $db->getNativeConnection());
+    }
+
+    public function testPluckLimitWorksLikeFetchRows(): void
+    {
+        foreach (['A', 'B', 'C'] as $sku) {
+            $this->db->insertRow('items', ['sku_code' => $sku, 'stock_qty' => 1]);
+        }
+
+        foreach ([0 => 3, -1 => 3, 1 => 1, 2 => 2, 50 => 3] as $limit => $expected) {
+            self::assertCount($expected, $this->db->fetchRows('items', limit: $limit), "fetchRows {$limit}");
+            self::assertCount($expected, $this->db->pluck('items', 'sku_code', limit: $limit), "pluck {$limit}");
+            self::assertCount($expected, $this->db->pluck('items', 'id', keyColumn: 'sku_code', limit: $limit), "pluck with keys {$limit}");
+        }
+    }
+
+    public function testColumnNamesWithDigitsCanBeConvertedBothWays(): void
+    {
+        $columns = ['force_2fa', 'sha_256_sum', 'address1', 'address_line_2', 'user_name', 'id'];
+        $properties = \array_keys($this->db->columnNameToProperty(\array_flip($columns)));
+
+        self::assertSame(['force_2fa', 'sha_256Sum', 'address1', 'addressLine_2', 'userName', 'id'], $properties);
+        self::assertSame($columns, $this->db->propertyToColumnName($properties));
+    }
+
+    public function testModelReadsColumnsWithDigits(): void
+    {
+        $this->db->rawExecute('CREATE TABLE {{prefix}}digits (id INTEGER, force_2fa INTEGER, backup_2fa INTEGER, sha_256_sum TEXT)');
+        $this->db->insertRow('digits', ['id' => 7, 'force_2fa' => 1, 'backup_2fa' => 5, 'sha_256_sum' => 'abc']);
+
+        $previous = Atom::$app ?? null;
+        Atom::$app = new \ReflectionClass(Atom::class)->newInstanceWithoutConstructor();
+        Atom::$app->db = $this->db;
+        try {
+            $model = HelperTestDigitModel::findOne(['id' => 7]);
+            $streamed = \iterator_to_array(HelperTestDigitModel::streamAll());
+        } finally {
+            if ($previous !== null) {
+                Atom::$app = $previous;
+            }
+        }
+
+        self::assertInstanceOf(HelperTestDigitModel::class, $model);
+        self::assertTrue($model->force_2fa);
+        self::assertSame(5, $model->backup2fa, 'The name without an underscore has to work as before.');
+        self::assertSame('abc', $model->sha_256Sum);
+        self::assertEquals([$model], $streamed);
     }
 }

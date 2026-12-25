@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Atom;
 
+use Atom\Head\HeadGenerate;
 use Atom\HttpFoundation\ResponseFormat;
 use Atom\Support\DataRegistry;
+use Atom\Support\TemplateCompiler;
 use Atom\Support\TemplateInterpolator;
 use InvalidArgumentException;
 use RuntimeException;
+use SensitiveParameter;
 
 class View
 {
@@ -23,6 +26,11 @@ class View
         $this->viewData = $viewData ?? new DataRegistry();
         $this->autoInterpolate = $autoInterpolate;
         $this->escapeInterpolatedHtml = $escapeInterpolatedHtml;
+    }
+
+    public function __clone()
+    {
+        $this->viewData = clone $this->viewData;
     }
 
     /**
@@ -53,9 +61,39 @@ class View
     /**
      * Interpolates `{{dot.key}}` and `{!! dot.key !!}` placeholders inside an arbitrary HTML fragment.
      *
+     * Every placeholder of the fragment is replaced, so pass only text written by the author of the application,
+     * never text that contains data typed by visitors.
+     *
      * @param array<string, mixed> $params
      */
     public function interpolateHtml(string $html, array $params = [], ?bool $escapeHtml = null): string
+    {
+        return $this->interpolate($html, $params, $escapeHtml ?? $this->escapeInterpolatedHtml, '');
+    }
+
+    /**
+     * Fills in the placeholders written in the view file and leaves look-alikes that came with the data untouched.
+     *
+     * @param array<string, mixed> $params
+     */
+    private function fillPlaceholders(string $html, array $params): string
+    {
+        if (!$this->shouldInterpolate()) {
+            return $html;
+        }
+
+        $marker = TemplateCompiler::marker();
+        foreach (HeadGenerate::PLACEHOLDERS as $placeholder) {
+            $html = \str_replace($placeholder, $marker . $placeholder, $html);
+        }
+
+        return $this->interpolate($html, $params, $this->escapeInterpolatedHtml, $marker);
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    private function interpolate(string $html, array $params, bool $escapeHtml, #[SensitiveParameter] string $marker): string
     {
         $appRegistry = isset(Atom::$app) && isset(Atom::$app->data) ? Atom::$app->data : null;
 
@@ -64,7 +102,8 @@ class View
             viewParams: $params,
             primaryRegistry: $this->viewData,
             fallbackRegistry: $appRegistry,
-            escapeByDefault: $escapeHtml ?? $this->escapeInterpolatedHtml,
+            escapeByDefault: $escapeHtml,
+            marker: $marker,
         );
     }
 
@@ -89,18 +128,21 @@ class View
         }
 
         try {
-            $layoutContent = $this->includeIsolated($layoutFile, []);
+            $layoutContent = $this->includeTemplate($layoutFile, []);
         } finally {
             if ($probe !== null && $layoutSpan !== '') {
                 $probe->endSpan($layoutSpan);
             }
         }
 
-        $assembled = \str_replace('{{content}}', $viewContent, $layoutContent);
+        // The view is ready by now and must not be searched again, because it contains data typed by visitors.
+        $slot = TemplateCompiler::marker() . '{{content}}';
+        $layoutParts = \explode(\str_contains($layoutContent, $slot) ? $slot : '{{content}}', $layoutContent);
 
-        return $this->shouldInterpolate()
-            ? $this->interpolateHtml($assembled, $params)
-            : $assembled;
+        return \implode($viewContent, \array_map(
+            fn(string $part): string => $this->fillPlaceholders($part, $params),
+            $layoutParts,
+        ));
     }
 
     /**
@@ -120,16 +162,14 @@ class View
         }
 
         try {
-            $rendered = $this->includeIsolated($viewFile, $params);
+            $rendered = $this->includeTemplate($viewFile, $params);
         } finally {
             if ($probe !== null && $viewSpan !== '') {
                 $probe->endSpan($viewSpan);
             }
         }
 
-        return $this->shouldInterpolate()
-            ? $this->interpolateHtml($rendered, $params)
-            : $rendered;
+        return $this->fillPlaceholders($rendered, $params);
     }
 
     private function assertHtmlViewRenderingAllowed(string $view): void
@@ -171,6 +211,23 @@ class View
     }
 
     /**
+     * @param array<string, mixed> $params
+     */
+    private function includeTemplate(string $file, array $params): string
+    {
+        if (!\is_file($file)) {
+            throw new RuntimeException("View file not found: {$file}");
+        }
+
+        $cacheDir = \rtrim(Atom::$ROOT_DIR, '/\\') . '/runtime/cache/views';
+
+        return $this->includeIsolated(
+            $this->shouldInterpolate() ? TemplateCompiler::compile($file, $cacheDir) : $file,
+            $params,
+        );
+    }
+
+    /**
      * Renders a PHP view file inside an isolated scope without `extract()` and guarantees buffer cleanup via `try/finally`.
      * Notice `include` (not `include_once`) is used so Swoole workers can render the same view across multiple requests.
      *
@@ -178,10 +235,6 @@ class View
      */
     private function includeIsolated(string $__filePath, array $__params): string
     {
-        if (!\is_file($__filePath)) {
-            throw new RuntimeException("View file not found: {$__filePath}");
-        }
-
         $renderer = (function (string $__viewFile, array $__vars): string {
             foreach ($__vars as $__key => $__val) {
                 if (\is_string($__key) && \preg_match('/^[a-zA-Z_\x80-\xff][a-zA-Z0-9_\x80-\xff]*$/', $__key) === 1) {

@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Atom\Modules\McpServer;
 
 use Atom\Atom;
+use Atom\Config\Config;
 use Atom\Config\DotConfig;
+use Atom\Config\Env\EnvManager;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\AtomCluster\AtomCluster;
@@ -70,6 +72,9 @@ final class McpServer implements AtomModuleInterface
     /** @var list<string> */
     private array $redactKeys;
 
+    /** @var array<string, mixed> The `env` section, which can only restrict access to `.env` variables. */
+    private array $envRestrictions = [];
+
     private ?Atom $app = null;
     private ?DataRegistry $customDataRegistry = null;
     private ?AtomCluster $customCluster = null;
@@ -77,6 +82,8 @@ final class McpServer implements AtomModuleInterface
     private ?Terminal $customTerminal = null;
     private ?PerformanceProfiler $customProfiler = null;
     private ?TrafficInspector $customTrafficInspector = null;
+    private ?EnvManager $customEnv = null;
+    private ?McpSecretGuard $customSecretGuard = null;
 
     /**
      * @var array<string, array{
@@ -158,6 +165,8 @@ final class McpServer implements AtomModuleInterface
         ?Terminal $terminal = null,
         ?PerformanceProfiler $profiler = null,
         ?TrafficInspector $trafficInspector = null,
+        ?EnvManager $env = null,
+        ?McpSecretGuard $secretGuard = null,
     ): self {
         if ($dataRegistry !== null) {
             $this->customDataRegistry = $dataRegistry;
@@ -177,6 +186,12 @@ final class McpServer implements AtomModuleInterface
         if ($trafficInspector !== null) {
             $this->customTrafficInspector = $trafficInspector;
         }
+        if ($env !== null) {
+            $this->customEnv = $env;
+        }
+        if ($secretGuard !== null) {
+            $this->customSecretGuard = $secretGuard;
+        }
 
         return $this;
     }
@@ -185,11 +200,7 @@ final class McpServer implements AtomModuleInterface
     public function boot(Atom $app): void
     {
         $this->app = $app;
-        $mcpCfg = $app->config->get('mcp');
-        if (\is_array($mcpCfg)) {
-            $this->config = $mcpCfg;
-            $this->applyConfiguration($mcpCfg);
-        }
+        $this->useConfiguration($app->config->get('mcp'));
 
         if (!$this->enabled) {
             return;
@@ -316,7 +327,7 @@ final class McpServer implements AtomModuleInterface
     public function isClientAuthorized(Request $request): bool
     {
         if ($this->allowedIps !== [] && !\in_array('*', $this->allowedIps, true)) {
-            $clientIp = $request->getClientIp('127.0.0.1');
+            $clientIp = $request->getClientIp(trustProxy: true);
             if (!\in_array($clientIp, $this->allowedIps, true)) {
                 return false;
             }
@@ -477,15 +488,15 @@ final class McpServer implements AtomModuleInterface
         } catch (PermissionDeniedMcpException $e) {
             return $isNotification
                 ? null
-                : $this->errorEnvelope($id, self::JSONRPC_FORBIDDEN, $e->getMessage());
+                : $this->errorEnvelope($id, self::JSONRPC_FORBIDDEN, $this->secretGuard()->cleanMessage($e->getMessage(), $message));
         } catch (InvalidArgumentException $e) {
             return $isNotification
                 ? null
-                : $this->errorEnvelope($id, self::JSONRPC_INVALID_PARAMS, $e->getMessage());
+                : $this->errorEnvelope($id, self::JSONRPC_INVALID_PARAMS, $this->secretGuard()->cleanMessage($e->getMessage(), $message));
         } catch (Throwable $e) {
             return $isNotification
                 ? null
-                : $this->errorEnvelope($id, -32603, $e->getMessage());
+                : $this->errorEnvelope($id, -32603, $this->secretGuard()->cleanMessage($e->getMessage(), $message));
         }
     }
 
@@ -541,6 +552,7 @@ final class McpServer implements AtomModuleInterface
             ->withCommand(
                 'mcp:status',
                 function (array $args, Terminal $term): int {
+                    $this->loadConsoleConfiguration();
                     $term->table(
                         ['Property', 'Value'],
                         [
@@ -551,6 +563,7 @@ final class McpServer implements AtomModuleInterface
                             ['Registered Resources', (string) \count($this->resources)],
                             ['Allow Write Actions', $this->allowWriteActions ? 'Yes' : 'No'],
                             ['Allow Terminal / Classes', ($this->allowTerminalCommands ? 'Terminal ' : '') . ($this->allowClassInvocation ? 'Classes' : 'Read-Only')],
+                            ['Variables from .env', $this->authRequired ? $this->envManager()->mode() : 'off (requires MCP_AUTH_ON=true)'],
                         ],
                     );
                     return 0;
@@ -560,6 +573,7 @@ final class McpServer implements AtomModuleInterface
             ->withCommand(
                 'mcp:serve',
                 function (array $args, Terminal $term): int {
+                    $this->loadConsoleConfiguration();
                     if (!$this->enabled) {
                         $term->error('MCP Server is disabled. Enable MCP_SERVER_ON=true in .env or config/mcp.php.');
                         return 1;
@@ -573,6 +587,30 @@ final class McpServer implements AtomModuleInterface
                 },
                 'Start the Atom MCP Server over STDIO JSON-RPC 2.0 for AI agents',
             );
+    }
+
+    /**
+     * Applies `config/mcp.php` in the console, where `boot()` is not called. An unreadable configuration stops the
+     * command, so the server never starts with other permissions than the configured ones.
+     */
+    private function loadConsoleConfiguration(): void
+    {
+        if ($this->app !== null) {
+            return;
+        }
+        if (!Config::isLoaded('mcp')) {
+            Config::autoLoad($this->projectRoot(), false);
+        }
+
+        $this->useConfiguration(Config::get('mcp'));
+    }
+
+    private function useConfiguration(#[SensitiveParameter] mixed $config): void
+    {
+        if (\is_array($config)) {
+            $this->config = $config;
+            $this->applyConfiguration($config);
+        }
     }
 
     /**
@@ -612,6 +650,8 @@ final class McpServer implements AtomModuleInterface
 
         $redact = $options['redactKeys'] ?? ['password', 'secret', 'key', 'token', 'dsn', 'private', 'authorization'];
         $this->redactKeys = \is_array($redact) ? \array_values(\array_map(\strtolower(...), \array_map(\strval(...), $redact))) : [];
+
+        $this->envRestrictions = \is_array($options['env'] ?? null) ? $options['env'] : [];
     }
 
     private function registerBuiltinCapabilities(): void
@@ -626,7 +666,7 @@ final class McpServer implements AtomModuleInterface
             handler: function (): array {
                 return [
                     'framework' => DotConfig::get('atom.core.name', 'Atom'),
-                    'version' => DotConfig::get('atom.core.version', '3.0.0'),
+                    'version' => DotConfig::get('atom.core.version', 'unknown'),
                     'php' => \PHP_VERSION,
                     'zts' => \PHP_ZTS === 1,
                     'memoryUsageMb' => \round(\memory_get_usage(true) / 1_048_576, 2),
@@ -658,7 +698,7 @@ final class McpServer implements AtomModuleInterface
                 $val = DotConfig::get($path);
                 return [
                     'path' => $path,
-                    'value' => $this->redactRecursive($val),
+                    'value' => $this->secretGuard()->redactConfig($path, $this->redactRecursive($val)),
                 ];
             },
             requiresWrite: false,
@@ -702,6 +742,7 @@ final class McpServer implements AtomModuleInterface
                 if ($path === '') {
                     throw new InvalidArgumentException("Parameter 'path' is required.");
                 }
+                $this->secretGuard()->assertNoConfigPlaceholders($args['value'] ?? null);
                 $bag = $this->resolveDataRegistry();
                 $bag->set($path, $args['value'] ?? null);
                 return ['ok' => true, 'path' => $path, 'value' => $bag->get($path)];
@@ -751,6 +792,7 @@ final class McpServer implements AtomModuleInterface
                     throw new RuntimeException('AtomCluster module is not active.');
                 }
                 $key = (string) ($args['key'] ?? '');
+                $this->secretGuard()->assertNoConfigPlaceholders($args['value'] ?? null);
                 $cluster->syncState($key, $args['value'] ?? null, $this->resolveDataRegistry());
                 return ['ok' => true, 'key' => $key, 'viaRedis' => $cluster->isRedisRoutingActive()];
             },
@@ -776,6 +818,7 @@ final class McpServer implements AtomModuleInterface
                 $cmdArgs = \is_array($args['args'] ?? null)
                     ? \array_values(\array_map(\strval(...), $args['args']))
                     : [];
+                $this->secretGuard()->assertCommandAllowed($command, $cmdArgs);
 
                 $term = ($this->customTerminal ?? new Terminal(colorsEnabled: false))->withColors(false);
                 $term->clearOutputBuffer();
@@ -783,7 +826,7 @@ final class McpServer implements AtomModuleInterface
 
                 return [
                     'exitCode' => $exitCode,
-                    'output' => $term->getOutputBuffer(),
+                    'output' => $this->secretGuard()->cleanMessage($term->getOutputBuffer(), $args),
                     'returnValue' => $term->getLastReturnValue(),
                 ];
             },
@@ -814,6 +857,7 @@ final class McpServer implements AtomModuleInterface
                 if ($this->isClassBlocked($class)) {
                     throw new PermissionDeniedMcpException("Class '{$class}' is not permitted for MCP agent invocation.");
                 }
+                $this->secretGuard()->assertInvocationAllowed($class, $callArgs);
 
                 $term = $this->customTerminal ?? new Terminal(colorsEnabled: false);
                 $result = $term->invokeAtomClass($class, $method, $callArgs);
@@ -907,6 +951,8 @@ final class McpServer implements AtomModuleInterface
             requiresWrite: false,
         );
 
+        new McpEnvTools($this->envManager(...))->register($this);
+
         $this->registerPrompt(
             name: 'atom.diagnose',
             description: 'Guided diagnostic prompt for inspecting Atom runtime, cluster health, and module state.',
@@ -971,7 +1017,7 @@ final class McpServer implements AtomModuleInterface
         }
 
         $arguments = \is_array($params['arguments'] ?? null) ? $params['arguments'] : [];
-        $output = ($tool['handler'])($arguments);
+        $output = $this->secretGuard()->clean(($tool['handler'])($arguments), $params);
         $text = \is_string($output)
             ? $output
             : (\json_encode($output, \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES) ?: '');
@@ -1026,7 +1072,7 @@ final class McpServer implements AtomModuleInterface
         }
 
         $res = $this->resources[$uri];
-        $data = ($res['reader'])();
+        $data = $this->secretGuard()->clean(($res['reader'])());
         $text = \is_string($data)
             ? $data
             : (\json_encode($data, \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES) ?: '{}');
@@ -1153,6 +1199,29 @@ final class McpServer implements AtomModuleInterface
         }
 
         return null;
+    }
+
+    /**
+     * Created for every call, so a long-running server always sees the current `.env` and PHP files.
+     * The switches come from the `.env` file itself, so nothing set here can open the access.
+     */
+    private function envManager(): EnvManager
+    {
+        if (!$this->authRequired) {
+            throw new PermissionDeniedMcpException('Access to .env variables requires MCP_AUTH_ON=true.');
+        }
+
+        return $this->customEnv ?? new EnvManager($this->projectRoot(), $this->envRestrictions, 'mcp');
+    }
+
+    private function secretGuard(): McpSecretGuard
+    {
+        return $this->customSecretGuard ?? new McpSecretGuard($this->projectRoot());
+    }
+
+    private function projectRoot(): string
+    {
+        return Atom::$ROOT_DIR !== '' ? \rtrim(Atom::$ROOT_DIR, '/\\') : \dirname(__DIR__, 3);
     }
 
     private function isClassBlocked(string $class): bool

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Component\Task\Handlers;
 
 use Atom\Component\Task\Tasks\ImageResizeTask;
+use Atom\Images\PixelLimit;
 
 /**
  * Stateless GD image resize task handler with PHP 8.6 clamp() bounds.
@@ -29,6 +30,9 @@ final readonly class ImageResizeHandler
             throw new \RuntimeException('Cannot read image ' . $src);
         }
 
+        $limit = PixelLimit::fromConfig();
+        $limit->check($info[0], $info[1]);
+
         $mime = $info['mime'];
         $img = match ($mime) {
             'image/jpeg' => \imagecreatefromjpeg($src),
@@ -45,6 +49,7 @@ final readonly class ImageResizeHandler
         $width = \clamp($task->width, 1, 16384);
         $height = \clamp($task->height, 1, 16384);
         $quality = \clamp($task->quality, 0, 100);
+        $limit->check($width, $height);
 
         $resized = \imagescale($img, $width, $height);
         if ($resized === false) {

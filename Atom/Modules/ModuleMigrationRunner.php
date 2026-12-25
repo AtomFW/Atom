@@ -5,25 +5,33 @@ declare(strict_types=1);
 namespace Atom\Modules;
 
 use Atom\DataBase\Database;
+use Atom\DataBase\Schema\Collation;
+use Atom\DataBase\Schema\ColumnKind;
+use Atom\DataBase\Schema\MigrationContext;
+use Atom\DataBase\Schema\SchemaBuilder;
+use Atom\DataBase\Schema\SchemaMigrationLoader;
+use Atom\DataBase\Schema\TableDefinition;
 use Atom\DataBase\SqlMigrationExecutor;
 use PDO;
 use ReflectionClass;
 use RuntimeException;
 
 /**
- * Executes and rolls back SQL (`up`/`down`) and PHP migrations located inside
+ * Executes and rolls back migrations located inside
  * `Atom/Modules/<ModuleName>/migration` (or `migrations`).
  */
 final readonly class ModuleMigrationRunner
 {
     private string $safePrefix;
     private string $modulesBaseDir;
-    private string $domainUri;
-    private string $serverAddress;
+    private MigrationContext $context;
     private SqlMigrationExecutor $sqlExecutor;
 
+    /** Connection that adds the table prefix of the migrations. */
+    private Database $store;
+
     public function __construct(
-        private PDO $pdo,
+        PDO|Database $pdo,
         string $tablePrefix = '',
         ?string $modulesBaseDir = null,
         string $domainUri = 'http://localhost',
@@ -33,10 +41,10 @@ final readonly class ModuleMigrationRunner
         $this->modulesBaseDir = $modulesBaseDir !== null
             ? \rtrim($modulesBaseDir, '/\\')
             : __DIR__;
-        $this->domainUri = $domainUri;
-        $trimmedIp = \trim($serverAddress);
-        $this->serverAddress = \filter_var($trimmedIp, \FILTER_VALIDATE_IP) !== false ? $trimmedIp : '127.0.0.1';
-        $this->sqlExecutor = new SqlMigrationExecutor($this->pdo);
+        $this->context = MigrationContext::forThisServer($domainUri, $serverAddress);
+        $this->store = ($pdo instanceof Database ? $pdo : Database::fromExistingPdo($pdo))
+            ->withPrefix($this->safePrefix);
+        $this->sqlExecutor = new SqlMigrationExecutor($this->store);
     }
 
     public function tableName(): string
@@ -45,36 +53,18 @@ final readonly class ModuleMigrationRunner
     }
 
     /**
-     * Ensures the module migrations tracking table exists (compatible with MySQL/MariaDB and SQLite).
+     * Ensures the module migrations tracking table exists.
      */
     public function ensureMigrationsTable(): void
     {
-        $table = $this->tableName();
-
-        if ($this->isSqlite()) {
-            $this->pdo->exec("
-                CREATE TABLE IF NOT EXISTS \"{$table}\" (
-                    \"id\" INTEGER PRIMARY KEY AUTOINCREMENT,
-                    \"module\" TEXT NOT NULL,
-                    \"migration\" TEXT NOT NULL,
-                    \"migration_hash\" TEXT NOT NULL,
-                    \"applied_at\" TEXT NOT NULL,
-                    UNIQUE(\"module\", \"migration\")
-                )
-            ");
-            return;
-        }
-
-        $this->pdo->exec("
-            CREATE TABLE IF NOT EXISTS `{$table}` (
-                `id` INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                `module` VARCHAR(120) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-                `migration` VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-                `migration_hash` VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-                `applied_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-                UNIQUE KEY `{$this->safePrefix}uniq_module_migration` (`module`, `migration`)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin
-        ");
+        $this->schema()->createTable('module_migrations', static function (TableDefinition $table): void {
+            $table->id(ColumnKind::Integer);
+            $table->string('module', 120)->collation(Collation::Ascii);
+            $table->string('migration')->collation(Collation::Ascii);
+            $table->string('migration_hash', 128)->collation(Collation::Ascii);
+            $table->dateTime('applied_at')->useCurrent();
+            $table->unique(['module', 'migration'], '{{prefix}}uniq_module_migration');
+        });
     }
 
     /**
@@ -274,11 +264,12 @@ final readonly class ModuleMigrationRunner
      * Discovers migration definitions inside `<ModuleDir>/migration` (or `migrations`).
      *
      * Supported files:
+     * - `<name>.schema.php` (works on every database; wins over SQL files of the same name)
      * - `<name>.up.sql` + optional `<name>.down.sql`
      * - `<name>.sql` (with optional `-- @up` / `-- @down` markers)
      * - `<name>.php` (class with `up(PDO)` / `down(PDO)` methods)
      *
-     * @return array<string, array{upSql: ?string, downSql: ?string, phpFile: ?string, hash: string}>
+     * @return array<string, array{upSql: ?string, downSql: ?string, phpFile: ?string, schemaFile: ?string, hash: string}>
      */
     public function discoverModuleMigrations(string $moduleName): array
     {
@@ -293,8 +284,9 @@ final readonly class ModuleMigrationRunner
             return [];
         }
 
-        /** @var array<string, array{upSql: ?string, downSql: ?string, phpFile: ?string, hash: string}> $migrations */
+        /** @var array<string, array{upSql: ?string, downSql: ?string, phpFile: ?string, schemaFile: ?string, hash: string}> $migrations */
         $migrations = [];
+        $schemaMigrations = [];
 
         foreach ($entries as $entry) {
             if ($entry === '.' || $entry === '..') {
@@ -306,10 +298,22 @@ final readonly class ModuleMigrationRunner
                 continue;
             }
 
+            $schemaName = SchemaMigrationLoader::nameOf($entry);
+            if ($schemaName !== null) {
+                $schemaMigrations[$schemaName] = [
+                    'upSql' => null,
+                    'downSql' => null,
+                    'phpFile' => null,
+                    'schemaFile' => $fullPath,
+                    'hash' => \hash('sha256', $this->readFileStrict($fullPath)),
+                ];
+                continue;
+            }
+
             if (\str_ends_with($entry, '.up.sql')) {
                 $baseName = \substr($entry, 0, -7);
                 $sql = $this->readFileStrict($fullPath);
-                $existing = $migrations[$baseName] ?? ['upSql' => null, 'downSql' => null, 'phpFile' => null, 'hash' => ''];
+                $existing = $migrations[$baseName] ?? ['upSql' => null, 'downSql' => null, 'phpFile' => null, 'schemaFile' => null, 'hash' => ''];
                 $existing['upSql'] = $sql;
                 $existing['hash'] = \hash('sha256', $sql . '|' . ($existing['downSql'] ?? ''));
                 $migrations[$baseName] = $existing;
@@ -319,7 +323,7 @@ final readonly class ModuleMigrationRunner
             if (\str_ends_with($entry, '.down.sql')) {
                 $baseName = \substr($entry, 0, -9);
                 $sql = $this->readFileStrict($fullPath);
-                $existing = $migrations[$baseName] ?? ['upSql' => null, 'downSql' => null, 'phpFile' => null, 'hash' => ''];
+                $existing = $migrations[$baseName] ?? ['upSql' => null, 'downSql' => null, 'phpFile' => null, 'schemaFile' => null, 'hash' => ''];
                 $existing['downSql'] = $sql;
                 $existing['hash'] = \hash('sha256', ($existing['upSql'] ?? '') . '|' . $sql);
                 $migrations[$baseName] = $existing;
@@ -334,6 +338,7 @@ final readonly class ModuleMigrationRunner
                     'upSql' => $upSql,
                     'downSql' => $downSql,
                     'phpFile' => null,
+                    'schemaFile' => null,
                     'hash' => \hash('sha256', $rawSql),
                 ];
                 continue;
@@ -346,11 +351,13 @@ final readonly class ModuleMigrationRunner
                     'upSql' => null,
                     'downSql' => null,
                     'phpFile' => $fullPath,
+                    'schemaFile' => null,
                     'hash' => \hash('sha256', $rawPhp),
                 ];
             }
         }
 
+        $migrations = $schemaMigrations + $migrations;
         \ksort($migrations, \SORT_NATURAL);
         return $migrations;
     }
@@ -401,16 +408,21 @@ final readonly class ModuleMigrationRunner
     }
 
     /**
-     * @param array{upSql: ?string, downSql: ?string, phpFile: ?string, hash: string} $spec
+     * @param array{upSql: ?string, downSql: ?string, phpFile: ?string, schemaFile: ?string, hash: string} $spec
      */
     private function executeUp(string $moduleName, string $migrationName, array $spec): void
     {
+        if ($spec['schemaFile'] !== null) {
+            SchemaMigrationLoader::load($spec['schemaFile'])->up($this->schema());
+            return;
+        }
+
         if ($spec['phpFile'] !== null) {
             $instance = $this->instantiatePhpMigration($spec['phpFile']);
             if (!\method_exists($instance, 'up')) {
                 throw new RuntimeException("Module migration '{$moduleName}:{$migrationName}' is missing an up() method.");
             }
-            $instance->up($this->pdo);
+            $instance->up($this->store->getPdo());
             return;
         }
 
@@ -422,16 +434,21 @@ final readonly class ModuleMigrationRunner
     }
 
     /**
-     * @param array{upSql: ?string, downSql: ?string, phpFile: ?string, hash: string} $spec
+     * @param array{upSql: ?string, downSql: ?string, phpFile: ?string, schemaFile: ?string, hash: string} $spec
      */
     private function executeDown(string $moduleName, string $migrationName, array $spec): void
     {
+        if ($spec['schemaFile'] !== null) {
+            SchemaMigrationLoader::load($spec['schemaFile'])->down($this->schema());
+            return;
+        }
+
         if ($spec['phpFile'] !== null) {
             $instance = $this->instantiatePhpMigration($spec['phpFile']);
             if (!\method_exists($instance, 'down')) {
                 throw new RuntimeException("Module migration '{$moduleName}:{$migrationName}' does not define a down() method for downgrade.");
             }
-            $instance->down($this->pdo);
+            $instance->down($this->store->getPdo());
             return;
         }
 
@@ -447,9 +464,9 @@ final readonly class ModuleMigrationRunner
         $this->sqlExecutor->executeBatch($sqlBatch);
     }
 
-    private function isSqlite(): bool
+    private function schema(): SchemaBuilder
     {
-        return $this->sqlExecutor->isSqlite();
+        return SchemaBuilder::forDatabase($this->store, $this->context);
     }
 
     private function adaptSql(string $sql, string $moduleName): string
@@ -469,11 +486,11 @@ final readonly class ModuleMigrationRunner
                 $this->safePrefix,
                 \strtolower($moduleName),
                 \gmdate('Y-m-d H:i:s'),
-                $this->domainUri,
-                (string) (\gethostname() ?: 'localhost'),
-                \php_uname('s'),
-                \php_uname('r'),
-                $this->serverAddress,
+                $this->context->domain,
+                $this->context->hostname,
+                $this->context->osName,
+                $this->context->osVersion,
+                $this->context->serverAddress,
             ],
             $sql,
         );
@@ -518,19 +535,11 @@ final readonly class ModuleMigrationRunner
      */
     private function getAppliedMap(string $moduleName): array
     {
-        $table = $this->tableName();
-        $stmt = $this->pdo->prepare("SELECT migration, applied_at FROM {$table} WHERE module = :module ORDER BY id ASC");
-        $stmt->execute(['module' => $moduleName]);
+        $rows = $this->store->fetchRows('module_migrations', ['module' => $moduleName], ['migration', 'applied_at'], 'id', limit: 0);
 
         $map = [];
-        try {
-            while (($row = $stmt->fetch(PDO::FETCH_ASSOC)) !== false) {
-                if (\is_array($row) && isset($row['migration'])) {
-                    $map[(string) $row['migration']] = (string) ($row['applied_at'] ?? '');
-                }
-            }
-        } finally {
-            $stmt->closeCursor();
+        foreach ($rows as $row) {
+            $map[(string) $row['migration']] = (string) ($row['applied_at'] ?? '');
         }
 
         return $map;
@@ -541,56 +550,29 @@ final readonly class ModuleMigrationRunner
      */
     private function fetchAppliedHistoryDesc(?string $moduleName): array
     {
-        $table = $this->tableName();
-        if ($moduleName !== null) {
-            $stmt = $this->pdo->prepare("SELECT module, migration FROM {$table} WHERE module = :module ORDER BY id DESC");
-            $stmt->execute(['module' => $moduleName]);
-        } else {
-            $stmt = $this->pdo->prepare("SELECT module, migration FROM {$table} ORDER BY id DESC");
-            $stmt->execute();
-        }
+        $rows = $this->store->fetchRows(
+            'module_migrations',
+            $moduleName !== null ? ['module' => $moduleName] : [],
+            ['module', 'migration'],
+            'id',
+            \SortDirection::Descending,
+            0,
+        );
 
-        $rows = [];
-        try {
-            while (($row = $stmt->fetch(PDO::FETCH_ASSOC)) !== false) {
-                if (\is_array($row) && isset($row['module'], $row['migration'])) {
-                    $rows[] = [
-                        'module' => (string) $row['module'],
-                        'migration' => (string) $row['migration'],
-                    ];
-                }
-            }
-        } finally {
-            $stmt->closeCursor();
-        }
-
-        return $rows;
+        return \array_map(
+            static fn(array $row): array => ['module' => (string) $row['module'], 'migration' => (string) $row['migration']],
+            $rows,
+        );
     }
 
     private function recordApplied(string $moduleName, string $migrationName, string $hash): void
     {
-        $table = $this->tableName();
-        $appliedAt = \gmdate('Y-m-d H:i:s');
-
-        $sql = $this->isSqlite()
-            ? "INSERT INTO \"{$table}\" (\"module\", \"migration\", \"migration_hash\", \"applied_at\")
-               VALUES (:module, :migration, :hash, :applied_at)
-               ON CONFLICT(\"module\", \"migration\") DO UPDATE SET
-                   \"migration_hash\" = excluded.\"migration_hash\",
-                   \"applied_at\" = excluded.\"applied_at\""
-            : "INSERT INTO `{$table}` (`module`, `migration`, `migration_hash`, `applied_at`)
-               VALUES (:module, :migration, :hash, :applied_at)
-               ON DUPLICATE KEY UPDATE
-                   `migration_hash` = VALUES(`migration_hash`),
-                   `applied_at` = VALUES(`applied_at`)";
-
-        $stmt = $this->pdo->prepare($sql);
-        $stmt->execute([
+        $this->store->upsertRow('module_migrations', [
             'module' => $moduleName,
             'migration' => $migrationName,
-            'hash' => $hash,
-            'applied_at' => $appliedAt,
-        ]);
+            'migration_hash' => $hash,
+            'applied_at' => \gmdate('Y-m-d H:i:s'),
+        ], ['module', 'migration']);
     }
 
     private function retireLegacyModuleAliases(string $moduleName, string $canonicalName): void
@@ -609,12 +591,7 @@ final readonly class ModuleMigrationRunner
 
     private function deleteAppliedRecord(string $moduleName, string $migrationName): void
     {
-        $table = $this->tableName();
-        $stmt = $this->pdo->prepare("DELETE FROM {$table} WHERE module = :module AND migration = :migration");
-        $stmt->execute([
-            'module' => $moduleName,
-            'migration' => $migrationName,
-        ]);
+        $this->store->deleteRows('module_migrations', ['module' => $moduleName, 'migration' => $migrationName]);
     }
 
     private function readFileStrict(string $path): string

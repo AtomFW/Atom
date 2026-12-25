@@ -53,6 +53,80 @@ class UploadFolderManagerTest extends TestCase
     }
 
     /**
+     * @return iterable<string, array{string}>
+     */
+    public static function namesOutsideTheFolder(): iterable
+    {
+        yield 'parent folder' => ['../poza.txt'];
+        yield 'hidden in the middle' => ['a/../../poza.txt'];
+        yield 'backslashes' => ['..\\..\\poza.txt'];
+        yield 'folder with a similar name' => ['../%s-obok/poza.txt'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('namesOutsideTheFolder')]
+    public function testFileCannotBeReadOrSavedOutsideTheFolder(string $name): void
+    {
+        $manager = new UploadFolderManager($this->baseDir, ['{Y}'], ['temp_storage_dir' => $this->tempStorageDir]);
+        $manager->createStructure();
+        $name = sprintf($name, basename($manager->getMainPath()));
+
+        foreach ([
+            static fn() => $manager->getAbsoluteFilePath($name),
+            static fn() => $manager->fileExists($name),
+            static fn() => $manager->saveFile($name, 'x'),
+        ] as $use) {
+            try {
+                $use();
+                self::fail('The path should have been refused.');
+            } catch (\InvalidArgumentException) {
+                self::assertFileDoesNotExist($this->baseDir . '/poza.txt');
+            }
+        }
+
+        self::assertFileExists($manager->saveFile('a/../b/w-srodku.txt', 'x'));
+    }
+
+    public function testTemporaryFolderCannotBeCreatedElsewhere(): void
+    {
+        $manager = new UploadFolderManager($this->baseDir, ['{Y}'], ['temp_storage_dir' => $this->tempStorageDir]);
+
+        foreach (['../obok', '.', 'a/..'] as $tempId) {
+            try {
+                $manager->createStructure(true, $tempId);
+                self::fail('The identifier should have been refused.');
+            } catch (\InvalidArgumentException) {
+                self::assertDirectoryDoesNotExist($this->tempDir . '/obok');
+            }
+        }
+    }
+
+    public function testChangedMetadataCannotDeleteAnotherFolder(): void
+    {
+        $manager = new UploadFolderManager($this->baseDir, ['{Y}'], ['temp_storage_dir' => $this->tempStorageDir]);
+        $manager->createStructure(true, 'robocze');
+        $json = (string) $manager->getTempJsonPath();
+        $meta = json_decode((string) file_get_contents($json), true);
+
+        mkdir($this->tempDir . '/wazne');
+        file_put_contents($this->tempDir . '/wazne/plik.txt', 'x');
+        foreach ([$this->tempDir . '/wazne', $this->baseDir, $this->baseDir . '/../wazne'] as $mainPath) {
+            file_put_contents($json, json_encode([...$meta, 'mainPath' => $mainPath, 'relatedPaths' => [], 'expiresAt' => '2000-01-01T00:00:00+00:00']));
+            $other = new UploadFolderManager($this->baseDir, ['{Y}'], ['temp_storage_dir' => $this->tempStorageDir]);
+            try {
+                $other->loadFromTempJson($json);
+                self::fail('The changed file should have been refused.');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('outside', $e->getMessage());
+            }
+        }
+
+        file_put_contents($json, json_encode([...$meta, 'expiresAt' => '2000-01-01T00:00:00+00:00']));
+        $manager->loadFromTempJson($json);
+        self::assertTrue($manager->cleanupExpiredTemp());
+        self::assertFileExists($this->tempDir . '/wazne/plik.txt');
+    }
+
+    /**
      * Test constructor with basic options.
      */
     public function testConstructorWithBasicOptions(): void
@@ -232,7 +306,8 @@ class UploadFolderManagerTest extends TestCase
             ['Y', 'm', 'd'],
             [
                 'temp_storage_dir' => $this->tempStorageDir,
-                'temp_ttl_seconds' => 1
+                // "expiresAt" is stored with one-second precision, so a TTL of 1 could already be over here.
+                'temp_ttl_seconds' => 3600
             ]
         );
         

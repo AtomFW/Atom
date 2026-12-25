@@ -65,4 +65,67 @@ final class RateLimiterTest extends TestCase
         $this->expectException(PayloadTooLargeException::class);
         $limiter->enforceRequest($hugeReq, Response::createIsolated(), 'global', $now);
     }
+
+    public function testInventedTokensDoNotGiveANewQuota(): void
+    {
+        $limiter = self::limiter(5);
+
+        foreach (['HTTP_AUTHORIZATION' => 'Bearer %s', 'HTTP_X_API_KEY' => '%s'] as $header => $format) {
+            $allowed = 0;
+            for ($i = 0; $i < 100; $i++) {
+                $request = Request::create(server: [
+                    'REQUEST_METHOD' => 'GET',
+                    'REMOTE_ADDR' => '203.0.113.5',
+                    $header => \sprintf($format, \bin2hex(\random_bytes(8))),
+                ]);
+                $allowed += (int) $limiter->checkRequest($request, nowEpoch: 1_700_000_010)->allowed;
+            }
+            self::assertSame($header === 'HTTP_AUTHORIZATION' ? 5 : 0, $allowed, $header);
+        }
+    }
+
+    public function testOneTokenHasOneQuotaOnManyAddresses(): void
+    {
+        $limiter = self::limiter(5);
+        $allowed = 0;
+        for ($i = 0; $i < 20; $i++) {
+            $request = Request::create(server: ['REMOTE_ADDR' => "203.0.113.{$i}", 'HTTP_AUTHORIZATION' => 'Bearer same']);
+            $allowed += (int) $limiter->checkRequest($request, nowEpoch: 1_700_000_010)->allowed;
+        }
+
+        self::assertSame(5, $allowed);
+    }
+
+    public function testAddressesOfOneIpv6NetworkShareTheQuota(): void
+    {
+        self::assertSame('192.0.2.1', RateLimiter::networkOf('192.0.2.1'));
+        self::assertSame('192.0.2.1', RateLimiter::networkOf('::ffff:192.0.2.1'));
+        self::assertSame('2001:db8:1:2::/64', RateLimiter::networkOf('2001:db8:1:2:aaaa::1'));
+        self::assertSame('unknown', RateLimiter::networkOf('unknown'));
+
+        $limiter = self::limiter(5);
+        $allowed = 0;
+        for ($i = 1; $i <= 20; $i++) {
+            $request = Request::create(server: ['REMOTE_ADDR' => \sprintf('2001:db8:1:2::%x', $i)]);
+            $allowed += (int) $limiter->checkRequest($request, nowEpoch: 1_700_000_010)->allowed;
+        }
+        self::assertSame(5, $allowed);
+    }
+
+    public function testBodyLargerThanDeclaredIsRefused(): void
+    {
+        $limiter = new RateLimiter(enforceInCli: true, maxBodyBytes: 128);
+        $request = Request::create(
+            server: ['REQUEST_METHOD' => 'POST', 'REMOTE_ADDR' => '203.0.113.8', 'CONTENT_LENGTH' => '1'],
+            rawBody: \str_repeat('a', 129),
+        );
+
+        $this->expectException(PayloadTooLargeException::class);
+        $limiter->enforceRequest($request, Response::createIsolated());
+    }
+
+    private static function limiter(int $attempts): RateLimiter
+    {
+        return new RateLimiter(defaultMaxAttempts: $attempts, defaultDecay: 60, enforceInCli: true);
+    }
 }

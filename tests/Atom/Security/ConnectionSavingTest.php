@@ -8,7 +8,6 @@ use Atom\DataBase\Database;
 use Atom\Atom;
 use Atom\DateTime\DateTime;
 use Atom\Security\ConnectionSaving;
-use Doctrine\DBAL\Result;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -25,8 +24,6 @@ class ConnectionSavingTest extends TestCase
         $this->database = $this->createMock(Database::class);
         $this->datetime = new DateTime();
         $this->datetime::setMacro();
-        $this->database->pdo = $this->createMock(\PDO::class);
-        $this->database->pdo->method('lastInsertId')->willReturn('1');
         $app = (new \ReflectionClass(Atom::class))->newInstanceWithoutConstructor();
         $app->db = $this->database;
         $app->datetime = $this->datetime;
@@ -41,53 +38,30 @@ class ConnectionSavingTest extends TestCase
     }
 
     /**
-     * Test add method.
+     * Test add writes the row in one insert, with the address as binary data and the place as a point.
      */
     public function testAddMethod()
     {
-        // Mock dependencies
-        $browserDetector = ['userAgent' => 'test-agent'];
-        $connectionInformation = [
-            'ip' => '127.0.0.1',
-            'isp' => 'Test ISP',
-            'lang' => 'pl',
-            'city' => 'Warsaw',
-            'country' => 'Poland',
-            'user_agent' => 'Test Agent',
-            'browser_sec' => 'Test Browser',
-            'coordinates' => 'POINT(10.0 20.0)',
-            'area_code' => '12345',
-            'dma_code' => '67890',
-            'region' => 'MAZ',
-            'unique_id' => 'unique_id_123',
-        ];
-        $botDetector = ['isBot' => false];
+        $_SERVER['REMOTE_ADDR'] = '192.0.2.4';
+        $this->database->expects($this->once())
+            ->method('insertRow')
+            ->with(
+                'connections',
+                $this->callback(static fn(array $row): bool => $row['ip'] === \inet_pton('192.0.2.4')
+                    && $row['coordinates'] instanceof \Atom\Types\Point
+                    && $row['server_id'] === 1
+                    && \json_decode($row['raw_details'], true)['bot'] === ['isBot' => false]
+                    && !isset($row['x'], $row['y'])),
+                ['ip' => 'binary'],
+            )
+            ->willReturn(15);
+        new ConnectionSaving($this->database, $this->datetime, $this->serverId);
 
-        // Create a mock of the ConnectionSaving class
-        $connectionSaving = new ConnectionSaving($this->database, $this->datetime, $this->serverId);
-        
-        // Mock the dataStructure method to return test data
-        $reflection = new \ReflectionClass(ConnectionSaving::class);
-        $dataStructure = $reflection->getMethod('dataStructure');
-        
-        // Mock the database insert operation
-        $statementMock = $this->createMock(Result::class);
-        $statementMock->method('rowCount')->willReturn(1);
-        $statementMock->expects($this->once())->method('free');
-        
-        $insertMock = $this->createMock(\Doctrine\DBAL\Query\QueryBuilder::class);
-        $insertMock->method('values')->willReturn($insertMock);
-        $insertMock->method('setParameters')->willReturn($insertMock);
-        $insertMock->method('executeQuery')->willReturn($statementMock);
-        
-        $this->database->method('insertInto')->willReturn($insertMock);
-        $this->database->expects($this->once())->method('attributesToBindsProperty');
-        
-        // Test the method
-        $result = $connectionSaving::add($browserDetector, $connectionInformation, $botDetector);
-        
-        // Assert
-        $this->assertIsInt($result);
+        try {
+            $this->assertSame(15, ConnectionSaving::add(['userAgent' => 'test-agent'], [], ['isBot' => false]));
+        } finally {
+            unset($_SERVER['REMOTE_ADDR']);
+        }
     }
 
     /**

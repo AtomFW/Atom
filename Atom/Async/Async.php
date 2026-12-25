@@ -1254,13 +1254,12 @@ final class Async
 
     public static function resolveSwooleCoroutineClass(): ?string
     {
-        $swoole = \implode('\\', ['Swoole', 'Coroutine']);
-        if (\class_exists($swoole)) {
-            return $swoole;
+        // Classes of an extension are never autoloaded, and the kernel asks for this on every access to the request.
+        if (\class_exists('Swoole\Coroutine', false)) {
+            return 'Swoole\Coroutine';
         }
-        $openSwoole = \implode('\\', ['OpenSwoole', 'Coroutine']);
-        if (\class_exists($openSwoole)) {
-            return $openSwoole;
+        if (\class_exists('OpenSwoole\Coroutine', false)) {
+            return 'OpenSwoole\Coroutine';
         }
 
         return null;

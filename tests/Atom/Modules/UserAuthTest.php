@@ -8,6 +8,8 @@ use Atom\Atom;
 use Atom\Controller;
 use Atom\Exception\ForbiddenException;
 use Atom\Log\T4LOG;
+use Atom\DataBase\Schema\SchemaMigration;
+use Atom\DataBase\Schema\SchemaMigrationLoader;
 use Atom\Modules\ModuleMigrationRunner;
 use Atom\Modules\UserAuth\Account;
 use Atom\Modules\UserAuth\Middlewares\AuthMiddleware;
@@ -195,8 +197,8 @@ final class UserAuthTest extends TestCase
         ], \array_keys($discovered));
 
         foreach ($discovered as $spec) {
-            self::assertNotEmpty($spec['upSql']);
-            self::assertNotEmpty($spec['downSql']);
+            self::assertNotNull($spec['schemaFile']);
+            self::assertInstanceOf(SchemaMigration::class, SchemaMigrationLoader::load($spec['schemaFile']));
         }
     }
 }

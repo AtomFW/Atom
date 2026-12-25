@@ -283,7 +283,9 @@ return [
         'on' => (bool) env('CLUSTER_ENCRYPTION_ON', true),
 
         /**
-         * Shared 256-bit secret key (hex or base64 or passphrase derived via HKDF-SHA256).
+         * Shared 256-bit secret key (hex or base64 or passphrase derived via HKDF-SHA256), the same on every server.
+         *
+         * Required (at least 16 characters) when the cluster is on.
          *
          * @var string
          */
@@ -409,6 +411,8 @@ return [
 
         /**
          * Dedicated secret key used exclusively by Supervisor & Backup Supervisor to sign & encrypt config updates.
+         *
+         * Required (at least 16 characters) when the cluster and the supervisor are on.
          *
          * @var string
          */

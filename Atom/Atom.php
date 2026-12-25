@@ -11,6 +11,7 @@ use Atom\Async\QueuedAsyncEvent;
 use Atom\Async\RuntimeDetector;
 use Atom\Atpi\Atpi;
 use Atom\Cache\MemoryCacheManager;
+use Atom\Cache\RespRedisAdapter;
 use Atom\Component\Cache\CacheWrapper;
 use Atom\Component\Scheme\SchemeGenerate;
 use Atom\Config\Config;
@@ -27,10 +28,12 @@ use Atom\FileSytem\WebResourcesPath;
 use Atom\Generate\Manifest\WebAppManifest;
 use Atom\Head\Head;
 use Atom\Head\HeadGenerate;
+use Atom\HttpClient\HttpClient;
 use Atom\HttpFoundation\BrowserDetector;
 use Atom\HttpFoundation\ConnectionInformation;
 use Atom\HttpFoundation\Exception\ResponseFormatViolationException;
 use Atom\HttpFoundation\Request;
+use Atom\HttpFoundation\RequestScope;
 use Atom\HttpFoundation\Response;
 use Atom\HttpFoundation\ResponseFormat;
 use Atom\LiveData\LiveData;
@@ -42,17 +45,24 @@ use Atom\Modules\ErrorDebugger\ErrorDebugger;
 use Atom\Modules\Modul;
 use Atom\Modules\UserAuth\Account;
 use Atom\Modules\UserAuth\UserModel;
+use Atom\Security\BrowserProtection;
 use Atom\Security\ConnectionSaving;
+use Atom\Security\CsrfGuard;
 use Atom\Security\RateLimiter;
 use Atom\Security\SafetyDataStructureVariable;
 use Atom\Security\ServerDataVariable;
 use Atom\Session\Session;
+use Atom\Session\Store\FileSessionStore;
+use Atom\Session\Store\RedisSessionStore;
+use Atom\Session\Store\SessionStoreInterface;
 use Atom\Shrink\Shrink;
 use Atom\Support\CompositeRuntimeProbe;
 use Atom\Support\DataRegistry;
 use Atom\Support\RuntimeProbeInterface;
 use Atom\Updater\UpdateManager;
 use Atom\Uuid\UidFactory;
+use Closure;
+use Exception;
 use JsonSerializable;
 use RuntimeException;
 use Throwable;
@@ -101,16 +111,126 @@ class Atom
 
     /** @var class-string<UserModel>|string */
     public string $userClass = '';
-    public string $layout = 'main';
+
+    // Everything about the visitor lives in `RequestScope`, because a persistent server handles many visitors at once.
+
+    public string $layout {
+        get => $this->scope()->layout;
+        set {
+            $this->scope()->layout = $value;
+        }
+    }
+
+    /** @var Request */
+    public ?Request $request {
+        get => $this->scope()->request;
+        set {
+            $this->scope()->request = $value;
+        }
+    }
+
+    /** @var Response */
+    public ?Response $response {
+        get => $this->scope()->response;
+        set {
+            $this->scope()->response = $value;
+        }
+    }
+
+    public ?Controller $controller {
+        get => $this->scope()->controller;
+        set {
+            $this->scope()->controller = $value;
+        }
+    }
+
+    /** @var Session */
+    public ?Session $session {
+        get => $this->scope()->session;
+        set {
+            $this->scope()->session = $value;
+        }
+    }
+
+    /** @var View */
+    public ?View $view {
+        get => $this->scope()->view;
+        set {
+            $this->scope()->view = $value;
+        }
+    }
+
+    public ?UserModel $user {
+        get {
+            $scope = $this->scope();
+            $resolver = $scope->userResolver;
+            if ($resolver !== null) {
+                $scope->userResolver = null;
+                $resolver();
+            }
+
+            return $scope->user;
+        }
+        set {
+            $scope = $this->scope();
+            $scope->userResolver = null;
+            $scope->user = $value;
+        }
+    }
+
+    public string $headTag {
+        get => $this->scope()->headTag;
+        set {
+            $this->scope()->headTag = $value;
+        }
+    }
+
+    public string $scheme {
+        get => $this->scope()->scheme;
+        set {
+            $this->scope()->scheme = $value;
+        }
+    }
+
+    public ?LogEvent $logEvent {
+        get {
+            $scope = $this->scope();
+            if ($scope->logEventResolver !== null) {
+                $scope->logEvent = ($scope->logEventResolver)();
+                $scope->logEventResolver = null;
+            }
+
+            return $scope->logEvent;
+        }
+        set {
+            $scope = $this->scope();
+            $scope->logEventResolver = null;
+            $scope->logEvent = $value;
+        }
+    }
+
+    /** @var DataRegistry */
+    public ?DataRegistry $data {
+        get => $this->scope()->data;
+        set {
+            $this->scope()->data = $value;
+        }
+    }
+
+    /** Values set while the application started. The only scope where a process serves one request (FPM, Apache). */
+    private ?RequestScope $bootScope = null;
+
+    /** Scope of the current request on a persistent server without coroutines. */
+    private ?RequestScope $activeScope = null;
+
+    /** @var (Closure(self): void)|null */
+    private ?Closure $userResolver = null;
+
+    private ?SessionStoreInterface $sessionStore = null;
+
     public FileSystem $filesystem;
     public Router $router;
-    public Request $request;
-    public Response $response;
-    public ?Controller $controller = null;
     public ?Database $db = null;
-    public Session $session;
-    public View $view;
-    public ?UserModel $user = null;
     public T4LOG $log;
     public Config $config;
     public BrowserDetector $browserDetector;
@@ -125,8 +245,6 @@ class Atom
     public FileSystem $fileSystem;
     public Head $head;
     public WebResourcesPath $webResourcesPath;
-    public string $scheme = '';
-    public string $headTag = '';
     public WebAppManifest $webManifest;
     public DateTime $datetime;
     public ?SafetyDataStructureVariable $safetyDataStructureVariable = null;
@@ -135,13 +253,14 @@ class Atom
 
     /** @var array<string, mixed> */
     public array $currentServerData = [];
-    public ?LogEvent $logEvent = null;
     public Modul $modul;
-    public DataRegistry $data;
     public RuntimeDetector $runtime;
     public Async $async;
     public AsyncEventQueue $asyncQueue;
+    public HttpClient $http;
     public RateLimiter $rateLimiter;
+    public CsrfGuard $csrf;
+    public BrowserProtection $browserProtection;
     public AccessGuard $accessGuard;
     public LiveData $liveData;
     public Atpi $atpi;
@@ -228,6 +347,12 @@ class Atom
         $this->accessGuard = AccessGuard::fromConfig($appConfig, $cacheConfig, $this->ramCache);
         $this->rateLimiter = RateLimiter::fromConfig($appConfig, $cacheConfig, $this->ramCache);
 
+        $sessionConfig = Config::isLoaded('session') ? $this->config->get('session') : [];
+        $this->csrf = CsrfGuard::fromConfig($appConfig, \is_array($sessionConfig) ? $sessionConfig : [], $atpiCfg);
+        $this->browserProtection = BrowserProtection::fromConfig($appConfig);
+
+        $trustedProxies = $appConfig['security']['trustedProxies'] ?? '';
+        Request::setTrustedProxies(\is_array($trustedProxies) ? $trustedProxies : (string) $trustedProxies);
         $this->request = new Request();
         $this->response = $this->runtime->isSwooleMode() ? Response::createIsolated() : new Response();
         if ($this->isAtpi) {
@@ -253,6 +378,15 @@ class Atom
             ($cacheConfig['prefix'] ?? 'atom_') . 'atom',
             1000,
             $cacheConfig['driver']['path'] ?? (self::$ROOT_DIR . 'runtime/cache'),
+        );
+
+        $httpCfg = Config::isLoaded('http') ? $this->config->get('http') : [];
+        $this->http = HttpClient::fromConfig(
+            config: \is_array($httpCfg) ? $httpCfg : [],
+            async: $this->async,
+            cache: $this->cacheAtom,
+            probe: fn(): ?RuntimeProbeInterface => $this->probe,
+            defer: fn(callable $task): mixed => $this->afterResponse($task),
         );
 
         $this->datetime = new DateTime();
@@ -679,6 +813,7 @@ class Atom
     {
         $results = $this->asyncQueue->flushAfterResponse();
         $this->triggerEvent(self::EVENT_AFTER_RESPONSE);
+        $this->saveSession();
 
         return $results;
     }
@@ -705,18 +840,131 @@ class Atom
     }
 
     /**
+     * Registers how the signed-in user is found from the session. On a persistent server it runs for every visitor.
+     *
+     * @param Closure(self): void $resolver
+     */
+    public function resolveUserWith(Closure $resolver): void
+    {
+        $this->userResolver = $resolver;
+    }
+
+    /**
+     * Replaces the storage of visitor sessions used on a persistent server.
+     */
+    public function useSessionStore(SessionStoreInterface $store): void
+    {
+        $this->sessionStore = $store;
+    }
+
+    private function scope(): RequestScope
+    {
+        return RequestScope::ofCoroutine() ?? $this->activeScope ?? ($this->bootScope ??= new RequestScope());
+    }
+
+    /**
+     * Separates the visitor who sent `$request` from everyone served by this process before or at the same time.
+     */
+    private function openVisitorScope(Request $request, Response $response): void
+    {
+        $this->bootScope ??= new RequestScope();
+        $boot = $this->bootScope;
+        $sessionConfig = isset($this->config) && Config::isLoaded('session') ? $this->config->get('session') : [];
+        $session = $response->emitsNativeHeaders() && \PHP_SAPI !== 'cli'
+            ? new Session($sessionConfig)
+            : Session::forRequest($sessionConfig, $this->sessionStore ??= $this->createSessionStore($sessionConfig), $request, $response);
+
+        $scope = $boot->forVisitor($request, $response, $session);
+        $resolver = $this->userResolver;
+        if ($resolver !== null) {
+            $scope->userResolver = function () use ($resolver): void {
+                $resolver($this);
+            };
+        }
+
+        $bootLogEvent = $boot->logEvent;
+        if ($bootLogEvent !== null) {
+            $scope->logEventResolver = static fn(): LogEvent => $bootLogEvent->forUser($session->get('user'));
+        }
+
+        if (!$scope->bindToCoroutine()) {
+            $this->activeScope = $scope;
+        }
+    }
+
+    /**
+     * Forgets the visitor of the finished request on a persistent server without coroutines.
+     */
+    public function closeVisitorScope(): void
+    {
+        $this->activeScope = null;
+    }
+
+    /**
+     * @param array<string, mixed> $sessionConfig
+     */
+    private function createSessionStore(array $sessionConfig): SessionStoreInterface
+    {
+        $driver = \is_array($sessionConfig['driver'] ?? null) ? $sessionConfig['driver'] : [];
+        if (($driver['driver'] ?? '') === 'redis') {
+            $redis = new RespRedisAdapter($driver);
+            if ($redis->isAvailable()) {
+                return new RedisSessionStore($redis);
+            }
+
+            $this->log->warning('Redis is not available, so sessions of this worker are stored in files.');
+        }
+
+        $path = (string) ($driver['path'] ?? 'runtime/sessions');
+        $isAbsolute = \preg_match('#^(?:[a-zA-Z]:)?[/\\\\]#', $path) === 1;
+
+        return new FileSessionStore($isAbsolute ? $path : self::$ROOT_DIR . $path);
+    }
+
+    private function saveSession(): void
+    {
+        $session = $this->session;
+        if ($session === null) {
+            return;
+        }
+
+        try {
+            $saved = $session->save();
+        } catch (Throwable $e) {
+            $saved = false;
+            if (isset($this->log)) {
+                $this->log->captureThrowable($e, 'session_store');
+            }
+        }
+
+        if (!$saved && isset($this->log)) {
+            $this->log->error('The session of the visitor was not stored.');
+        }
+    }
+
+    /**
      * Stateless request handler supporting Website HTML, ATPI JSON/NDJSON/Problem+JSON, and LiveData SSE (`EventSource`).
      */
     public function handle(?Request $request = null, ?Response $response = null): string
     {
-        if ($request !== null) {
-            $this->request = $request;
-        }
-        if ($response !== null) {
-            $this->response = $response;
+        if ($request !== null && isset($this->runtime) && $this->runtime->isPersistentWorker()) {
+            $this->openVisitorScope(
+                $request,
+                $response ?? ($this->runtime->isSwooleMode() ? Response::createIsolated() : new Response()),
+            );
+        } else {
+            if ($request !== null) {
+                $this->request = $request;
+            }
+            if ($response !== null) {
+                $this->response = $response;
+            }
         }
 
         $requestStartedNs = \hrtime(true);
+        if (isset($this->browserProtection)) {
+            $this->browserProtection->addHeaders($this->request, $this->response);
+        }
 
         $routeAtpiMeta = isset($this->router) ? $this->router->matchAtpiMeta($this->request) : null;
         $routeFormatOverride = $routeAtpiMeta['format'] ?? null;
@@ -760,10 +1008,17 @@ class Atom
             if (isset($this->rateLimiter)) {
                 $this->rateLimiter->enforceRequest($this->request, $this->response, 'global');
             }
+            if (isset($this->csrf)) {
+                $atpi = $enforceAtpi && isset($this->atpi) ? $this->atpi : null;
+                $this->csrf->enforce($this->request, $this->session, $atpi?->corsOrigin() ?? '', $atpi?->corsAllowsCredentials() ?? false);
+            }
 
             $this->triggerEvent(self::EVENT_BEFORE_REQUEST);
 
-            if ($enforceAtpi && isset($this->atpi)) {
+            $httpsAddress = $enforceAtpi || $isSseRequest ? null : $this->findHttpsRedirect();
+            if ($httpsAddress !== null) {
+                $this->browserProtection->redirect($this->response, $httpsAddress);
+            } elseif ($enforceAtpi && isset($this->atpi)) {
                 $this->headTag = '';
                 $this->scheme = '';
                 $this->response->markAtpiManaged(true);
@@ -867,7 +1122,9 @@ class Atom
                 } else {
                     $errorViewFile = \rtrim(self::$ROOT_DIR, '/\\') . '/resources/Views/_error.php';
                     if (\is_file($errorViewFile)) {
-                        $finalOutput = $this->router->renderView('_error', ['exception' => $e]);
+                        // Details of a server error (queries, paths, addresses) stay in the log.
+                        $shown = $isDebug || $resolvedStatus < 500 ? $e : new Exception('Internal Server Error', $resolvedStatus);
+                        $finalOutput = $this->router->renderView('_error', ['exception' => $shown]);
                     } else {
                         $safeMsg = \htmlspecialchars(
                             $resolvedStatus < 500 ? $e->getMessage() : 'Internal Server Error',
@@ -885,6 +1142,7 @@ class Atom
                 $this->asyncQueue->flushBeforeResponse();
             }
             $this->triggerEvent(self::EVENT_AFTER_REQUEST);
+            $this->saveSession();
 
             if ($probe !== null) {
                 if ($rootSpanId !== '') {
@@ -910,6 +1168,20 @@ class Atom
         }
 
         return $this->request->isHead() ? '' : $finalOutput;
+    }
+
+    private function findHttpsRedirect(): ?string
+    {
+        $address = isset($this->browserProtection) ? $this->browserProtection->httpsAddress($this->request) : null;
+        if ($address === null || !$this->browserProtection->isHttpsHiddenByProxy($this->request)) {
+            return $address;
+        }
+
+        if (isset($this->log)) {
+            $this->log->warning('The visitor uses HTTPS, but the application sees HTTP. Add the address of the proxy to APP_TRUSTED_PROXIES.');
+        }
+
+        return null;
     }
 
     /**

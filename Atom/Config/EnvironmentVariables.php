@@ -12,11 +12,43 @@ use RuntimeException;
 class EnvironmentVariables extends LoadEnvironmentVariables
 {
     /**
+     * Flags that make the database settings optional when one of them is true.
+     *
+     * @var list<string>
+     */
+    public const array DATABASE_OPTIONAL_FLAGS = ['APP_NO_DB', 'DB_NO_DB', 'APP_MICROSERVICE'];
+
+    /**
      * @var array<string, list<string>>
      */
     protected static array $environmentEnsuredKeys = [
         'database' => ['DB_HOST', 'DB_PORT', 'DB_DATABASE', 'DB_USERNAME', 'DB_PASSWORD'],
     ];
+
+    /**
+     * Returns the variables that must exist, grouped by the configuration section that needs them.
+     *
+     * @return array<string, list<string>>
+     */
+    public static function requiredKeys(): array
+    {
+        return static::$environmentEnsuredKeys;
+    }
+
+    /**
+     * Tells whether the address and the login of a database server are needed: not without a database and not
+     * with SQLite, which keeps the data in a file.
+     *
+     * @param callable(string): mixed $read returns the value of a variable or null
+     */
+    public static function needsDatabaseServer(callable $read): bool
+    {
+        return \strtolower(\trim((string) $read('DB_DRIVER'))) !== 'sqlite'
+            && !\array_any(
+                self::DATABASE_OPTIONAL_FLAGS,
+                static fn(string $flag): bool => static::normalizeEnvValue($read($flag)) === true,
+            );
+    }
 
     public static function getEnvironmentVariable(string $key, mixed $default = null): mixed
     {
@@ -48,12 +80,10 @@ class EnvironmentVariables extends LoadEnvironmentVariables
      */
     protected static function ensureRequiredEnvironmentVariables(): void
     {
-        $skipDatabase = self::getEnvironmentVariable('APP_NO_DB', false) === true
-            || self::getEnvironmentVariable('DB_NO_DB', false) === true
-            || self::getEnvironmentVariable('APP_MICROSERVICE', false) === true;
+        $needsDatabaseServer = self::needsDatabaseServer(self::getEnvironmentVariable(...));
 
         foreach (static::$environmentEnsuredKeys as $envKey => $envKeys) {
-            if ($envKey === 'database' && $skipDatabase) {
+            if ($envKey === 'database' && !$needsDatabaseServer) {
                 continue;
             }
 

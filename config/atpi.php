@@ -200,6 +200,15 @@ return [
          * @var int
          */
         'maxSignatureSkewSeconds' => (int) env('ATPI_SIGNATURE_MAX_SKEW', 300),
+
+        /**
+         * Also accept signatures of applications that still use the older Atom core.
+         *
+         * The older signature does not cover the query string. Turn it off as soon as all applications are updated.
+         *
+         * @var bool
+         */
+        'acceptLegacySignature' => (bool) env('ATPI_ACCEPT_LEGACY_SIGNATURE', false),
     ],
 
     /**

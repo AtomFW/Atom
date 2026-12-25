@@ -11,6 +11,23 @@ use Dotenv\Dotenv;
  */
 class LoadEnvironmentVariables
 {
+    /**
+     * Makes the variables of the project's `.env` file available to `env()` without reading any configuration file.
+     *
+     * @return bool False when the project has no readable `.env` file
+     */
+    public static function loadProjectFile(string $projectRoot): bool
+    {
+        $file = \rtrim($projectRoot, '/\\') . \DIRECTORY_SEPARATOR . '.env';
+        if (!self::checkEnvironmentFileExists($file)) {
+            return false;
+        }
+
+        self::load($file);
+
+        return true;
+    }
+
     protected static function checkEnvironmentFileExists(string $path): bool
     {
         if (!\is_file($path)) {

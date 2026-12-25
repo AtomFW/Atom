@@ -78,9 +78,22 @@ final class DotConfigAndDataRegistryTest extends TestCase
         }
     }
 
+    /**
+     * Core metadata read from `Atom/AboutAtom.php`, so a version bump never breaks these tests.
+     *
+     * @return array{version: string, versionFloat: float}
+     */
+    private static function aboutAtom(): array
+    {
+        return require \dirname(__DIR__, 3) . '/Atom/AboutAtom.php';
+    }
+
     public function testDotConfigResolvesAtomCoreAppShorthandAndNestedFiles(): void
     {
-        self::assertSame('3.0.0', config('atom.core.version'));
+        $about = self::aboutAtom();
+        self::assertMatchesRegularExpression('/^\d+\.\d+\.\d+$/', $about['version']);
+        self::assertSame($about['version'], config('atom.core.version'));
+        self::assertSame((float) $about['version'], config('atom.core.versionFloat'));
         self::assertSame('8.6.0', atom_config('atom.core.php'));
         self::assertSame('Timonix', Config::dot('atom.core.author'));
         self::assertTrue(config('connectionInformation.extension'));
@@ -153,7 +166,7 @@ final class DotConfigAndDataRegistryTest extends TestCase
         self::assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt;', $html);
         self::assertStringNotContainsString('<script>alert(1)</script>', $html);
         self::assertStringContainsString('<div class="raw"><strong>Verified</strong></div>', $html);
-        self::assertStringContainsString('<footer>Atom 2.1.0</footer>', $html);
+        self::assertStringContainsString('<footer>Atom ' . self::aboutAtom()['version'] . '</footer>', $html);
         self::assertStringContainsString('<span>{{unresolved.clientToken}}</span>', $html);
 
         $inline = TemplateInterpolator::interpolate('Ext={{config:connectionInformation.extension}}');

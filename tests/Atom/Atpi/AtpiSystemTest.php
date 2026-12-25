@@ -103,6 +103,7 @@ final class AtpiSystemTest extends TestCase
 
     protected function tearDown(): void
     {
+        Request::setTrustedProxies([]);
         if ($this->previousApp instanceof Atom) {
             Atom::$app = $this->previousApp;
         }
@@ -133,6 +134,10 @@ final class AtpiSystemTest extends TestCase
         self::assertSame('', $app->headTag);
         self::assertSame('', $app->scheme);
         self::assertFalse(isset($app->dom));
+
+        // The kernel passes `security.trustedProxies` to every request
+        self::assertTrue(Request::create(server: ['REMOTE_ADDR' => '10.0.0.1', 'HTTP_X_FORWARDED_PROTO' => 'https'])->isSecure());
+        self::assertFalse(Request::create(server: ['REMOTE_ADDR' => '203.0.113.5', 'HTTP_X_FORWARDED_PROTO' => 'https'])->isSecure());
 
         // Direct call to AtpiController::render() MUST throw ResponseFormatViolationException!
         $ctrl = new SampleProductAtpiController();
@@ -511,6 +516,7 @@ final class AtpiSystemTest extends TestCase
                 'actionEventSaving' => ['on' => false],
                 'autoMigrate' => ['on' => false],
                 'security' => [
+                    'trustedProxies' => '10.0.0.0/8',
                     'on' => true,
                     'maxBodyBytes' => 1_048_576,
                     'rateLimiter' => [

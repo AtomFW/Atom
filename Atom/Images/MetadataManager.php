@@ -209,6 +209,13 @@ final class MetadataManager
             }
         }
 
+        try {
+            PixelLimit::fromConfig()->checkFile($input);
+        } catch (\RuntimeException $e) {
+            $this->logger->warning('stripAllMetadata: ' . $e->getMessage(), ['method' => __METHOD__, 'file' => $input]);
+            return false;
+        }
+
         if ($this->hasImagick) {
             $im = null;
             try {

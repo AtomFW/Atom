@@ -14,6 +14,7 @@ use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Terminal\Terminal;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Override;
 use SensitiveParameter;
 use Throwable;
@@ -354,7 +355,7 @@ final class AccessGuard implements AtomModuleInterface
             return BlockVerdict::allow();
         }
 
-        $ip = \trim($request->getClientIp());
+        $ip = \trim($request->getClientIp(trustProxy: true));
         $fpInfo = ClientFingerprint::resolve($request, $this->fingerprintSalt);
         $country = ClientFingerprint::resolveCountryCode($request);
 
@@ -406,32 +407,38 @@ final class AccessGuard implements AtomModuleInterface
             return BlockVerdict::deny('blocked_anonymous_proxy', 'anonymous_proxy', $ip, $country, $fpInfo['effective'], $this->responseStatusCode);
         }
 
-        // 6. Country Allowlist & Country Blocklist (`ISO-3166-1 alpha-2`)
-        if ($country !== '') {
-            if ($this->allowedCountries !== [] && !isset($this->allowedCountries[$country])) {
+        // 6. Country allowlist (only a reliable country counts) and blocklist (a country given by the client counts too)
+        if ($this->allowedCountries !== []) {
+            if ($country !== '' && !isset($this->allowedCountries[$country])) {
                 return BlockVerdict::deny('country_not_in_allowlist', $country, $ip, $country, $fpInfo['effective'], $this->responseStatusCode);
             }
 
-            if (isset($this->blockedCountries[$country])) {
-                return BlockVerdict::deny('blocked_country', $country, $ip, $country, $fpInfo['effective'], $this->responseStatusCode);
+            $isLocal = \in_array($ip, ['', '127.0.0.1', '::1'], true) && !$request->isForwardedByUnknownProxy();
+            if ($country === '' && !$isLocal) {
+                return BlockVerdict::deny('country_unknown_under_allowlist', 'UNKNOWN', $ip, '', $fpInfo['effective'], $this->responseStatusCode);
+            }
+        }
+
+        foreach (\array_unique([$country, ClientFingerprint::claimedCountryCode($request)]) as $code) {
+            if ($code === '') {
+                continue;
+            }
+            if (isset($this->blockedCountries[$code])) {
+                return BlockVerdict::deny('blocked_country', $code, $ip, $country, $fpInfo['effective'], $this->responseStatusCode);
             }
 
-            $dynCountry = $this->lookupDynamicBan('country', $country);
+            $dynCountry = $this->lookupDynamicBan('country', $code);
             if ($dynCountry !== null) {
                 return BlockVerdict::deny('blocked_country', $dynCountry, $ip, $country, $fpInfo['effective'], $this->responseStatusCode);
-            }
-        } elseif ($this->allowedCountries !== []) {
-            // When strict country allowlist is configured and request carries no verified country code -> deny unless localhost
-            if ($ip !== '127.0.0.1' && $ip !== '::1' && $ip !== '') {
-                return BlockVerdict::deny('country_unknown_under_allowlist', 'UNKNOWN', $ip, '', $fpInfo['effective'], $this->responseStatusCode);
             }
         }
 
         // 7. ASN Blocklist
         if ($this->blockedAsns !== []) {
-            $asn = ClientFingerprint::resolveAsn($request);
-            if ($asn !== '' && isset($this->blockedAsns[$asn])) {
-                return BlockVerdict::deny('blocked_asn', $asn, $ip, $country, $fpInfo['effective'], $this->responseStatusCode);
+            foreach ([ClientFingerprint::resolveAsn($request), ClientFingerprint::claimedAsn($request)] as $asn) {
+                if ($asn !== '' && isset($this->blockedAsns[$asn])) {
+                    return BlockVerdict::deny('blocked_asn', $asn, $ip, $country, $fpInfo['effective'], $this->responseStatusCode);
+                }
             }
         }
 
@@ -652,26 +659,17 @@ final class AccessGuard implements AtomModuleInterface
             // Table may not be migrated yet; degrade gracefully
         }
 
-        // 2. Check core `{{prefix}}connections_banned` (`at0004` core migration: entity_type_id 1=ip, 2=fingerprint, 5=user_agent_hash)
+        // 2. Check core `{{prefix}}connections_banned` (`at0004` core migration)
         try {
-            $identifiers = \array_values(\array_filter([$ip, $fingerprint, $uaHash]));
-            if ($identifiers !== []) {
-                $bannedRows = $this->db->fetchRows('connections_banned', [
-                    'is_active' => 1,
-                    'entity_identifier' => $identifiers,
-                ], ['entity_type_id', 'entity_identifier', 'expires_at', 'is_permanent'], limit: 5);
-
-                foreach ($bannedRows as $bRow) {
-                    $isPerm = (int) ($bRow['is_permanent'] ?? 0) === 1;
-                    $exp = $bRow['expires_at'] ?? null;
-                    if (!$isPerm && \is_string($exp) && $exp !== '' && $exp < $nowSql) {
-                        continue;
-                    }
-
-                    $matchedId = (string) ($bRow['entity_identifier'] ?? '');
-                    $this->memoryCache->set($probeKey, ['blocked' => true, 'reason' => 'connections_banned', 'rule' => $matchedId], $this->dbCacheTtlSeconds);
-                    return BlockVerdict::deny('connections_banned', $matchedId, $ip, $country, $fingerprint, $this->responseStatusCode);
+            foreach ($this->fetchCoreBans($this->db, $ip, $fingerprint, $uaHash) as $ban) {
+                $expiresAt = $ban['expires_at'] ?? null;
+                if (\is_string($expiresAt) && $expiresAt !== '' && $expiresAt < $nowSql) {
+                    continue;
                 }
+
+                $matchedId = (string) $ban['entity_value'];
+                $this->memoryCache->set($probeKey, ['blocked' => true, 'reason' => 'connections_banned', 'rule' => $matchedId], $this->dbCacheTtlSeconds);
+                return BlockVerdict::deny('connections_banned', $matchedId, $ip, $country, $fingerprint, $this->responseStatusCode);
             }
         } catch (Throwable) {
             // Core table may not exist in lightweight test DBs; degrade gracefully
@@ -679,6 +677,36 @@ final class AccessGuard implements AtomModuleInterface
 
         $this->memoryCache->set($probeKey, ['blocked' => false], $this->dbCacheTtlSeconds);
         return null;
+    }
+
+    /**
+     * Reads the bans of this visitor through the unique index over the type and the hash of the banned value.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function fetchCoreBans(Database $db, string $ip, string $fingerprint, string $userAgentHash): array
+    {
+        // Keys are ids from `allowed_values`: 1 = ip, 2 = fingerprint, 5 = user_agent_hash
+        $wanted = \array_filter([1 => $ip, 2 => $fingerprint, 5 => $userAgentHash], static fn(string $value): bool => $value !== '');
+
+        // SQLite has no hash function, so its hash column holds the banned value itself.
+        $isSqlite = $db->getDatabasePlatform() instanceof SQLitePlatform;
+        $bans = $db->fetchRows(
+            'connections_banned',
+            [
+                'entity_type_id' => \array_keys($wanted),
+                'entity_hash' => $isSqlite
+                    ? \array_values($wanted)
+                    : \array_map(static fn(string $value): string => \hash('sha256', $value, true), \array_values($wanted)),
+            ],
+            ['entity_type_id', 'entity_value', 'expires_at'],
+            types: $isSqlite ? [] : ['entity_hash' => 'binary'],
+        );
+
+        return \array_values(\array_filter(
+            $bans,
+            static fn(array $ban): bool => ($wanted[(int) $ban['entity_type_id']] ?? null) === $ban['entity_value'],
+        ));
     }
 
     private function persistRuleToDb(string $ruleType, string $ruleValue, string $reason, ?Duration $ttl): void

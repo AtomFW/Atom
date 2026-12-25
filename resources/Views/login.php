@@ -2,7 +2,7 @@
 
 /** @var $model \Atom\models\LoginForm */
 
-use Atom\form\Form;
+use Atom\Form\Form;
 
 ?>
 

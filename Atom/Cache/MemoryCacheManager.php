@@ -91,7 +91,7 @@ final class MemoryCacheManager implements Countable
         int $maxItems = 4096,
         int $shmSize = 1_048_576,
         int $ipcBaseKey = 0,
-        int $ipcPermissions = 0666,
+        int $ipcPermissions = 0600,
         int $autoPruneInterval = 64,
         bool $strict = false,
     ) {
@@ -137,7 +137,7 @@ final class MemoryCacheManager implements Countable
             maxItems: (int) ($driverConfig['maxItems'] ?? 4096),
             shmSize: (int) ($driverConfig['shmSize'] ?? 1_048_576),
             ipcBaseKey: (int) ($driverConfig['ipcBaseKey'] ?? 0),
-            ipcPermissions: (int) ($driverConfig['ipcPermissions'] ?? 0666),
+            ipcPermissions: (int) ($driverConfig['ipcPermissions'] ?? 0600),
             autoPruneInterval: (int) ($driverConfig['autoPruneInterval'] ?? 64),
             strict: (bool) ($driverConfig['strict'] ?? false),
         );

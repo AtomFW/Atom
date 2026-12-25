@@ -7,6 +7,7 @@ namespace Atom\Updater;
 use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\Modules\AccessGuard\ClientFingerprint;
+use Atom\Security\ReplayGuard;
 use InvalidArgumentException;
 use Random\Engine\Secure;
 use Random\Randomizer;
@@ -32,18 +33,11 @@ final class UpdaterCrypto
     private string $aeadKey;
     private string $hmacKey;
     private Duration $replayWindow;
-    private int $maxSeenNonces;
+    private ReplayGuard $replayGuard;
     private Randomizer $randomizer;
 
     /** @var list<string> */
     private array $allowedIpRules;
-
-    /**
-     * Bounded FIFO replay cache (`nonceKey => unixTimestamp`) for HTTP endpoint calls.
-     *
-     * @var array<string, int>
-     */
-    private array $seenNonces = [];
 
     /**
      * @param list<string>|string $allowedIps
@@ -55,6 +49,7 @@ final class UpdaterCrypto
         ?Duration $replayWindow = null,
         array|string $allowedIps = '',
         int $maxSeenNonces = 2048,
+        ?ReplayGuard $replayGuard = null,
     ) {
         $trimmedKey = \trim($secretKey);
         $this->keyId = \trim($keyId) !== '' ? \trim($keyId) : 'atom-upd-k1';
@@ -63,7 +58,7 @@ final class UpdaterCrypto
         $this->aeadKey = \hash_hkdf('sha256', $seed, 32, 'atom-updater-aead|' . $this->keyId);
         $this->hmacKey = \hash_hkdf('sha256', $seed, 32, 'atom-updater-hmac|' . $this->keyId);
         $this->replayWindow = $replayWindow ?? Duration::fromSeconds(60);
-        $this->maxSeenNonces = \clamp($maxSeenNonces, 64, 16_384);
+        $this->replayGuard = $replayGuard ?? new ReplayGuard(maxInMemory: \clamp($maxSeenNonces, 64, 16_384));
         $this->randomizer = new Randomizer(new Secure());
 
         if (\is_string($allowedIps)) {
@@ -468,7 +463,7 @@ final class UpdaterCrypto
         }
 
         if ($this->allowedIpRules !== []) {
-            $clientIp = $request->getClientIp();
+            $clientIp = $request->getClientIp(trustProxy: true);
             $ipAllowed = \array_any(
                 $this->allowedIpRules,
                 static fn(string $rule): bool => ClientFingerprint::ipMatchesRule($clientIp, $rule),
@@ -502,11 +497,6 @@ final class UpdaterCrypto
             throw new ForbiddenException('Atom Updater request timestamp expired outside allowed replay window.');
         }
 
-        $nonceKey = $providedKeyId . ':' . $nonce;
-        if (isset($this->seenNonces[$nonceKey])) {
-            throw new ForbiddenException('Duplicate Atom Updater request nonce rejected (replay protection).');
-        }
-
         $actualBodyHash = \hash('sha256', $request->getRawBody());
         if (!\hash_equals($actualBodyHash, $bodyHashHeader)) {
             throw new ForbiddenException('Atom Updater request body SHA-256 digest mismatch.');
@@ -537,13 +527,9 @@ final class UpdaterCrypto
             throw new ForbiddenException('Atom Updater HMAC-SHA256 signature verification failed.');
         }
 
-        if (\count($this->seenNonces) >= $this->maxSeenNonces) {
-            $oldest = \array_key_first($this->seenNonces);
-            if (\is_string($oldest)) {
-                unset($this->seenNonces[$oldest]);
-            }
+        if (!$this->replayGuard->accept($providedKeyId . ':' . $nonce, (int) $this->replayWindow->seconds)) {
+            throw new ForbiddenException('Duplicate Atom Updater request nonce rejected (replay protection).');
         }
-        $this->seenNonces[$nonceKey] = $ts;
     }
 
     private static function buildCanonicalString(

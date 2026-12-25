@@ -115,9 +115,10 @@ return [
     'fakerLocale' => env('APP_FAKER_LOCALE', 'pl_PL'), // The locale that the Faker library should use, defaults to 'pl_PL'
 
     /**
-     * Whether the application should force the use of HTTPS.
+     * Whether pages opened over HTTP should be moved to HTTPS.
      *
-     * When set to true, the application will always use HTTPS.
+     * Works only for the host given in `APP_URL`, when `APP_URL` starts with `https://`. Local addresses, forms
+     * and ATPI calls are not redirected. When a proxy terminates HTTPS, add it to `APP_TRUSTED_PROXIES`.
      *
      * @var bool
      */
@@ -402,17 +403,17 @@ return [
     ],
 
     /**
-     * Automatic SQL migration execution settings during Atom startup.
+     * Automatic migration execution settings during Atom startup.
      *
      * Disabled by default. When enabled (and Atom is not in `noDB` or `microservice` mode),
-     * pending SQL migrations from `Atom/DataBase/migrations`, enabled modules, and `/migrations`
+     * pending migrations from `Atom/DataBase/migrations`, enabled modules, and `/migrations`
      * are executed automatically.
      *
      * @var array
      */
     'autoMigrate' => [
         /**
-         * Master switch for automatic SQL migrations on kernel boot.
+         * Master switch for automatic migrations on kernel boot.
          *
          * Defaults to false.
          *
@@ -421,7 +422,7 @@ return [
         'on' => (bool) env('APP_AUTO_MIGRATE', false),
 
         /**
-         * Automatically migrate Atom core SQL files (`Atom/DataBase/migrations`).
+         * Automatically run Atom core migrations (`Atom/DataBase/migrations`).
          *
          * Defaults to true (when `autoMigrate.on` is enabled).
          *
@@ -531,11 +532,14 @@ return [
         'on' => (bool) env('APP_SECURITY_HEADERS', true),
 
         /**
-         * Strict-Transport-Security (HSTS) header value when HTTPS is enabled.
+         * Strict-Transport-Security (HSTS) header, sent only over HTTPS and never for local addresses.
+         *
+         * Browsers remember it for the given time and refuse plain HTTP. Add `; includeSubDomains` only when every
+         * subdomain works over HTTPS.
          *
          * @var string
          */
-        'hsts' => env('APP_SECURITY_HSTS', 'max-age=31536000; includeSubDomains'),
+        'hsts' => env('APP_SECURITY_HSTS', 'max-age=31536000'),
 
         /**
          * X-Frame-Options header value ('DENY' or 'SAMEORIGIN').
@@ -572,7 +576,9 @@ return [
          */
         'csrf' => [
             /**
-             * Enable CSRF token verification.
+             * Refuse POST, PUT, PATCH and DELETE requests sent by pages of other sites (CSRF).
+             *
+             * Requests of programs that use a Bearer token, an API key or no session cookie are not affected.
              *
              * @var bool
              */
@@ -584,6 +590,24 @@ return [
              * @var int
              */
             'ttlSeconds' => (int) env('APP_SECURITY_CSRF_TTL', 7200),
+
+            /**
+             * Other sites that may send forms to this application, separated by commas,
+             * e.g. `https://panel.example.com`.
+             *
+             * @var string
+             */
+            'trustedOrigins' => (string) env('APP_SECURITY_CSRF_TRUSTED_ORIGINS', ''),
+
+            /**
+             * Paths that accept requests from any site, separated by commas; `*` matches any text.
+             *
+             * Needed for pages to which another site returns the visitor with a form, such as payments (3-D Secure)
+             * or signing in with `response_mode=form_post`. Such a page must verify the data by itself.
+             *
+             * @var string
+             */
+            'except' => (string) env('APP_SECURITY_CSRF_EXCEPT', ''),
         ],
 
         /**
@@ -702,6 +726,9 @@ return [
             /**
              * Optional strict country allowlist (`e.g. PL,DE,CZ`). When non-empty, all other countries are blocked.
              *
+             * The country is read from the web server (GeoIP) or from a proxy listed in `APP_TRUSTED_PROXIES`,
+             * for example Cloudflare. Without either of them the country is unknown and every visitor is blocked.
+             *
              * @var string
              */
             'allowedCountries' => (string) env('SECURITY_ALLOWED_COUNTRIES', ''),
@@ -778,7 +805,10 @@ return [
         ],
 
         /**
-         * Trusted reverse proxy / load balancer CIDR ranges (for Swoole / Kubernetes / Nginx ingress).
+         * Trusted reverse proxies / load balancers (Nginx, Kubernetes ingress) as comma-separated IPs or CIDR ranges.
+         *
+         * `X-Forwarded-For` and `X-Forwarded-Proto` are believed only when the request comes from one of them.
+         * Set it when a proxy terminates HTTPS in front of the application, e.g. `127.0.0.1,10.0.0.0/8`.
          *
          * @var string
          */
@@ -1084,6 +1114,9 @@ return [
     'templateData' => [
         /**
          * Automatically replace `{{namespace.key}}` placeholders in rendered HTML views.
+         *
+         * Only placeholders written in the view file are replaced, never text printed by it. Views that contain
+         * placeholders are prepared once in `runtime/cache/views`, so this directory must be writable.
          *
          * @var bool
          */

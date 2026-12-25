@@ -45,6 +45,8 @@ return [
             'injectFloatingBadge' => (bool) env('PROFILER_INJECT_BADGE', false),
             'exposeHttpDashboard' => (bool) env('PROFILER_HTTP_DASHBOARD', true),
             'dashboardPath' => (string) env('PROFILER_DASHBOARD_PATH', '/_atom/profiler'),
+            // Addresses and CIDR ranges that may open the dashboard; others get 404
+            'allowedIps' => (string) env('PROFILER_ALLOWED_IPS', '127.0.0.1,::1'),
         ],
 
         /**

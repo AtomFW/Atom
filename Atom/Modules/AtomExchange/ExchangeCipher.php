@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\AtomExchange;
 
+use Atom\Security\ReplayGuard;
 use Generator;
 use InvalidArgumentException;
 use Random\Engine\Secure;
@@ -40,7 +41,7 @@ final class ExchangeCipher
     private int $maxExpansionRatio;
     private string $checksumAlgo;
     private Duration $replayWindow;
-    private int $maxReplayNonces;
+    private ReplayGuard $replayGuard;
     private ?string $signingSecretKeyBin = null;
     private bool $requireSignature;
     private Randomizer $randomizer;
@@ -51,13 +52,6 @@ final class ExchangeCipher
      * @var array<string, string>
      */
     private array $trustedPeerSignKeys = [];
-
-    /**
-     * Bounded FIFO map of seen frame nonces to prevent replay attacks without memory leaks.
-     *
-     * @var array<string, int>
-     */
-    private array $seenNonces = [];
 
     public function __construct(
         #[SensitiveParameter]
@@ -76,6 +70,8 @@ final class ExchangeCipher
         string $signingSecretKeyHex = '',
         bool $requireSignature = false,
         int $maxExpansionRatio = 64,
+        ?ReplayGuard $replayGuard = null,
+        private string $replayScope = '',
     ) {
         if ($encryptEnabled && \trim($sharedSecret) === '') {
             throw new InvalidArgumentException('ExchangeCipher requires a non-empty shared secret when encryption is enabled.');
@@ -95,7 +91,7 @@ final class ExchangeCipher
         $this->maxExpansionRatio = \clamp($maxExpansionRatio, 2, 1024);
         $this->checksumAlgo = self::normalizeChecksumAlgo($checksumAlgo);
         $this->replayWindow = $replayWindow ?? Duration::fromSeconds(30);
-        $this->maxReplayNonces = \clamp($maxReplayNonces, 64, 100_000);
+        $this->replayGuard = $replayGuard ?? new ReplayGuard(maxInMemory: \clamp($maxReplayNonces, 64, 100_000));
         $this->requireSignature = $requireSignature;
         $this->randomizer = new Randomizer(new Secure());
 
@@ -678,18 +674,10 @@ final class ExchangeCipher
                 throw new RuntimeException('AtomExchange frame rejected: timestamp outside allowed replay window.');
             }
 
-            $nonceHash = \bin2hex($nonce) . ':' . $packetId;
-            if (isset($this->seenNonces[$nonceHash])) {
+            // One frame may be meant for several nodes that share this server, so the node is a part of the identifier.
+            if (!$this->replayGuard->accept($this->replayScope . '|' . \bin2hex($nonce) . ':' . $packetId, (int) $this->replayWindow->seconds + 1)) {
                 throw new RuntimeException('AtomExchange frame rejected: duplicate replay nonce detected.');
             }
-
-            if (\count($this->seenNonces) >= $this->maxReplayNonces) {
-                $oldestKey = \array_key_first($this->seenNonces);
-                if (\is_string($oldestKey)) {
-                    unset($this->seenNonces[$oldestKey]);
-                }
-            }
-            $this->seenNonces[$nonceHash] = $timestampNs;
         }
 
         return new ExchangePacket(

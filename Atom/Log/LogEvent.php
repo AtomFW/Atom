@@ -10,12 +10,9 @@ use Atom\DateTime\DateTime;
 use Atom\Security\SafetyDataStructureVariable;
 use DateTimeImmutable;
 use InvalidArgumentException;
-use RuntimeException;
 use Throwable;
 
 use function array_any;
-use function array_combine;
-use function array_keys;
 use function is_array;
 use function json_encode;
 use function str_contains;
@@ -67,6 +64,27 @@ final readonly class LogEvent
         private string $tableName = 'system_events',
         private bool $noDb = false,
     ) {}
+
+    /**
+     * Returns the logger for another visitor. An empty identifier means a guest.
+     */
+    public function forUser(int|string|null $userId): self
+    {
+        $isGuest = $userId === null || $userId === '' || (int) $userId <= 0;
+
+        return new self(
+            database: $this->database,
+            log: $this->log,
+            datetime: $this->datetime,
+            cache: $this->cache,
+            account: $isGuest,
+            idUser: $isGuest ? ($this->isNoDb() ? 0 : 1) : (int) $userId,
+            connectionIpId: $this->connectionIpId,
+            serverId: $this->serverId,
+            tableName: $this->tableName,
+            noDb: $this->noDb,
+        );
+    }
 
     public function isNoDb(): bool
     {
@@ -134,10 +152,6 @@ final readonly class LogEvent
                 $metadata,
             );
 
-            $keys = array_keys($normalizeData);
-            $mapKeysToValues = array_combine($keys, $keys);
-            $attributesToBindsProperty = $this->database->attributesToBindsProperty($mapKeysToValues);
-
             $types = self::attributesTypes();
             foreach ($normalizeData as $key => $value) {
                 if (isset($types[$key])) {
@@ -145,21 +159,7 @@ final readonly class LogEvent
                 }
             }
 
-            $insert = $this->database
-                ->insertInto($this->tableName)
-                ->values($attributesToBindsProperty)
-                ->setParameters($normalizeData);
-
-            $statement = $insert->executeQuery();
-            try {
-                if ($statement->rowCount() === 0) {
-                    throw new RuntimeException('Event saving failed');
-                }
-            } finally {
-                $statement->free();
-            }
-
-            return (int) $this->database->lastInsertId();
+            return (int) $this->database->insertRow($this->tableName, $normalizeData);
         } catch (Throwable $e) {
             $this->log->error('Failed to store event.', [
                 'event_type_id' => $eventTypeId,

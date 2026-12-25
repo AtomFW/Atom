@@ -4,12 +4,49 @@ declare(strict_types=1);
 
 namespace Atom\FileSytem;
 
+use Atom\Atom;
+use Atom\Config\Config;
+use Atom\Security\FileSafetyScanner;
+
 /**
  * Browser file upload manager (single, multi, and chunked resumable uploads).
  * Defaults all working/temporary upload directories to runtime/ and prevents path traversal.
+ *
+ * Limits that are not given in the constructor come from `config/filesystem.php` (`upload`). Files that a server could
+ * run are refused unless their extension is listed in `allowed_extensions`.
  */
 final class BrowserUploadManager
 {
+    /** Types that a web server or an operating system could run, or that change the settings of the server */
+    private const array EXECUTABLE_EXTENSIONS = [
+        'php', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'phar', 'pht', 'phps', 'inc', 'htaccess', 'htpasswd', 'ini',
+        'cgi', 'fcgi', 'pl', 'py', 'pyc', 'rb', 'lua', 'sh', 'bash', 'zsh', 'ksh', 'csh', 'shtml', 'shtm', 'stm',
+        'asp', 'aspx', 'ascx', 'ashx', 'asmx', 'cer', 'asa', 'cfm', 'jsp', 'jspx', 'jspf', 'war', 'jar',
+        'html', 'htm', 'xhtml', 'xht', 'svg', 'svgz', 'js', 'mjs', 'hta', 'swf',
+        'exe', 'com', 'bat', 'cmd', 'msi', 'scr', 'dll', 'so', 'ps1', 'psm1', 'vbs', 'vbe', 'wsf', 'lnk',
+    ];
+
+    /** Types whose content is recognized reliably, so a file of another type under this extension is refused */
+    private const array MIME_OF_EXTENSION = [
+        'jpg' => ['image/jpeg'],
+        'jpeg' => ['image/jpeg'],
+        'png' => ['image/png', 'image/apng'],
+        'gif' => ['image/gif'],
+        'webp' => ['image/webp'],
+        'bmp' => ['image/bmp', 'image/x-ms-bmp'],
+        'ico' => ['image/vnd.microsoft.icon', 'image/x-icon'],
+        'pdf' => ['application/pdf'],
+        'zip' => ['application/zip', 'application/x-zip-compressed'],
+        'gz' => ['application/gzip', 'application/x-gzip'],
+        '7z' => ['application/x-7z-compressed'],
+        'rar' => ['application/x-rar', 'application/vnd.rar', 'application/x-rar-compressed'],
+    ];
+
+    private const array SCRIPT_MIME_TYPES = ['text/x-php', 'application/x-php', 'application/x-httpd-php', 'text/x-shellscript'];
+
+    /** Text that never belongs to an image or a document. Shorter marks appear by chance in compressed files. */
+    private const array SCRIPT_SIGNATURES = ['<?php', '<script language="php"', '__HALT_COMPILER'];
+
     private string $uploadDir;
     private string $tempDir;
     private int $maxFileSize;
@@ -29,6 +66,11 @@ final class BrowserUploadManager
     private bool $allowCancel;
     private bool $overwriteExisting;
     private bool $generateRandomNames;
+    private bool $strictMimeCheck;
+    private bool $safetyScan;
+    private int $scanChunkBytes;
+    private int $sessionTtl;
+    private int $maxOpenSessions;
 
     private \finfo $finfo;
 
@@ -42,7 +84,8 @@ final class BrowserUploadManager
         $this->uploadDir = \rtrim((string) ($config['upload_dir'] ?? ($runtimeRoot . '/tempUpload')), '/\\');
         $this->tempDir = \rtrim((string) ($config['temp_dir'] ?? ($runtimeRoot . '/temp')), '/\\');
 
-        $this->maxFileSize = \clamp((int) ($config['max_file_size'] ?? 50 * 1024 * 1024), 1, \PHP_INT_MAX);
+        $defaults = self::configuredDefaults();
+        $this->maxFileSize = \clamp((int) ($config['max_file_size'] ?? $defaults['maxSizeBytes'] ?? 50 * 1024 * 1024), 1, \PHP_INT_MAX);
         $this->maxTotalSize = \clamp((int) ($config['max_total_size'] ?? 200 * 1024 * 1024), 1, \PHP_INT_MAX);
 
         /** @var array<mixed, string> $rawExts */
@@ -65,10 +108,48 @@ final class BrowserUploadManager
         $this->overwriteExisting = (bool) ($config['overwrite_existing'] ?? false);
         $this->generateRandomNames = (bool) ($config['generate_random_names'] ?? true);
 
+        $this->strictMimeCheck = (bool) ($config['strict_mime_check'] ?? $defaults['strictMimeCheck'] ?? true);
+        $this->safetyScan = (bool) ($config['safety_scan'] ?? $defaults['safetyScan'] ?? true);
+        $this->scanChunkBytes = \clamp((int) ($config['scan_chunk_bytes'] ?? $defaults['streamChunkBytes'] ?? 65536), 4096, 8 * 1024 * 1024);
+        $this->sessionTtl = \clamp((int) ($config['session_ttl'] ?? 86400), 60, 30 * 86400);
+        $this->maxOpenSessions = \clamp((int) ($config['max_open_sessions'] ?? 500), 1, 100_000);
+
         $this->ensureDirectory($this->uploadDir);
         $this->ensureDirectory($this->tempDir);
 
         $this->finfo = new \finfo(\FILEINFO_MIME_TYPE);
+    }
+
+    /**
+     * Removes the paths of the server from a result, so it can be sent to the browser.
+     *
+     * @param array<string, mixed> $result
+     * @return array<string, mixed>
+     */
+    public static function withoutServerPaths(array $result): array
+    {
+        unset($result['path'], $result['final_path']);
+        foreach ($result as $key => $value) {
+            if (\is_array($value)) {
+                $result[$key] = self::withoutServerPaths($value);
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function configuredDefaults(): array
+    {
+        if (!isset(Atom::$app) || !isset(Atom::$app->config) || !Config::isLoaded('filesystem')) {
+            return [];
+        }
+
+        $config = Atom::$app->config->get('filesystem');
+
+        return \is_array($config) && \is_array($config['upload'] ?? null) ? $config['upload'] : [];
     }
 
     /**
@@ -155,7 +236,7 @@ final class BrowserUploadManager
             return $this->fail('Invalid file name.');
         }
 
-        if ($totalSize <= 0 || $totalChunks <= 0) {
+        if ($totalSize <= 0 || $totalChunks <= 0 || $totalChunks > $totalSize) {
             return $this->fail('Incorrect session parameters.');
         }
 
@@ -163,9 +244,22 @@ final class BrowserUploadManager
             return $this->fail('File exceeds maximum total size.');
         }
 
+        if ($totalSize > $this->maxFileSize) {
+            return $this->fail('The file exceeds the maximum size.');
+        }
+
+        if (\intdiv($totalSize - 1, $this->chunkSize) + 1 > $totalChunks) {
+            return $this->fail('Too few chunks for this file size.');
+        }
+
         $ext = \strtolower(\pathinfo($originalName, \PATHINFO_EXTENSION));
-        if ($this->allowedExtensions !== [] && !\in_array($ext, $this->allowedExtensions, true)) {
+        if (!$this->isExtensionAllowed($ext)) {
             return $this->fail('Illegal extension.');
+        }
+
+        $this->removeAbandonedSessions();
+        if (\count($this->sessionFiles()) >= $this->maxOpenSessions) {
+            return $this->fail('Too many unfinished uploads. Try again later.');
         }
 
         $uploadId = $this->generateUploadId();
@@ -179,6 +273,7 @@ final class BrowserUploadManager
             'total_chunks' => $totalChunks,
             'chunk_size' => $this->chunkSize,
             'received_chunks' => [],
+            'chunk_bytes' => [],
             'status' => 'uploading',
             'created_at' => $now,
             'updated_at' => $now,
@@ -205,12 +300,15 @@ final class BrowserUploadManager
         }
 
         if (!isset($files['file']['tmp_name']) || !\is_string($files['file']['tmp_name'])) {
-            return $this->fail('No Chanku data to save.');
+            return $this->fail('No chunk data to save.');
         }
 
         $tmpName = $files['file']['tmp_name'];
         if (!\is_file($tmpName)) {
             return $this->fail('Failed to read chunk data.');
+        }
+        if (\filesize($tmpName) > $this->chunkSize) {
+            return $this->fail('Chunk is larger than the allowed size.');
         }
 
         \set_error_handler(static fn(): bool => true);
@@ -252,8 +350,14 @@ final class BrowserUploadManager
             return $this->fail('Incorrect chunk number.');
         }
 
-        if (\strlen($chunkData) > $this->chunkSize && $chunkIndex < $totalChunks - 1) {
+        if (\strlen($chunkData) > $this->chunkSize) {
             return $this->fail('Chunk is larger than the allowed size.');
+        }
+
+        $chunkBytes = \is_array($session['chunk_bytes'] ?? null) ? $session['chunk_bytes'] : [];
+        $chunkBytes[$chunkIndex] = \strlen($chunkData);
+        if (\array_sum($chunkBytes) > (int) $session['total_size']) {
+            return $this->fail('More data was sent than declared.');
         }
 
         $chunkDir = $this->chunkDir($uploadId);
@@ -271,6 +375,7 @@ final class BrowserUploadManager
         }
 
         $session['received_chunks'] = $received;
+        $session['chunk_bytes'] = $chunkBytes;
         $session['updated_at'] = \time();
         $this->saveSession($uploadId, $session);
 
@@ -351,17 +456,18 @@ final class BrowserUploadManager
             return $this->fail('The file exceeds the maximum size.');
         }
 
+        if ($finalSize !== (int) $session['total_size']) {
+            $this->safeUnlink($mergedTemp);
+            return $this->fail('The file has a different size than declared.');
+        }
+
         $mime = $this->detectMime($mergedTemp);
         $ext = \strtolower((string) $session['ext']);
 
-        if ($this->allowedMimeTypes !== [] && !\in_array($mime, $this->allowedMimeTypes, true)) {
+        $refusal = $this->refusalOf($mergedTemp, $ext, $mime);
+        if ($refusal !== null) {
             $this->safeUnlink($mergedTemp);
-            return $this->fail('Illegal MIME type.');
-        }
-
-        if ($this->allowedExtensions !== [] && !\in_array($ext, $this->allowedExtensions, true)) {
-            $this->safeUnlink($mergedTemp);
-            return $this->fail('Illegal extension.');
+            return $this->fail($refusal);
         }
 
         $originalName = (string) $session['original_name'];
@@ -589,15 +695,12 @@ final class BrowserUploadManager
         }
 
         if ($size > $this->maxFileSize) {
-            return $this->fail('Plik przekracza maksymalny rozmiar.');
+            return $this->fail('The file exceeds the maximum size.');
         }
 
-        if ($this->allowedExtensions !== [] && !\in_array($ext, $this->allowedExtensions, true)) {
-            return $this->fail('Illegal extension.');
-        }
-
-        if ($this->allowedMimeTypes !== [] && !\in_array($mime, $this->allowedMimeTypes, true)) {
-            return $this->fail('Illegal MIME type.');
+        $refusal = $this->refusalOf($file['tmp_name'], $ext, $mime);
+        if ($refusal !== null) {
+            return $this->fail($refusal);
         }
 
         $target = $this->buildFinalPath($originalName);
@@ -651,18 +754,55 @@ final class BrowserUploadManager
         }
 
         $ext = \strtolower(\pathinfo($originalName, \PATHINFO_EXTENSION));
-        if ($this->allowedExtensions !== [] && !\in_array($ext, $this->allowedExtensions, true)) {
-            return $this->fail('Illegal extension.');
-        }
-
-        $mime = $this->detectMime($file['tmp_name']);
-        if ($this->allowedMimeTypes !== [] && !\in_array($mime, $this->allowedMimeTypes, true)) {
-            return $this->fail('Illegal MIME type.');
+        $refusal = $this->refusalOf($file['tmp_name'], $ext, $this->detectMime($file['tmp_name']));
+        if ($refusal !== null) {
+            return $this->fail($refusal);
         }
 
         $this->validateTitle((string) ($meta['title'] ?? \pathinfo($originalName, \PATHINFO_FILENAME)));
 
         return $this->ok([]);
+    }
+
+    private function isExtensionAllowed(string $extension): bool
+    {
+        return $this->allowedExtensions === []
+            ? !\in_array($extension, self::EXECUTABLE_EXTENSIONS, true)
+            : \in_array($extension, $this->allowedExtensions, true);
+    }
+
+    /**
+     * Explains why the file must not be stored, or returns `null` when it is acceptable.
+     */
+    private function refusalOf(string $path, string $extension, string $mime): ?string
+    {
+        if (!$this->isExtensionAllowed($extension)) {
+            return 'Illegal extension.';
+        }
+
+        if ($this->allowedMimeTypes !== [] && !\in_array($mime, $this->allowedMimeTypes, true)) {
+            return 'Illegal MIME type.';
+        }
+
+        if (\in_array($extension, self::EXECUTABLE_EXTENSIONS, true)) {
+            return null; // The application asked for this type by name.
+        }
+
+        $expected = self::MIME_OF_EXTENSION[$extension] ?? null;
+        $isDisguised = \in_array($mime, self::SCRIPT_MIME_TYPES, true) || ($expected !== null && !\in_array($mime, $expected, true));
+        if ($this->strictMimeCheck && $isDisguised) {
+            return 'The content of the file does not match its extension.';
+        }
+
+        return $this->safetyScan && $this->containsScript($path) ? 'The file contains program code.' : null;
+    }
+
+    private function containsScript(string $path): bool
+    {
+        $scanner = new FileSafetyScanner(['signatures' => self::SCRIPT_SIGNATURES, 'chunkSize' => $this->scanChunkBytes]);
+        $scanner->isFileSafe($path);
+
+        return $scanner->getFindings() !== [];
     }
 
     private function validateTitle(string $title): string
@@ -729,14 +869,13 @@ final class BrowserUploadManager
             $safe = 'file';
         }
 
+        $ext = \pathinfo($safe, \PATHINFO_EXTENSION);
+        $base = $this->withoutInnerExtensions(\pathinfo($safe, \PATHINFO_FILENAME));
         if ($this->generateRandomNames) {
-            $ext = \pathinfo($safe, \PATHINFO_EXTENSION);
-            $base = \pathinfo($safe, \PATHINFO_FILENAME);
-            $rand = \bin2hex(\random_bytes(8));
-            $safe = $base . '_' . $rand . ($ext !== '' ? '.' . $ext : '');
+            $base .= '_' . \bin2hex(\random_bytes(8));
         }
 
-        return $this->uploadDir . '/' . $safe;
+        return $this->uploadDir . '/' . $base . ($ext !== '' ? '.' . $ext : '');
     }
 
     private function buildUniqueFinalPath(string $originalName): string
@@ -747,10 +886,60 @@ final class BrowserUploadManager
         }
 
         $ext = \pathinfo($safe, \PATHINFO_EXTENSION);
-        $base = \pathinfo($safe, \PATHINFO_FILENAME);
+        $base = $this->withoutInnerExtensions(\pathinfo($safe, \PATHINFO_FILENAME));
         $rand = \bin2hex(\random_bytes(6));
 
         return $this->uploadDir . '/' . $base . '_' . $rand . ($ext !== '' ? '.' . $ext : '');
+    }
+
+    /**
+     * Some servers run `photo.php.jpg` as PHP, because they look at every extension of the name.
+     */
+    private function withoutInnerExtensions(string $baseName): string
+    {
+        $parts = \explode('.', $baseName);
+        $safe = (string) \array_shift($parts);
+        foreach ($parts as $part) {
+            $safe .= (\in_array(\strtolower($part), self::EXECUTABLE_EXTENSIONS, true) ? '_' : '.') . $part;
+        }
+
+        return $safe;
+    }
+
+    /**
+     * Deletes uploads that nobody finished within `session_ttl` seconds. Runs by itself before every new upload.
+     */
+    public function removeAbandonedSessions(): int
+    {
+        $removed = 0;
+        $oldest = \time() - $this->sessionTtl;
+        foreach ($this->sessionFiles() as $file) {
+            $modified = \is_file($file) ? \filemtime($file) : false;
+            if ($modified === false || $modified >= $oldest) {
+                continue;
+            }
+
+            $uploadId = \basename($file, '.json');
+            $this->deleteChunkFiles($uploadId);
+            $this->safeUnlink($this->tempDir . '/' . $uploadId . '.merged.tmp');
+            $this->safeUnlink($file);
+            $removed++;
+        }
+
+        return $removed;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function sessionFiles(): array
+    {
+        $files = \glob($this->tempDir . '/*.json') ?: [];
+
+        return \array_values(\array_filter(
+            $files,
+            static fn(string $file): bool => \preg_match('/^[a-f0-9]{32}\.json$/', \basename($file)) === 1,
+        ));
     }
 
     private function generateUploadId(): string

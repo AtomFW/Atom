@@ -8,6 +8,7 @@ use Atom\Atom;
 use Atom\Filter\InputFilter;
 use Atom\Filter\TypeCaster;
 use Atom\Model;
+use Atom\Modules\AccessGuard\ClientFingerprint;
 use SortDirection;
 
 /**
@@ -18,6 +19,9 @@ use SortDirection;
  */
 class Request
 {
+    /** @var list<string> Addresses and CIDR ranges of the reverse proxies whose `X-Forwarded-*` headers are believed */
+    private static array $trustedProxies = [];
+
     /** @var array<string, mixed> */
     private array $routeParams = [];
 
@@ -39,6 +43,20 @@ class Request
         private readonly array $rawFields = ['password', 'passwordConfirm', 'currentPassword', 'token', 'secret'],
         private readonly ?array $files = null,
     ) {}
+
+    /**
+     * Sets the reverse proxies that may describe the original client. Headers sent by anyone else are ignored.
+     *
+     * @param string|array<string> $proxies Comma-separated text or a list of IP addresses and CIDR ranges
+     */
+    public static function setTrustedProxies(string|array $proxies): void
+    {
+        $list = \is_string($proxies) ? \explode(',', $proxies) : $proxies;
+        self::$trustedProxies = \array_values(\array_filter(
+            \array_map(\trim(...), $list),
+            static fn(string $proxy): bool => $proxy !== '',
+        ));
+    }
 
     /**
      * Creates an isolated stateless Request instance from explicit arrays (ideal for OpenSwoole / Swoole HTTP Server).
@@ -151,6 +169,9 @@ class Request
         return $scheme . '://' . $safeHost . $this->getUrl() . ($qs !== '' ? '?' . $qs : '');
     }
 
+    /**
+     * Tells whether the client uses HTTPS. `X-Forwarded-Proto` counts only when a trusted proxy sent the request.
+     */
     public function isSecure(): bool
     {
         $server = $this->server ?? $_SERVER;
@@ -164,7 +185,7 @@ class Request
         }
 
         $forwardedProto = \strtolower((string) ($this->getHeader('X-Forwarded-Proto') ?? ''));
-        return $forwardedProto === 'https';
+        return $forwardedProto === 'https' && $this->isFromTrustedProxy();
     }
 
     public function isGet(): bool
@@ -437,6 +458,38 @@ class Request
     }
 
     /**
+     * Returns the real size of the body, also when the client declared a smaller one or none at all (chunked transfer).
+     * Reading stops just above `$limit`, so an oversized body does not have to be read whole.
+     */
+    public function measureBody(int $limit): int
+    {
+        $declared = $this->getContentLength();
+        if ($this->rawBody !== null) {
+            return \max($declared, \strlen($this->rawBody));
+        }
+        if ($declared > 0 || $this->server !== null || $this->getHeader('Transfer-Encoding') === null) {
+            return $declared;
+        }
+
+        $body = \fopen('php://input', 'rb');
+        if ($body === false) {
+            return $declared;
+        }
+
+        $length = 0;
+        while ($length <= $limit && !\feof($body)) {
+            $chunk = \fread($body, 65_536);
+            if ($chunk === false || $chunk === '') {
+                break;
+            }
+            $length += \strlen($chunk);
+        }
+        \fclose($body);
+
+        return $length;
+    }
+
+    /**
      * @return array<string, mixed>
      */
     public function getQueryParams(): array
@@ -667,6 +720,7 @@ class Request
 
     /**
      * Automatically filters and casts request data directly into a typed Model instance.
+     * Only the fields allowed by `Model::fillable()` are set.
      *
      * @template T of Model
      * @param T $model
@@ -674,7 +728,7 @@ class Request
      */
     public function fillModel(Model $model): Model
     {
-        TypeCaster::populateFromForm($model, $this->getBody());
+        TypeCaster::populateFromForm($model, $model->onlyFillable($this->getBody()));
         return $model;
     }
 
@@ -765,24 +819,59 @@ class Request
     }
 
     /**
-     * Returns the client IP address from isolated request context (optionally honoring `X-Forwarded-For` when `$trustProxy` is true).
+     * Returns the address that opened the connection. With `$trustProxy` the client named in `X-Forwarded-For`
+     * is returned instead, but only when the request came from a trusted proxy (see `setTrustedProxies()`).
      */
     public function getClientIp(string $default = '127.0.0.1', bool $trustProxy = false): string
     {
-        if ($trustProxy) {
-            $xff = $this->getHeader('X-Forwarded-For');
-            if ($xff !== null && $xff !== '') {
-                $firstIp = \trim(\explode(',', $xff, 2)[0]);
-                if (\filter_var($firstIp, \FILTER_VALIDATE_IP) !== false) {
-                    return $firstIp;
-                }
+        $server = $this->server ?? $_SERVER;
+        $remote = $server['REMOTE_ADDR'] ?? null;
+        if (!\is_string($remote) || $remote === '') {
+            return $default;
+        }
+        if (!$trustProxy || !self::isTrustedProxy($remote)) {
+            return $remote;
+        }
+
+        // Every proxy appends the address it saw, so the list is reliable only from its end up to the first stranger.
+        $ip = $remote;
+        foreach (\array_reverse(\explode(',', $this->getHeader('X-Forwarded-For') ?? '')) as $entry) {
+            $candidate = \trim($entry);
+            if (\filter_var($candidate, \FILTER_VALIDATE_IP) === false) {
+                break;
+            }
+
+            $ip = $candidate;
+            if (!self::isTrustedProxy($ip)) {
+                break;
             }
         }
 
-        $server = $this->server ?? $_SERVER;
-        $remote = $server['REMOTE_ADDR'] ?? null;
+        return $ip;
+    }
 
-        return \is_string($remote) && $remote !== '' ? $remote : $default;
+    /**
+     * Tells whether the connection was opened by a proxy from `setTrustedProxies()`, so its headers may be believed.
+     */
+    public function isFromTrustedProxy(): bool
+    {
+        return self::isTrustedProxy($this->getClientIp(''));
+    }
+
+    /**
+     * Tells that a proxy missing in `setTrustedProxies()` sent the request, so the address of the client is unknown.
+     */
+    public function isForwardedByUnknownProxy(): bool
+    {
+        return !$this->isFromTrustedProxy() && \array_any(
+            ['X-Forwarded-For', 'Forwarded', 'X-Real-IP', 'CF-Connecting-IP'],
+            fn(string $name): bool => $this->getHeader($name) !== null,
+        );
+    }
+
+    private static function isTrustedProxy(string $ip): bool
+    {
+        return \array_any(self::$trustedProxies, static fn(string $proxy): bool => ClientFingerprint::ipMatchesRule($ip, $proxy));
     }
 
     /**

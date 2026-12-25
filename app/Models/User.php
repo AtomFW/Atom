@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace App\Models;
 
 use Atom\Atom;
+use Atom\Modules\UserAuth\UserAuth;
 use Atom\Modules\UserAuth\UserModel;
 use Atom\Structure\Cast;
 
 final class User extends UserModel
 {
+    /** Inactive, suspended, temporarily banned, permanently banned (`status_id` in the `allowed_values` table) */
+    private const array BLOCKED_STATUSES = [71, 72, 73, 74];
+
     public int $id = 0;
     public int $isOnline = 1;
     public string $username = '';
@@ -20,7 +24,7 @@ final class User extends UserModel
     public string $language = 'pl';
     public int $accountTypeId = 14;
     public int $roleId = 65;
-    public int $statusId = 65;
+    public int $statusId = 70;
     public int $avatarUri = 65;
     public int $registrationIpId = 1;
     public int $lastLoginIpId = 1;
@@ -145,7 +149,7 @@ final class User extends UserModel
     #[\Override]
     public function save(): bool
     {
-        $this->password = \password_hash($this->password, \PASSWORD_DEFAULT);
+        $this->password = new UserAuth()->hashPassword($this->password, UserAuth::configuredHashing());
 
         $nowSql = Atom::$app->datetime->now()->toSQL();
         $this->createdAt = $nowSql;
@@ -154,6 +158,12 @@ final class User extends UserModel
         $this->lastLoginAt = $nowSql;
 
         return parent::save();
+    }
+
+    #[\Override]
+    public function isAllowedToSignIn(): bool
+    {
+        return !\in_array($this->statusId, self::BLOCKED_STATUSES, true);
     }
 
     #[\Override]

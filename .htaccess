@@ -1,0 +1,26 @@
+# Only public/ and static files may be downloaded. Everything else in this directory (.env, runtime/, config/, vendor/,
+# atom.php, cron.php) belongs to the server. The best setup is to point DocumentRoot at public/, see README.md.
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # The address of the project itself leads to the application.
+    RewriteCond %{REQUEST_URI} ^(.*/)$
+    RewriteRule ^$ %1public/ [R=302,L]
+
+    # Files that a server could run are never served from outside public/.
+    RewriteRule ^(?!public/).*\.(?:php\d*|phtml|phar|pht|phps|inc|cgi|pl|py|sh|aspx?|jspx?)(?:$|[./]) - [F,NC,L]
+
+    RewriteRule ^public(?:/|$) - [L]
+    RewriteRule ^resources/(?:css|js|font|image|movie|sound|svg)/ - [L]
+    RewriteRule ^storage/(?:assets|public)/ - [L]
+    RewriteRule ^\.well-known/ - [L]
+    RewriteRule ^(?:favicon\.ico|robots\.txt|sitemap\.xml)$ - [L]
+
+    RewriteRule ^ - [F]
+</IfModule>
+
+<IfModule !mod_rewrite.c>
+    Require all denied
+</IfModule>

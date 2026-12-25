@@ -6,6 +6,7 @@ namespace Atom\Modules\LogStream;
 
 use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
+use Atom\Security\ReplayGuard;
 use InvalidArgumentException;
 use Random\Engine\Secure;
 use Random\Randomizer;
@@ -38,15 +39,8 @@ final class LogStreamAuth
     private string $aeadEncryptionKey;
     private bool $hasHmacKey;
     private Duration $replayWindow;
-    private int $maxSeenNonces;
+    private ReplayGuard $replayGuard;
     private Randomizer $randomizer;
-
-    /**
-     * Bounded anti-replay nonce map (`nonceKey => unixTimestamp`).
-     *
-     * @var array<string, int>
-     */
-    private array $seenNonces = [];
 
     public function __construct(
         string $authMode = 'auto',
@@ -56,6 +50,7 @@ final class LogStreamAuth
         string $cryptoKey = '',
         ?Duration $replayWindow = null,
         int $maxSeenNonces = 4096,
+        ?ReplayGuard $replayGuard = null,
     ) {
         $normalizedMode = \strtolower(\trim($authMode));
         $this->authMode = \in_array($normalizedMode, ['auto', 'ed25519', 'hmac'], true) ? $normalizedMode : 'auto';
@@ -67,7 +62,7 @@ final class LogStreamAuth
         $this->hmacSigningKey = \hash_hkdf('sha256', $seed, 32, 'atom-logstream-auth|' . $this->keyId);
         $this->aeadEncryptionKey = \hash_hkdf('sha256', $seed, 32, 'atom-logstream-aead|' . $this->keyId);
         $this->replayWindow = $replayWindow ?? Duration::fromSeconds(60);
-        $this->maxSeenNonces = \clamp($maxSeenNonces, 64, 65_536);
+        $this->replayGuard = $replayGuard ?? new ReplayGuard(maxInMemory: \clamp($maxSeenNonces, 64, 65_536));
         $this->randomizer = new Randomizer(new Secure());
     }
 
@@ -216,11 +211,6 @@ final class LogStreamAuth
             throw new ForbiddenException('LogStream request signature timestamp expired outside allowed replay window.');
         }
 
-        $nonceKey = $providedKeyId . ':' . $nonce;
-        if (isset($this->seenNonces[$nonceKey])) {
-            throw new ForbiddenException('Duplicate LogStream request nonce rejected (replay protection).');
-        }
-
         $path = $request->getUrl();
         $serverParams = $request->getServerParams();
         $rawQuery = (string) ($serverParams['QUERY_STRING'] ?? '');
@@ -236,13 +226,9 @@ final class LogStreamAuth
             throw new ForbiddenException('LogStream cryptographic signature verification failed.');
         }
 
-        if (\count($this->seenNonces) >= $this->maxSeenNonces) {
-            $oldest = \array_key_first($this->seenNonces);
-            if (\is_string($oldest)) {
-                unset($this->seenNonces[$oldest]);
-            }
+        if (!$this->replayGuard->accept($providedKeyId . ':' . $nonce, (int) $this->replayWindow->seconds)) {
+            throw new ForbiddenException('Duplicate LogStream request nonce rejected (replay protection).');
         }
-        $this->seenNonces[$nonceKey] = $ts;
     }
 
     /**

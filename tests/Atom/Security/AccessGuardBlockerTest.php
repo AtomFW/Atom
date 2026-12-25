@@ -122,6 +122,33 @@ final class AccessGuardBlockerTest extends TestCase
         }
     }
 
+    public function testClientCannotChooseItsCountryOrFingerprint(): void
+    {
+        $guard = new AccessGuard(['on' => true, 'enforceInCli' => true, 'allowedCountries' => 'PL', 'blockedCountries' => 'KP']);
+        $visit = static fn(array $headers): Request => Request::fromRequest('GET', '/', headers: $headers, serverParams: ['REMOTE_ADDR' => '198.51.100.10']);
+        $polish = $visit(['CF-IPCountry' => 'PL', 'X-Client-Fingerprint' => 'someone-else']);
+
+        try {
+            self::assertSame('country_unknown_under_allowlist', $guard->inspect($polish)->reason);
+            self::assertNotSame('someone-else', $guard->fingerprintForRequest($polish));
+
+            Request::setTrustedProxies('198.51.100.0/24');
+            self::assertFalse($guard->inspect($polish)->blocked);
+            self::assertSame('someone-else', $guard->fingerprintForRequest($polish));
+        } finally {
+            Request::setTrustedProxies('');
+        }
+
+        $local = Request::fromRequest('GET', '/', serverParams: ['REMOTE_ADDR' => '127.0.0.1']);
+        $proxied = Request::fromRequest('GET', '/', headers: ['X-Forwarded-For' => '203.0.113.5'], serverParams: ['REMOTE_ADDR' => '127.0.0.1']);
+        self::assertFalse($guard->inspect($local)->blocked);
+        self::assertSame('country_unknown_under_allowlist', $guard->inspect($proxied)->reason);
+
+        $withoutAllowlist = new AccessGuard(['on' => true, 'enforceInCli' => true, 'blockedCountries' => 'KP']);
+        self::assertSame('blocked_country', $withoutAllowlist->inspect($visit(['CF-IPCountry' => 'KP']))->reason);
+        self::assertFalse($withoutAllowlist->inspect($polish)->blocked);
+    }
+
     public function testStrictCountryAllowlistAndSqlDatabaseMigrationsAndBans(): void
     {
         $pdo = new PDO('sqlite::memory:');
@@ -142,11 +169,11 @@ final class AccessGuardBlockerTest extends TestCase
         ], db: $db);
 
         // Country outside strict allowlist (`US`) -> blocked
-        $usReq = Request::fromRequest('GET', '/', headers: ['CF-IPCountry' => 'US'], serverParams: ['REMOTE_ADDR' => '198.51.100.10']);
+        $usReq = Request::fromRequest('GET', '/', serverParams: ['REMOTE_ADDR' => '198.51.100.10', 'GEOIP_COUNTRY_CODE' => 'US']);
         self::assertSame('country_not_in_allowlist', $guard->inspect($usReq)->reason);
 
         // Country in allowlist (`PL`), then banned persistently via SQL
-        $plReq = Request::fromRequest('GET', '/', headers: ['CF-IPCountry' => 'PL'], serverParams: ['REMOTE_ADDR' => '198.51.100.55']);
+        $plReq = Request::fromRequest('GET', '/', serverParams: ['REMOTE_ADDR' => '198.51.100.55', 'GEOIP_COUNTRY_CODE' => 'PL']);
         self::assertFalse($guard->inspect($plReq)->blocked);
 
         // Insert SQL rule directly and verify fresh guard catches it from DB

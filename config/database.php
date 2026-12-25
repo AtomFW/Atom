@@ -30,23 +30,28 @@ return [
      */
     'wrapperClass' => (string) env('DB_WRAPPER_CLASS', \Atom\DataBase\Database::class),
 
+    /**
+     * Name of the driver block from `choices` used by the application.
+     *
+     * Core tables, migrations and queries are written once and run on every listed database.
+     * Each driver needs its PHP extension (`pdo_mysql`, `pdo_sqlite`, `pdo_pgsql`, `pdo_sqlsrv`).
+     *
+     * Defaults to 'mysql'.
+     *
+     * @var 'mysql'|'sqlite'|'pgsql'|'sqlsrv'|'clusterRemote'
+     */
     'default' => env('DB_DRIVER', 'mysql'),
 
     /**
      * The choices of database drivers that the application can use.
      *
-     * This is a list of database drivers that the application can use.
      * Each driver has its own configuration options.
-     * 
-     * supported drivers: mysql, sqlite (future)
      *
-     * @var array
+     * @var array<string, array<string, mixed>>
      */
     'choices' => [
         /**
-         * The MySQL database driver.
-         *
-         * This is the configuration for the MySQL database driver.
+         * The MySQL database driver, used for MariaDB as well (the server type is recognised from its version).
          *
          * @var array
          */
@@ -77,8 +82,10 @@ return [
                 PDO::ATTR_TIMEOUT            => (int) env('DB_TIMEOUT', 5),
                 // Exception mode
                 // PDO::ERRMODE_EXCEPTION       => env('DB_ERRMODE_EXCEPTION', false),
+            ] + (\class_exists(Mysql::class) ? [
+                // Dates are stored in UTC, so the session always works in this time zone
                 Mysql::ATTR_INIT_COMMAND => 'SET NAMES '. env('DB_CHARSET', 'utf8mb4') .', time_zone = \'+00:00\'',
-            ],
+            ] : []),
 
             // Additional settings (e.g. for migration or cache)
             'engine'    => 'InnoDB',
@@ -101,21 +108,64 @@ return [
                 'heartbeatIntervalSeconds' => (int) env('DB_POOL_HEARTBEAT_SECONDS', 30),
             ],
         ],
+        /**
+         * The SQLite database driver (`DB_DRIVER=sqlite`): the whole database is one file, no server is needed.
+         *
+         * @var array<string, mixed>
+         */
         'sqlite' => [
-            // 'dsn'      => 'sqlite:'. env('DB_PATH', database_path('database.sqlite')),
-            // 'driver'   => 'sqlite',
-            // 'path'     => env('DB_PATH', database_path('database.sqlite')),
+            // Keep the file outside `public/`; it is created by the first connection
+            'dsn'      => 'sqlite:' . env('DB_PATH', \dirname(__DIR__) . '/storage/private/database.sqlite'),
+            'driver'   => 'sqlite',
+            'prefix'   => env('DB_PREFIX', ''),
+            'options'  => [
+                PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                PDO::ATTR_STRINGIFY_FETCHES  => false,
+                // Seconds to wait until another process finishes writing
+                PDO::ATTR_TIMEOUT            => (int) env('DB_TIMEOUT', 5),
+            ],
+        ],
 
-            // // Opcje specyficzne dla PDO (Przyszłościowe)
-            // 'options'  => [
-            //     PDO::ATTR_ERRMODE            => env('DB_ERRMODE', PDO::ERRMODE_EXCEPTION),
-            //     PDO::ATTR_DEFAULT_FETCH_MODE => env('DB_DEFAULT_FETCH_MODE', PDO::FETCH_ASSOC),
-            //     PDO::ATTR_EMULATE_PREPARES   => env('DB_EMULATE_PREPARES', false),
-            //     PDO::ATTR_PERSISTENT         => env('DB_PERSISTENT', false),
-            // ],
+        /**
+         * The PostgreSQL database driver (`DB_DRIVER=pgsql`).
+         *
+         * Dates are stored in UTC, so the session always works in this time zone.
+         *
+         * @var array<string, mixed>
+         */
+        'pgsql' => [
+            'dsn'      => 'pgsql:host=' . env('DB_HOST', '127.0.0.1') . ';port=' . env('DB_PORT', 5432) . ';dbname=' . env('DB_DATABASE', 'atom')
+                . ";client_encoding=UTF8;options='-c TimeZone=UTC'",
+            'driver'   => 'pgsql',
+            'user'     => env('DB_USERNAME', 'postgres'),
+            'password' => env('DB_PASSWORD', ''),
+            'prefix'   => env('DB_PREFIX', ''),
+            'options'  => [
+                PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                PDO::ATTR_EMULATE_PREPARES   => false,
+                PDO::ATTR_PERSISTENT         => (bool) env('DB_PERSISTENT', false),
+                PDO::ATTR_TIMEOUT            => (int) env('DB_TIMEOUT', 5),
+            ],
+        ],
 
-            // 'cluster'   => env('DB_CLUSTER', false),
-            // 'atom_replication' => env('DB_ATOM_REPLICATION', false),
+        /**
+         * The Microsoft SQL Server database driver (`DB_DRIVER=sqlsrv`).
+         *
+         * @var array<string, mixed>
+         */
+        'sqlsrv' => [
+            'dsn'      => 'sqlsrv:Server=' . env('DB_HOST', '127.0.0.1') . ',' . env('DB_PORT', 1433) . ';Database=' . env('DB_DATABASE', 'Atom')
+                . ';LoginTimeout=' . (int) env('DB_TIMEOUT', 5),
+            'driver'   => 'sqlsrv',
+            'user'     => env('DB_USERNAME', 'sa'),
+            'password' => env('DB_PASSWORD', ''),
+            'prefix'   => env('DB_PREFIX', ''),
+            'options'  => [
+                PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            ],
         ],
 
         /**
@@ -164,13 +214,13 @@ return [
     ],
 
     /**
-     * Configuration for core and application SQL migrations.
+     * Configuration for core and application migrations.
      *
      * @var array
      */
     'migrations' => [
         /**
-         * Automatically execute pending SQL migrations during kernel startup.
+         * Automatically execute pending migrations during kernel startup.
          *
          * Disabled by default (`false`). Ignored when `noDB` or `microservice` mode is active.
          *
@@ -193,7 +243,7 @@ return [
         'update_timestamp' => true,
 
         /**
-         * Directory containing Atom's internal core SQL migration files (`at0001_*.sql`).
+         * Directory containing Atom's internal core migration files (`at0001_*.schema.php`).
          *
          * @var string
          */

@@ -7,6 +7,9 @@ namespace Tests\Atom\DataBase;
 use Atom\Atom;
 use Atom\DataBase\Database;
 use Atom\DataBase\Migrations;
+use Atom\DataBase\Schema\SchemaBuilder;
+use Atom\DataBase\Schema\SchemaInspectorInterface;
+use Atom\DataBase\Schema\SchemaMigrationLoader;
 use Atom\DataBase\SqlMigrationExecutor;
 use Atom\DateTime\DateTime;
 use PDO;
@@ -18,62 +21,56 @@ use ReflectionClass;
 use RuntimeException;
 
 /**
- * Lightweight PDOstatement double for deterministic MySQL `information_schema` & `GET_LOCK` pre-flight testing.
+ * Statement of the MySQL double below: answers `GET_LOCK` / `RELEASE_LOCK` with 1 and reports the lock name.
  */
-final class MysqlPreFlightStubStatement extends PDOStatement
+final class MysqlLockStubStatement extends PDOStatement
 {
-    /** @var list<mixed> */
-    private array $results = [];
-    private int $cursor = 0;
+    /** @var array<int|string, mixed> */
+    private array $bound = [];
 
-    /** @var (callable(array<int|string, mixed>): list<mixed>)|null */
-    private mixed $resolver = null;
+    /** @var (\Closure(string): void) */
+    private \Closure $onExecute;
 
     /**
-     * @param (callable(array<int|string, mixed>): list<mixed>) $resolver
+     * @param \Closure(string): void $onExecute
      */
-    public static function withResolver(callable $resolver): self
+    public static function reportingTo(\Closure $onExecute): self
     {
         /** @var self $instance */
         $instance = (new ReflectionClass(self::class))->newInstanceWithoutConstructor();
-        $instance->resolver = $resolver;
+        $instance->onExecute = $onExecute;
         return $instance;
     }
 
-    /**
-     * @param array<int|string, mixed>|null $params
-     */
     #[\Override]
-    public function execute(?array $params = null): bool
+    public function bindValue(int|string $param, mixed $value, int $type = PDO::PARAM_STR): bool
     {
-        $this->cursor = 0;
-        $resolver = $this->resolver;
-        $this->results = $resolver !== null ? $resolver($params ?? []) : [];
+        $this->bound[$param] = $value;
         return true;
     }
 
     #[\Override]
-    public function fetchColumn(int $column = 0): mixed
+    public function execute(?array $params = null): bool
     {
-        if (!\array_key_exists($this->cursor, $this->results)) {
-            return false;
-        }
+        ($this->onExecute)((string) ($this->bound[1] ?? ''));
+        return true;
+    }
 
-        $val = $this->results[$this->cursor];
-        $this->cursor++;
-        return $val;
+    #[\Override]
+    public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
+    {
+        return [1];
     }
 
     #[\Override]
     public function closeCursor(): bool
     {
-        $this->cursor = 0;
         return true;
     }
 }
 
 /**
- * Lightweight MySQL-driver PDO double recording executed DDL/DML and answering `information_schema` checks.
+ * MySQL-driver PDO double that records executed statements and lock calls.
  */
 final class MysqlRecordingFakePdo extends PDO
 {
@@ -83,31 +80,22 @@ final class MysqlRecordingFakePdo extends PDO
     /** @var list<string> */
     public array $lockCalls = [];
 
-    /**
-     * @param array<string, true> $existingTables
-     * @param array<string, array<string, true>> $existingColumns
-     * @param array<string, array<string, true>> $existingIndexes
-     * @param array<string, array<string, true>> $existingForeignKeys
-     * @param array<string, true> $existingFkRelations
-     * @param array<string, true> $tablesWithOrphans
-     */
-    public function __construct(
-        private readonly array $existingTables = [],
-        private readonly array $existingColumns = [],
-        private readonly array $existingIndexes = [],
-        private readonly array $existingForeignKeys = [],
-        private readonly array $existingFkRelations = [],
-        private readonly array $tablesWithOrphans = [],
-    ) {}
+    public function __construct() {}
 
     #[\Override]
     public function getAttribute(int $attribute): mixed
     {
-        if ($attribute === PDO::ATTR_DRIVER_NAME) {
-            return 'mysql';
-        }
+        return match ($attribute) {
+            PDO::ATTR_DRIVER_NAME => 'mysql',
+            PDO::ATTR_SERVER_VERSION => '8.4.3',
+            default => null,
+        };
+    }
 
-        return null;
+    #[\Override]
+    public function setAttribute(int $attribute, mixed $value): bool
+    {
+        return true;
     }
 
     #[\Override]
@@ -123,76 +111,74 @@ final class MysqlRecordingFakePdo extends PDO
     #[\Override]
     public function prepare(string $query, array $options = []): PDOStatement|false
     {
-        if (\str_contains($query, 'GET_LOCK')) {
-            return MysqlPreFlightStubStatement::withResolver(function (array $params): array {
-                $this->lockCalls[] = 'GET_LOCK:' . (string) ($params['lock_name'] ?? '');
-                return [1];
-            });
-        }
+        $function = \str_contains($query, 'GET_LOCK') ? 'GET_LOCK' : 'RELEASE_LOCK';
 
-        if (\str_contains($query, 'RELEASE_LOCK')) {
-            return MysqlPreFlightStubStatement::withResolver(function (array $params): array {
-                $this->lockCalls[] = 'RELEASE_LOCK:' . (string) ($params['lock_name'] ?? '');
-                return [1];
-            });
-        }
+        return MysqlLockStubStatement::reportingTo(function (string $name) use ($function): void {
+            $this->lockCalls[] = $function . ':' . $name;
+        });
+    }
+}
 
-        if (\str_contains($query, 'information_schema.TABLES')) {
-            return MysqlPreFlightStubStatement::withResolver(function (array $params): array {
-                $tbl = (string) ($params['table'] ?? '');
-                return [isset($this->existingTables[$tbl]) ? 1 : 0];
-            });
-        }
+/**
+ * Describes a database that already has some tables, columns, indexes and relations.
+ */
+final readonly class FakeSchemaInspector implements SchemaInspectorInterface
+{
+    /**
+     * @param list<string> $tables
+     * @param array<string, list<string>> $columns
+     * @param array<string, list<string>> $indexes
+     * @param array<string, list<string>> $foreignKeys
+     * @param list<string> $tablesWithOrphans
+     */
+    public function __construct(
+        private array $tables,
+        private array $columns,
+        private array $indexes,
+        private array $foreignKeys,
+        private array $tablesWithOrphans,
+    ) {}
 
-        if (\str_contains($query, 'information_schema.COLUMNS')) {
-            return MysqlPreFlightStubStatement::withResolver(function (array $params): array {
-                $tbl = (string) ($params['table'] ?? '');
-                $col = (string) ($params['column'] ?? '');
-                return [isset($this->existingColumns[$tbl][$col]) ? 1 : 0];
-            });
-        }
+    #[\Override]
+    public function tableExists(string $table): bool
+    {
+        return \in_array($table, $this->tables, true);
+    }
 
-        if (\str_contains($query, 'information_schema.STATISTICS')) {
-            return MysqlPreFlightStubStatement::withResolver(function (array $params): array {
-                $tbl = (string) ($params['table'] ?? '');
-                $idx = (string) ($params['idx'] ?? '');
-                return [isset($this->existingIndexes[$tbl][$idx]) ? 1 : 0];
-            });
-        }
+    #[\Override]
+    public function columnExists(string $table, string $column): bool
+    {
+        return \in_array($column, $this->columns[$table] ?? [], true);
+    }
 
-        if (\str_contains($query, 'information_schema.KEY_COLUMN_USAGE')) {
-            if (\str_contains($query, 'CONSTRAINT_NAME = :constraint_name')) {
-                return MysqlPreFlightStubStatement::withResolver(function (array $params): array {
-                    $tbl = (string) ($params['table'] ?? '');
-                    $fk = (string) ($params['constraint_name'] ?? '');
-                    return [isset($this->existingForeignKeys[$tbl][$fk]) ? 1 : 0];
-                });
-            }
+    #[\Override]
+    public function indexExists(string $table, string $index): bool
+    {
+        return \in_array($index, $this->indexes[$table] ?? [], true);
+    }
 
-            return MysqlPreFlightStubStatement::withResolver(function (array $params): array {
-                $relKey = \sprintf(
-                    '%s.%s->%s.%s',
-                    (string) ($params['table'] ?? ''),
-                    (string) ($params['column'] ?? ''),
-                    (string) ($params['ref_table'] ?? ''),
-                    (string) ($params['ref_column'] ?? ''),
-                );
-                return [isset($this->existingFkRelations[$relKey]) ? 1 : 0];
-            });
-        }
+    #[\Override]
+    public function foreignKeyExists(string $table, string $constraint): bool
+    {
+        return \in_array($constraint, $this->foreignKeys[$table] ?? [], true);
+    }
 
-        if (\str_contains($query, 'LEFT JOIN')) {
-            return MysqlPreFlightStubStatement::withResolver(function () use ($query): array {
-                foreach (\array_keys($this->tablesWithOrphans) as $orphanTable) {
-                    if (\str_contains($query, "`{$orphanTable}`")) {
-                        return [1];
-                    }
-                }
-                return [];
-            });
-        }
+    #[\Override]
+    public function relationExists(string $table, string $column, string $referencedTable, string $referencedColumn): bool
+    {
+        return false;
+    }
 
-        return MysqlPreFlightStubStatement::withResolver(static fn(): array => []);
+    #[\Override]
+    public function hasOrphans(string $table, string $column, string $referencedTable, string $referencedColumn): bool
+    {
+        return \in_array($table, $this->tablesWithOrphans, true);
+    }
+
+    #[\Override]
+    public function hasDuplicates(string $table, array $columns): bool
+    {
+        return false;
     }
 }
 
@@ -356,12 +342,10 @@ final class MigrationsTest extends TestCase
         $migrations = new Migrations($this->db, $this->datetime);
         $migrations->config['prefix'] = 'storage_';
 
-        $coreCatalog = $migrations->discoverMigrationsInDirectory($migrations->coreMigrationsDir());
-        $executor = new SqlMigrationExecutor($this->pdo);
+        $schema = SchemaBuilder::forDatabase($this->db->withPrefix('storage_'));
 
         foreach (['at0001_create_servers', 'at0002_create_allowed_values', 'at0003_create_connections', 'at0004_create_connections_banned', 'at0005_create_system_events', 'at0006_keys_servers'] as $preMigration) {
-            $sql = $migrations->adaptMigration((string) $coreCatalog[$preMigration]['upSql']);
-            $executor->executeBatch($sql);
+            SchemaMigrationLoader::load($migrations->coreMigrationsDir() . "/{$preMigration}.schema.php")->up($schema);
         }
 
         // Pre-seed production server id = 1 with custom hostname & metadata that MUST NOT be overwritten
@@ -437,28 +421,14 @@ final class MigrationsTest extends TestCase
 
     public function testSqlMigrationExecutorMysqlPreFlightChecksSkipExistingSchemaObjectsAndProtectAgainstCollisions(): void
     {
-        $fakeMysqlPdo = new MysqlRecordingFakePdo(
-            existingTables: [
-                'storage_servers' => true,
-                'storage_connections' => true,
-                'storage_system_events' => true,
-            ],
-            existingColumns: [
-                'storage_servers' => ['hostname' => true],
-            ],
-            existingIndexes: [
-                'storage_servers' => ['storage_ux_server_uuid' => true],
-            ],
-            existingForeignKeys: [
-                'storage_connections' => ['storage_connections_ibfk_1' => true],
-            ],
-            existingFkRelations: [],
-            tablesWithOrphans: [
-                'storage_system_events' => true,
-            ],
-        );
-
-        $executor = new SqlMigrationExecutor($fakeMysqlPdo);
+        $fakeMysqlPdo = new MysqlRecordingFakePdo();
+        $executor = new SqlMigrationExecutor($fakeMysqlPdo, inspector: new FakeSchemaInspector(
+            tables: ['storage_servers', 'storage_connections', 'storage_system_events'],
+            columns: ['storage_servers' => ['hostname']],
+            indexes: ['storage_servers' => ['storage_ux_server_uuid']],
+            foreignKeys: ['storage_connections' => ['storage_connections_ibfk_1']],
+            tablesWithOrphans: ['storage_system_events'],
+        ));
 
         $result = $executor->withMigrationLock('storage_migrations', static function () use ($executor): string {
             $executor->executeBatch("
@@ -513,13 +483,9 @@ final class MigrationsTest extends TestCase
         $seedPdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
         // Pre-populate storage_servers with id = 1 (127.0.0.1) BEFORE Atom kernel boots with autoMigrate = true
-        $seedExecutor = new SqlMigrationExecutor($seedPdo);
         $seedDb = Database::fromExistingPdo($seedPdo);
-        $seedDb->pdo = $seedPdo;
-        $seedMigrations = new Migrations($seedDb, $this->datetime);
-        $seedMigrations->config['prefix'] = 'storage_';
-        $coreCatalog = $seedMigrations->discoverMigrationsInDirectory($seedMigrations->coreMigrationsDir());
-        $seedExecutor->executeBatch($seedMigrations->adaptMigration((string) $coreCatalog['at0001_create_servers']['upSql']));
+        $seedFile = new Migrations($seedDb, $this->datetime)->coreMigrationsDir() . '/at0001_create_servers.schema.php';
+        SchemaMigrationLoader::load($seedFile)->up(SchemaBuilder::forDatabase($seedDb->withPrefix('storage_')));
 
         $seedPdo->exec("
             INSERT INTO \"storage_servers\" (
@@ -531,7 +497,7 @@ final class MigrationsTest extends TestCase
                 13, 120, 1, 14, 114, 23, 95, 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00', '2026-01-01 00:00:00'
             )
         ");
-        unset($seedPdo);
+        unset($seedPdo, $seedDb);
 
         \file_put_contents(
             $sandboxRoot . '/migrations/st0001_create_storage_buckets.up.sql',

@@ -163,6 +163,45 @@ return [
     ],
 
     /**
+     * Access to single `.env` variables (`atom.env.*` tools). The file itself is never sent to an agent.
+     *
+     * The switches are read directly from the `.env` file on every call. Process variables, the configuration cache
+     * and changes made in this section can only restrict access further, never open it. Passwords, tokens, keys,
+     * user names and the database identity are always refused.
+     *
+     * @var array<string, mixed>
+     */
+    'env' => [
+        /**
+         * Allow access to `.env` variables. Requires exactly one line `MCP_ENV_ON=true` in the `.env` file.
+         *
+         * @var bool
+         */
+        'on' => (bool) env('MCP_ENV_ON', false),
+
+        /**
+         * Read-only mode. Agents may change variables only when this is `false` and `allowWriteActions` is `true`.
+         *
+         * @var bool
+         */
+        'readOnly' => (bool) env('MCP_ENV_READ_ONLY', true),
+
+        /**
+         * Comma-separated names or prefixes that may be changed (`APP_LOCALE,CACHE_*`); empty means every ordinary variable.
+         *
+         * @var string
+         */
+        'writable' => (string) env('MCP_ENV_WRITABLE', ''),
+
+        /**
+         * Comma-separated names or prefixes that are refused in addition to the built-in rules, also for reading.
+         *
+         * @var string
+         */
+        'deny' => (string) env('MCP_ENV_DENY', ''),
+    ],
+
+    /**
      * Sensitive key substrings automatically redacted when agents read configuration or state.
      *
      * @var list<string>

@@ -86,6 +86,13 @@ return [
         'dashboardPath' => (string) env('TRAFFIC_INSPECTOR_DASHBOARD_PATH', '/_atom/traffic'),
 
         /**
+         * Addresses and CIDR ranges that may open the dashboard, separated by commas. Others get 404.
+         *
+         * @var string
+         */
+        'allowedIps' => (string) env('TRAFFIC_INSPECTOR_ALLOWED_IPS', '127.0.0.1,::1'),
+
+        /**
          * Sensitive key fragments redacted automatically from headers, cookies, query, and POST/JSON payloads.
          *
          * @var list<string>

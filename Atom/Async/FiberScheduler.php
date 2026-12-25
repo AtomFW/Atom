@@ -40,6 +40,9 @@ final class FiberScheduler
 
     private ?PollContext $pollContext = null;
 
+    /** @var array<int, PollSourceInterface> External event sources with work in progress */
+    private array $pollSources = [];
+
     /**
      * @var array<int, array{
      *     watcher: PollWatcher,
@@ -78,6 +81,19 @@ final class FiberScheduler
     public function totalSpawnedFibers(): int
     {
         return $this->totalSpawnedFibers;
+    }
+
+    /**
+     * Attaches an external event source. It is polled on every tick until it is detached.
+     */
+    public function attachPollSource(PollSourceInterface $source): void
+    {
+        $this->pollSources[\spl_object_id($source)] = $source;
+    }
+
+    public function detachPollSource(PollSourceInterface $source): void
+    {
+        unset($this->pollSources[\spl_object_id($source)]);
     }
 
     public function pollBackendName(): string
@@ -313,7 +329,7 @@ final class FiberScheduler
                     if (!$this->hasPendingWork()) {
                         throw new AsyncException('Deadlock detected: Future is pending with no runnable fibers, timers, or I/O watchers.');
                     }
-                    $this->tick();
+                    $this->tick(null, $future);
                 }
             }
         } finally {
@@ -397,7 +413,8 @@ final class FiberScheduler
 
         return !$this->readyQueue->isEmpty()
             || !$this->timers->isEmpty()
-            || $this->streamWatchers !== [];
+            || $this->streamWatchers !== []
+            || \array_any($this->pollSources, static fn(PollSourceInterface $source): bool => $source->hasPending());
     }
 
     private function pruneCancelledTimers(): void
@@ -435,7 +452,10 @@ final class FiberScheduler
         }
     }
 
-    private function tick(?int $externalCapDeadlineNs = null): void
+    /**
+     * @param Future<mixed>|null $until Awaited future: once it settles, the tick ends without waiting for I/O
+     */
+    private function tick(?int $externalCapDeadlineNs = null, ?Future $until = null): void
     {
         // 1. Fire expired timers
         $nowNs = \hrtime(true);
@@ -469,12 +489,18 @@ final class FiberScheduler
             $cb();
         }
 
+        if ($until !== null && $until->isSettled()) {
+            return;
+        }
+
         // 3. Poll I/O streams (or sleep cleanly until next timer deadline) without busy-spinning CPU!
         $waitDuration = $this->computeNextWaitDuration($externalCapDeadlineNs);
 
+        $sourcesPolled = $this->pollSources !== [] && $this->pollExternalSources($waitDuration);
+
         if ($this->streamWatchers !== []) {
             $poll = $this->ensurePollContext();
-            $pollTimeout = !$this->readyQueue->isEmpty()
+            $pollTimeout = $sourcesPolled || !$this->readyQueue->isEmpty()
                 ? Duration::fromNanoseconds(0)
                 : ($waitDuration ?? $this->maxPollTick);
 
@@ -506,12 +532,39 @@ final class FiberScheduler
 
                 $this->cleanupStreamWatcherIfIdle($streamId);
             }
-        } elseif ($this->readyQueue->isEmpty() && $waitDuration !== null) {
+        } elseif (!$sourcesPolled && $this->readyQueue->isEmpty() && $waitDuration !== null) {
             $sleepUs = (int) \ceil(($waitDuration->seconds * 1_000_000) + ($waitDuration->nanoseconds / 1000));
             if ($sleepUs > 0) {
                 \usleep(\min($sleepUs, 25_000));
             }
         }
+    }
+
+    /**
+     * Polls attached sources. The first one may block until the next timer, because its own wait wakes on network
+     * activity; the wait is shortened to one poll tick when `\Io\Poll` streams or other sources need attention too.
+     */
+    private function pollExternalSources(?Duration $waitDuration): bool
+    {
+        $pending = \array_filter($this->pollSources, static fn(PollSourceInterface $source): bool => $source->hasPending());
+        if ($pending === []) {
+            return false;
+        }
+
+        $wait = 0.0;
+        if ($this->readyQueue->isEmpty()) {
+            $wait = $waitDuration !== null ? $waitDuration->seconds + ($waitDuration->nanoseconds / 1_000_000_000) : 1.0;
+            if ($this->streamWatchers !== [] || \count($pending) > 1) {
+                $wait = \min($wait, $this->maxPollTick->seconds + ($this->maxPollTick->nanoseconds / 1_000_000_000));
+            }
+        }
+
+        foreach ($pending as $source) {
+            $source->poll($this->readyQueue->isEmpty() ? $wait : 0.0);
+            $wait = 0.0;
+        }
+
+        return true;
     }
 
     private function computeNextWaitDuration(?int $externalCapDeadlineNs = null): ?Duration

@@ -1007,7 +1007,7 @@ class T4LOG implements LoggerInterface
                 throw new ErrorException('paramParse method return false', 1);
             }
 
-            $rendered = $this->contextParse($rendered, $context);
+            $rendered = self::singleEntry($this->contextParse($rendered, $context));
 
             if ($this->driverMode === 'stdout') {
                 if (\defined('STDOUT') && \is_resource(\STDOUT)) {
@@ -1121,6 +1121,7 @@ class T4LOG implements LoggerInterface
                 $anonIp,
                 $ctxJson,
             );
+            $line = self::singleEntry($line);
         } else {
             $record = [
                 'ts' => $timestamp,
@@ -1148,6 +1149,22 @@ class T4LOG implements LoggerInterface
         if ($written === false) {
             return;
         }
+    }
+
+    /**
+     * Indents further lines of a message and shows control characters, so data typed by a visitor cannot look like
+     * another entry or change the colours and position of a terminal.
+     */
+    private static function singleEntry(string $entry): string
+    {
+        $entry = \str_replace(["\r\n", "\r"], "\n", \rtrim($entry, "\r\n"));
+        $entry = \str_replace("\n", "\n    | ", $entry);
+
+        return \preg_replace_callback(
+            '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/',
+            static fn(array $match): string => \sprintf('\x%02X', \ord($match[0])),
+            $entry,
+        ) ?? $entry;
     }
 
     protected function paramParse(string $log, ?int $priority = null, ?string $message = null): string|bool

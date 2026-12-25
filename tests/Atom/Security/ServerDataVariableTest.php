@@ -5,20 +5,23 @@ declare(strict_types=1);
 namespace Tests\Atom\Security;
 
 use Atom\DataBase\Database;
+use Atom\DataBase\Schema\SchemaBuilder;
+use Atom\DataBase\Schema\TableDefinition;
 use Atom\DateTime\DateTime;
 use Atom\Security\ServerDataVariable;
-use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Driver\PDO\MySQL\Driver;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\SimpleCache\CacheInterface;
+use Tests\Atom\Database\TestDatabases;
 
 /**
  * Test suite for the ServerDataVariable component.
  */
 class ServerDataVariableTest extends TestCase
 {
-    private Database|MockObject $database;
+    use TestDatabases;
+
+    private Database $database;
     private MockObject $cache;
     private DateTime|MockObject $datetime;
     private ServerDataVariable $serverData;
@@ -27,7 +30,7 @@ class ServerDataVariableTest extends TestCase
     {
         parent::setUp();
 
-        $this->database = $this->createMock(Database::class);
+        $this->database = self::migratedDatabase('sqlite');
         $this->cache = $this->createMock(CacheInterface::class);
         $this->datetime = new DateTime();
         $this->datetime::setMacro();
@@ -37,6 +40,19 @@ class ServerDataVariableTest extends TestCase
             $this->cache,
             $this->datetime
         );
+    }
+
+    private function addServer(string $ip, string $hostname): int
+    {
+        return (int) $this->database->insertRow('servers', [
+            'server_uuid' => \random_bytes(16),
+            'hostname' => $hostname,
+            'os_name' => 'Linux',
+            'os_version' => '6.8',
+            'ip_address' => (string) \inet_pton($ip),
+            'location_id' => 13,
+            'user_id' => \random_int(1000, 1_000_000_000),
+        ], ['server_uuid' => 'binary', 'ip_address' => 'binary']);
     }
 
     /**
@@ -72,22 +88,20 @@ class ServerDataVariableTest extends TestCase
     }
 
     /**
-     * Test get returns data from database when cache misses.
+     * Test get reads the row from the database and stores it in the cache when the cache misses.
      */
     public function testGetReturnsDataFromDatabaseWhenCacheMisses(): void
     {
-        $ip = '192.168.1.1';
-        $databaseData = ['id' => 1, 'hostname' => 'test-server'];
-        
+        $this->addServer('192.168.1.10', 'test-server');
         $this->cache->method('get')->willReturn(null);
-        
-        $this->database->expects($this->once())
-            ->method('selectFrom')
-            ->willReturn($this->createMock(\Doctrine\DBAL\Query\QueryBuilder::class));
-            
-        $result = $this->serverData->get($ip);
-        
-        $this->assertIsArray($result);
+        $this->cache->expects($this->once())
+            ->method('set')
+            ->with($this->stringStartsWith('server_'), $this->callback(static fn(array $row): bool => $row['hostname'] === 'test-server'));
+
+        $result = $this->serverData->get('192.168.1.10');
+
+        $this->assertSame('test-server', $result['hostname']);
+        $this->assertSame('192.168.1.10', $result['ip']);
     }
 
     /**
@@ -124,20 +138,20 @@ class ServerDataVariableTest extends TestCase
      */
     public function testSetInsertsNewRecord(): void
     {
-        $ip = '192.168.1.1';
-        $data = ['hostname' => 'new-server'];
-        
-        // Mock that fetchByBinaryIp returns empty array (no existing record)
-        $this->database->method('selectFrom')->willReturn($this->createMock(\Doctrine\DBAL\Query\QueryBuilder::class));
-        
-        // Mock the connection to avoid executing queries
-        $this->database->expects($this->once())
-            ->method('insertInto')
-            ->willReturn($this->createMock(\Doctrine\DBAL\Query\QueryBuilder::class));
-            
-        $result = $this->serverData->set($ip, $data);
-        
-        $this->assertIsArray($result);
+        SchemaBuilder::forDatabase($this->database)->createTable('nodes', static function (TableDefinition $table): void {
+            $table->id();
+            $table->varBinary('ip_address', 16);
+            $table->string('hostname');
+            $table->dateTime('last_online_at')->nullable();
+            $table->dateTime('updated_at')->nullable();
+        });
+        $nodes = new ServerDataVariable($this->database, $this->cache, $this->datetime, 'nodes');
+
+        $result = $nodes->set('192.168.1.11', ['hostname' => 'new-server', 'id' => 77]);
+
+        $this->assertSame(['new-server', '192.168.1.11'], [$result['hostname'], $result['ip']]);
+        $this->assertSame(1, (int) $result['id'], 'Only the allowed columns are taken from the caller');
+        $this->assertNotNull($result['last_online_at']);
     }
 
     /**
@@ -145,11 +159,11 @@ class ServerDataVariableTest extends TestCase
      */
     public function testSetUpdatesExistingRecord(): void
     {
-        $ip = '192.168.1.1';
-        $data = ['hostname' => 'updated-server'];
-        $this->database->method('selectFrom')->willReturn($this->createMock(\Doctrine\DBAL\Query\QueryBuilder::class));
-        $result = $this->serverData->set($ip, $data);
-        $this->assertIsArray($result);
+        $id = $this->addServer('192.168.1.12', 'first-name');
+        $result = $this->serverData->set('192.168.1.12', ['hostname' => 'updated-server']);
+
+        $this->assertSame('updated-server', $result['hostname']);
+        $this->assertSame($id, (int) $result['id']);
     }
 
     /**
@@ -157,72 +171,53 @@ class ServerDataVariableTest extends TestCase
      */
     public function testUpdateLiveStats(): void
     {
-        $ip = '192.168.1.1';
-        $metrics = ['cpu_load' => 0.75];
-        
-        // Mock the set method since it's called internally
-        $this->database->method('selectFrom')->willReturn($this->createMock(\Doctrine\DBAL\Query\QueryBuilder::class));
-        
-        $result = $this->serverData->updateLiveStats($ip, $metrics);
-        
-        $this->assertIsArray($result);
+        $this->addServer('192.168.1.13', 'busy');
+
+        $result = $this->serverData->updateLiveStats('192.168.1.13', ['cpu_load' => 0.75]);
+
+        $this->assertSame(0.75, (float) $result['cpu_load']);
+        $this->assertSame('busy', $result['hostname']);
     }
 
     /**
-     * Test touch last active updates timestamp.
+     * Test touchLastActiveAt changes only its own column and reports whether the server exists.
      */
     public function testTouchLastActiveUpdatesTimestamp(): void
     {
-        $ip = '192.168.1.1';
-        $binaryIp = 'test-binary-ip';
-        
-        // Mock ipToBinary to return test binary IP
-        $this->assertInstanceOf(\ReflectionClass::class, new \ReflectionClass($this->serverData));
-        
-        // Mock updateRowByBinaryIp to avoid execution
-        $this->database->expects($this->once())
-            ->method('updateTable')
-            ->willReturn($this->createMock(\Doctrine\DBAL\Query\QueryBuilder::class));
-            
-        $result = $this->serverData->touchLastActiveAt($ip);
-        
-        // This method always returns true/false but we can't test the internal behavior
-        // without mocking more complex parts of the class.
-        $this->assertTrue(true); // Just ensure no exception was thrown
+        $id = $this->addServer('192.168.1.14', 'touched');
+        $this->database->updateRows('servers', ['last_online_at' => '2001-01-01 00:00:00'], ['id' => $id]);
+
+        $this->assertTrue($this->serverData->touchLastActiveAt('192.168.1.14'));
+        $this->assertFalse($this->serverData->touchLastActiveAt('192.168.1.99'));
+
+        $stored = (string) $this->database->fetchValue('servers', 'last_online_at', ['id' => $id]);
+        $this->assertStringStartsWith(\gmdate('Y'), $stored);
     }
 
     /**
-     * Test touch last update at updates timestamp.
+     * Test touchLastUpdateAt changes only its own column and reports whether the server exists.
      */
     public function testTouchLastUpdateAtUpdatesTimestamp(): void
     {
-        $ip = '192.168.1.1';
-        
-        // Mock updateRowByBinaryIp to avoid execution
-        $this->database->expects($this->once())
-            ->method('updateTable')
-            ->willReturn($this->createMock(\Doctrine\DBAL\Query\QueryBuilder::class));
-            
-        $result = $this->serverData->touchLastUpdateAt($ip);
-        
-        // This method always returns true/false but we can't test the internal behavior
-        // without mocking more complex parts of the class.
-        $this->assertTrue(true); // Just ensure no exception was thrown
+        $id = $this->addServer('192.168.1.15', 'touched');
+        $this->database->updateRows('servers', ['updated_at' => '2001-01-01 00:00:00'], ['id' => $id]);
+
+        $this->assertTrue($this->serverData->touchLastUpdateAt('192.168.1.15'));
+        $this->assertFalse($this->serverData->touchLastUpdateAt('192.168.1.99'));
+
+        $stored = (string) $this->database->fetchValue('servers', 'updated_at', ['id' => $id]);
+        $this->assertStringStartsWith(\gmdate('Y'), $stored);
     }
 
     /**
-     * Test exists returns true when record exists.
+     * Test exists returns true only for a stored address.
      */
     public function testExistsReturnsTrueWhenRecordExists(): void
     {
-        $ip = '192.168.1.1';
-        
-        // Mock that exists query returns a result
-        $this->database->method('selectFrom')->willReturn($this->createMock(\Doctrine\DBAL\Query\QueryBuilder::class));
-        
-        $result = $this->serverData->exists($ip);
-        
-        $this->assertTrue(is_bool($result));
+        $this->addServer('192.168.1.16', 'present');
+
+        $this->assertTrue($this->serverData->exists('192.168.1.16'));
+        $this->assertFalse($this->serverData->exists('192.168.1.98'));
     }
 
     /**
@@ -230,18 +225,11 @@ class ServerDataVariableTest extends TestCase
      */
     public function testRefreshClearsCacheAndReturnsFreshData(): void
     {
-        $ip = '192.168.1.1';
-        
-        // Mock cache clear
-        $this->cache->expects($this->once())
-            ->method('delete');
-            
-        // Mock fetchByBinaryIp to return data
-        $this->database->method('selectFrom')->willReturn($this->createMock(\Doctrine\DBAL\Query\QueryBuilder::class));
-        
-        $result = $this->serverData->refresh($ip);
-        
-        $this->assertIsArray($result);
+        $id = $this->addServer('192.168.1.17', 'before');
+        $this->database->updateRows('servers', ['hostname' => 'after'], ['id' => $id]);
+        $this->cache->expects($this->once())->method('delete');
+
+        $this->assertSame('after', $this->serverData->refresh('192.168.1.17')['hostname']);
     }
 
     /**
@@ -280,18 +268,11 @@ class ServerDataVariableTest extends TestCase
     }
 
     /**
-     * Test fetch by ip returns array.
+     * Test an unknown address gives an empty array.
      */
-    public function testFetchByIpReturnsArray(): void
+    public function testUnknownAddressGivesEmptyArray(): void
     {
-        $ip = '192.168.1.1';
-        
-        // Mock fetchByBinaryIp to avoid execution of real DB calls
-        $this->database->method('selectFrom')->willReturn($this->createMock(\Doctrine\DBAL\Query\QueryBuilder::class));
-        
-        $result = $this->serverData->get($ip);
-        
-        $this->assertIsArray($result);
+        $this->assertSame([], $this->serverData->get('192.168.1.97'));
     }
 
     /**

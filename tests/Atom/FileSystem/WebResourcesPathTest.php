@@ -15,7 +15,8 @@ class WebResourcesPathTest extends TestCase
     protected function setUp(): void
     {
         $reflection = new \ReflectionClass(WebResourcesPath::class);
-        $ds = DIRECTORY_SEPARATOR;
+        // Web resource paths are URIs, so they use "/" on every operating system.
+        $ds = '/';
         
         $defaults = [
             'pathSource' => '',
@@ -50,7 +51,7 @@ class WebResourcesPathTest extends TestCase
 
         $paths = $path->all();
 
-        $ds = DIRECTORY_SEPARATOR;
+        $ds = '/';
         $this->assertEquals('/test/path' . $ds . 'resources' . $ds, $paths['resources']);
         $this->assertEquals('/test/path' . $ds . 'storage' . $ds . 'assets' . $ds, $paths['assets']);
         $this->assertEquals('/test/path' . $ds . 'resources' . $ds . 'css' . $ds, $paths['css']);
@@ -72,7 +73,7 @@ class WebResourcesPathTest extends TestCase
         ]);
 
         $paths = $path->all();
-        $ds = DIRECTORY_SEPARATOR;
+        $ds = '/';
 
         // Should use assets path when configShring['on'] is true
         $this->assertEquals('/test/path' . $ds . 'storage' . $ds . 'assets' . $ds, $paths['assets']);
@@ -140,7 +141,7 @@ class WebResourcesPathTest extends TestCase
             'singleFile' => false
         ]);
 
-        $ds = DIRECTORY_SEPARATOR;
+        $ds = '/';
         $this->assertEquals('/test/path' . $ds . 'resources' . $ds, (string)$path);
     }
 
@@ -156,7 +157,7 @@ class WebResourcesPathTest extends TestCase
             'singleFile' => false
         ]);
 
-        $ds = DIRECTORY_SEPARATOR;
+        $ds = '/';
         // Test direct access to path property
         $this->assertEquals('/test/path' . $ds . 'resources' . $ds, $path->resources);
         
@@ -188,7 +189,7 @@ class WebResourcesPathTest extends TestCase
      */
     public function test_path_source_changes_with_config_on_false(): void
     {
-        $ds = DIRECTORY_SEPARATOR;
+        $ds = '/';
         // Test resources path (when on === false)
         $path1 = new WebResourcesPath('/test/path', [
             'rootCssDirName' => 'build',
@@ -205,7 +206,7 @@ class WebResourcesPathTest extends TestCase
      */
     public function test_path_source_changes_with_config_on_true(): void
     {
-        $ds = DIRECTORY_SEPARATOR;
+        $ds = '/';
         // Test assets path (when on === true)
         $path2 = new WebResourcesPath('/test/path', [
             'rootCssDirName' => 'build',
@@ -230,7 +231,7 @@ class WebResourcesPathTest extends TestCase
         ]);
 
         $paths = $path->all();
-        $ds = DIRECTORY_SEPARATOR;
+        $ds = '/';
         $this->assertEquals('/test/path' . $ds . 'storage' . $ds . 'assets' . $ds . 'manifest' . $ds . 'manifest.json', $paths['webManifest']);
     }
 

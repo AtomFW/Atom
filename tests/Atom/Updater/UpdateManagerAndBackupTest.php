@@ -146,6 +146,25 @@ final class UpdateManagerAndBackupTest extends TestCase
         return $merged;
     }
 
+    public function testPasswordsAreNotAddedToAPlainBackup(): void
+    {
+        \file_put_contents($this->sandboxRoot . '/.env', "DB_PASSWORD=very-secret-password\n");
+        \file_put_contents($this->sandboxRoot . '/.env.local', "DB_PASSWORD=very-secret-password\n");
+        \file_put_contents($this->sandboxRoot . '/.env.example', "DB_PASSWORD=\n");
+        $manager = new BackupManager($this->sandboxRoot, $this->buildUpdaterConfig(), null);
+
+        $plain = $manager->createBackup(profile: 'custom', extraPaths: ['config', '.env', '.env.local', '.env.example'], encrypt: false);
+        self::assertSame(['.env', '.env.local'], $plain->skippedSecrets);
+        self::assertArrayNotHasKey('.env', $plain->files);
+        self::assertArrayHasKey('.env.example', $plain->files);
+        self::assertArrayHasKey('config/app.php', $plain->files);
+        self::assertSame($plain->skippedSecrets, $manager->listBackups()[0]->skippedSecrets);
+
+        \file_put_contents($this->sandboxRoot . '/.env', "DB_PASSWORD=changed-later\n");
+        $manager->restoreBackup($plain->backupId);
+        self::assertSame("DB_PASSWORD=changed-later\n", \file_get_contents($this->sandboxRoot . '/.env'));
+    }
+
     public function testEncryptedZipAndTarBackupCreationVerificationSqlDumpRestoreAndPruning(): void
     {
         $secretKey = UpdaterCrypto::generateSecretKey();

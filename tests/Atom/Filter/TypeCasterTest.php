@@ -92,6 +92,18 @@ final class SampleFormAndDbModel extends DbModel
         ];
     }
 
+    /**
+     * @return list<string>
+     */
+    #[\Override]
+    public function fillable(): array
+    {
+        return [
+            'title', 'email', 'password', 'age', 'price', 'isActive', 'optionalCount', 'status', 'sortOrder',
+            'timeout', 'location', 'externalUuid', 'traceUlid', 'tags',
+        ];
+    }
+
     #[\Override]
     public function rules(): array
     {

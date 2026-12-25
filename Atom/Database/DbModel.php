@@ -7,6 +7,7 @@ namespace Atom\DataBase;
 use Atom\Atom;
 use Atom\Filter\TypeCaster;
 use Atom\Model;
+use Atom\Types\Point;
 use Generator;
 use PDOStatement;
 use RuntimeException;
@@ -179,6 +180,21 @@ abstract class DbModel extends Model
     }
 
     /**
+     * A record of the database accepts from a visitor only the fields that have validation rules or are described
+     * in `form()`. Override this method to choose the fields yourself.
+     *
+     * @return list<string>
+     */
+    #[\Override]
+    public function fillable(): array
+    {
+        $described = [...$this->form(), ...$this->rules()];
+        unset($described['base']);
+
+        return array_keys($described);
+    }
+
+    /**
      * Inserts the current model instance into the database using non-destructive type extraction.
      */
     public function save(): bool
@@ -201,11 +217,12 @@ abstract class DbModel extends Model
         }
 
         $propertyToColumnName = $db->propertyToColumnName($activePropertyMap);
-        $bindsMap = $db->attributesToBindsProperty($propertyToColumnName);
-        $bindsMap = $db->mapColumnFromTypes($bindsMap, $writeTypes);
-
         $extractedValues = TypeCaster::extractForDatabase($this, $activePropertyMap, $rawTypes);
-        $bindValues = $db->bindValuesToProperty($propertyToColumnName, $extractedValues);
+        $row = [];
+        foreach ($db->bindValuesToProperty($propertyToColumnName, $extractedValues) as $property => $value) {
+            // The database layer writes points in the way each database expects.
+            $row[$propertyToColumnName[$property]] = ($this->{$property} ?? null) instanceof Point ? $this->{$property} : $value;
+        }
 
         $probe = isset(Atom::$app) ? Atom::$app->probe : null;
         $dbSpan = $probe !== null
@@ -213,12 +230,7 @@ abstract class DbModel extends Model
             : '';
 
         try {
-            $result = $db->insertInto($tableName)
-                ->values($bindsMap)
-                ->setParameters($bindValues)
-                ->executeQuery();
-
-            $result->free();
+            $db->insertRow($tableName, $row);
         } finally {
             if ($probe !== null && $dbSpan !== '') {
                 $probe->endSpan($dbSpan);
@@ -272,11 +284,9 @@ abstract class DbModel extends Model
             ? $probe->startSpan('db.findOne:' . $tableName, 'database', __FILE__, __LINE__, ['table' => $tableName, 'model' => static::class])
             : '';
 
-        $result = $qb->executeQuery();
         try {
-            $row = $result->fetchAssociative();
+            $row = $db->fetchBuilt($qb)[0] ?? false;
         } finally {
-            $result->free();
             if ($probe !== null && $dbSpan !== '') {
                 $probe->endSpan($dbSpan, ['hit' => isset($row) && $row !== false]);
             }
@@ -354,11 +364,9 @@ abstract class DbModel extends Model
             ? $probe->startSpan('db.findAll:' . $tableName, 'database', __FILE__, __LINE__, ['table' => $tableName, 'model' => static::class, 'limit' => $limit])
             : '';
 
-        $result = $qb->executeQuery();
         try {
-            $rows = $result->fetchAllAssociative();
+            $rows = $db->fetchBuilt($qb);
         } finally {
-            $result->free();
             if ($probe !== null && $dbSpan !== '') {
                 $probe->endSpan($dbSpan, ['rows' => isset($rows) ? \count($rows) : 0]);
             }

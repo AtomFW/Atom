@@ -8,15 +8,13 @@ use Atom\Atom;
 use Atom\DataBase\AutoMapped;
 use Atom\DataBase\Database;
 use Atom\DateTime\DateTime;
+use Atom\HttpFoundation\Request;
 use Atom\Log\T4LOG;
+use Atom\Types\Point;
 use RuntimeException;
 
-use function array_map;
 use function date;
 use function filter_var;
-use function is_string;
-use function str_contains;
-use function str_replace;
 use function time;
 
 /**
@@ -139,45 +137,15 @@ final class ConnectionSaving
             throw new RuntimeException('Connection saving requires an active Database instance.');
         }
 
-        $normalizeData = self::dataStructure($browserDetector, $connectionInformation, $botDetector);
+        $data = self::dataStructure($browserDetector, $connectionInformation, $botDetector);
+        $data['coordinates'] = new Point($data['x'], $data['y']);
+        unset($data['x'], $data['y']);
 
-        $mapKeysToValues = [];
-        foreach ($normalizeData as $key => $value) {
-            if (is_string($value) && str_contains($value, 'POINT')) {
-                $mapKeysToValues[$value] = $key;
-                continue;
-            }
-            $mapKeysToValues[$key] = $key;
+        foreach (self::attributesTypes() as $key => $type) {
+            $data[$key] = AutoMapped::mapValueFromPHP($data[$key], $type);
         }
 
-        $attributesToBindsProperty = self::$database->attributesToBindsProperty($mapKeysToValues);
-        unset($attributesToBindsProperty['x'], $attributesToBindsProperty['y']);
-
-        $replacePointPrefix = str_replace(':POINT', 'POINT', ?);
-        $attributesToBindsProperty = array_map($replacePointPrefix, $attributesToBindsProperty);
-
-        $types = self::attributesTypes();
-        foreach ($normalizeData as $key => $value) {
-            if (isset($types[$key])) {
-                $normalizeData[$key] = AutoMapped::mapValueFromPHP($value, $types[$key]);
-            }
-        }
-
-        $insert = self::$database
-            ->insertInto('connections')
-            ->values($attributesToBindsProperty)
-            ->setParameters($normalizeData);
-
-        $statement = $insert->executeQuery();
-        try {
-            if ($statement->rowCount() === 0) {
-                throw new RuntimeException('Connection saving failed');
-            }
-        } finally {
-            $statement->free();
-        }
-
-        return (int) self::$database->pdo->lastInsertId();
+        return (int) self::$database->insertRow('connections', $data, ['ip' => 'binary']);
     }
 
     /**
@@ -191,7 +159,7 @@ final class ConnectionSaving
         array $connectionInformation,
         array $botDetector,
     ): array {
-        $remoteIp = (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
+        $remoteIp = new Request()->getClientIp(trustProxy: true);
         if (filter_var($remoteIp, \FILTER_VALIDATE_IP) === false) {
             $remoteIp = '127.0.0.1';
         }
@@ -214,7 +182,6 @@ final class ConnectionSaving
             'country' => (string) ($_SERVER['GEOIP_COUNTRY_NAME'] ?? ''),
             'user_agent' => (string) ($_SERVER['HTTP_USER_AGENT'] ?? ''),
             'browser_sec' => $_SERVER['HTTP_SEC_CH_UA'] ?? null,
-            'coordinates' => 'POINT(:x, :y)',
             'area_code' => $_SERVER['GEOIP_AREA_CODE'] ?? $_SERVER['GEOIP_SUBDIVISION_GEONAME_ID'] ?? null,
             'dma_code' => $_SERVER['GEOIP_DMA_CODE'] ?? $_SERVER['GEOIP_CONTINENT_GEONAME_ID'] ?? null,
             'region' => $_SERVER['GEOIP_REGION'] ?? $_SERVER['GEOIP_REGISTERED_COUNTRY_GEONAME_ID'] ?? 0,

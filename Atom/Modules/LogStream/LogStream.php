@@ -11,6 +11,7 @@ use Atom\HttpFoundation\Response;
 use Atom\Log\LogAnonymizer;
 use Atom\Log\T4LOG;
 use Atom\Modules\Contract\AtomModuleInterface;
+use Atom\Security\ReplayGuard;
 use Atom\Terminal\Terminal;
 use Generator;
 use InvalidArgumentException;
@@ -512,6 +513,7 @@ final class LogStream implements AtomModuleInterface
             publicKeyHex: (string) ($cfg['publicKey'] ?? ''),
             cryptoKey: (string) ($cfg['cryptoKey'] ?? ''),
             replayWindow: Duration::fromSeconds(\clamp((int) ($cfg['replayWindowSeconds'] ?? 60), 5, 3600)),
+            replayGuard: ReplayGuard::shared('log-stream-replay'),
         );
 
         $projectRoot = (string) ($cfg['projectRoot'] ?? (\realpath(__DIR__ . '/../../..') ?: (__DIR__ . '/../../..')));

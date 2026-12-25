@@ -90,8 +90,8 @@ final class UploadFolderManager
         $now = new DateTimeImmutable('now');
 
         $this->mainPath = $temporary
-            ? $this->normalizePath($this->baseDir . \DIRECTORY_SEPARATOR . ($tempId ?: $this->generateId()))
-            : $this->normalizePath($this->baseDir . \DIRECTORY_SEPARATOR . $this->buildSchemaPath($this->schema, $now));
+            ? $this->pathInside($this->baseDir, $tempId ?: $this->generateId(), allowSame: false)
+            : $this->pathInside($this->baseDir, $this->buildSchemaPath($this->schema, $now));
 
         $this->ensureDirectory($this->mainPath, $this->dirPermissions);
 
@@ -162,13 +162,23 @@ final class UploadFolderManager
             throw new RuntimeException('Invalid JSON content for folder structure.');
         }
 
-        $this->tempJsonPath = $jsonPath;
-        $this->meta = $decoded;
-        $this->mainPath = $this->normalizePath((string) $decoded['mainPath']);
-        $this->relatedPaths = \array_values(\array_map(
+        // These folders are deleted after they expire, so a changed file must not point at anything else.
+        $mainPath = $this->normalizePath((string) $decoded['mainPath']);
+        $relatedPaths = \array_values(\array_map(
             fn(mixed $p): string => $this->normalizePath((string) $p),
             \is_array($decoded['relatedPaths'] ?? null) ? $decoded['relatedPaths'] : [],
         ));
+        if (
+            !$this->isInside($this->baseDir, $mainPath, allowSame: false)
+            || \array_any($relatedPaths, fn(string $p): bool => !$this->isInside($mainPath, $p))
+        ) {
+            throw new RuntimeException('The JSON file points outside the upload directory.');
+        }
+
+        $this->tempJsonPath = $jsonPath;
+        $this->meta = $decoded;
+        $this->mainPath = $mainPath;
+        $this->relatedPaths = $relatedPaths;
 
         return $this->getStructureInfo();
     }
@@ -271,6 +281,9 @@ final class UploadFolderManager
         return \is_file($this->getAbsoluteFilePath($fileName, $folderKey));
     }
 
+    /**
+     * @throws InvalidArgumentException When the name leads outside the folder
+     */
     public function getAbsoluteFilePath(string $fileName, ?string $folderKey = 'main'): string
     {
         $folderPath = $this->resolveFolderPath($folderKey);
@@ -278,7 +291,7 @@ final class UploadFolderManager
             throw new RuntimeException('Unknown destination folder.');
         }
 
-        return $this->normalizePath($folderPath . \DIRECTORY_SEPARATOR . \ltrim($fileName, '/\\'));
+        return $this->pathInside($folderPath, $fileName);
     }
 
     /**
@@ -734,6 +747,45 @@ final class UploadFolderManager
         $segment = \preg_replace('/[<>:"|?*]+/u', '-', $segment) ?? $segment;
 
         return \trim($segment, ' .-');
+    }
+
+    /**
+     * Joins the paths and refuses a result outside `$folder` (`..`, symbolic links).
+     */
+    private function pathInside(string $folder, string $relative, bool $allowSame = true): string
+    {
+        if (\str_contains($relative, "\0")) {
+            throw new InvalidArgumentException('Invalid file name.');
+        }
+
+        $path = $this->normalizePath($folder . \DIRECTORY_SEPARATOR . \ltrim($relative, '/\\'));
+        if (!$this->isInside($folder, $path, $allowSame)) {
+            throw new InvalidArgumentException('The path leads outside the upload folder.');
+        }
+
+        return $path;
+    }
+
+    private function isInside(string $folder, string $path, bool $allowSame = true): bool
+    {
+        $folder = \rtrim($folder, '/\\');
+        if ($path !== $folder && !\str_starts_with($path, $folder . \DIRECTORY_SEPARATOR)) {
+            return false;
+        }
+        if ($path === $folder && !$allowSame) {
+            return false;
+        }
+
+        // The deepest existing part shows whether a symbolic link leads elsewhere.
+        $existing = $path;
+        while (!\file_exists($existing) && \strlen($existing) > \strlen($folder)) {
+            $existing = \dirname($existing);
+        }
+        $realFolder = \realpath($folder);
+        $real = \realpath($existing);
+
+        return $realFolder === false || $real === false
+            || $real === $realFolder || \str_starts_with($real, \rtrim($realFolder, '/\\') . \DIRECTORY_SEPARATOR);
     }
 
     private function normalizePath(string $path): string

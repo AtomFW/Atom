@@ -20,7 +20,7 @@ final class SysvSharedMemoryManager
 
     public function __construct(
         private readonly int $baseKey,
-        private readonly int $permissions = 0666,
+        private readonly int $permissions = 0600,
         private readonly int $shmSize = 1_048_576,
         int|Duration $defaultTtl = 3600,
         private readonly string $namespace = 'sysv-ipc',

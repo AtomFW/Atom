@@ -24,9 +24,11 @@ final class ImageTransformer
     private bool $useImagick = false;
     private LoggerInterface $logger;
     private string $path = 'unknown';
+    private PixelLimit $limit;
 
-    public function __construct(?LoggerInterface $logger = null)
+    public function __construct(?LoggerInterface $logger = null, ?PixelLimit $limit = null)
     {
+        $this->limit = $limit ?? PixelLimit::fromConfig();
         $this->logger = $logger ?? new NullLogger();
         $this->useImagick = \extension_loaded('imagick') && \class_exists(Imagick::class);
     }
@@ -58,6 +60,7 @@ final class ImageTransformer
         $this->clear();
 
         if ($this->useImagick) {
+            $this->limit->checkImagickBlob($blob);
             $this->imagick = new Imagick();
             $this->imagick->readImageBlob($blob);
             $this->imagick->setImageAlphaChannel(Imagick::ALPHACHANNEL_ACTIVATE);
@@ -68,6 +71,7 @@ final class ImageTransformer
             return $this;
         }
 
+        $this->limit->checkBlob($blob);
         \set_error_handler(static fn(): bool => true);
         try {
             $im = \imagecreatefromstring($blob);
@@ -136,6 +140,7 @@ final class ImageTransformer
             $this->logger->warning('resize: target dimensions must be > 0', ['method' => __METHOD__, 'path' => $this->path]);
             throw new \InvalidArgumentException('Target dimensions must be > 0');
         }
+        $this->limit->check($targetW, $targetH);
 
         if ($this->isUsingImagick() && $this->imagick !== null) {
             $im = $this->imagick;
@@ -154,6 +159,7 @@ final class ImageTransformer
                 }
                 $interW = \max(1, (int) \round($origW * $ratio));
                 $interH = \max(1, (int) \round($origH * $ratio));
+                $this->limit->check($interW, $interH);
                 $im->resizeImage($interW, $interH, Imagick::FILTER_LANCZOS, 1, true);
                 $x = (int) \floor(($interW - $targetW) / 2);
                 $y = (int) \floor(($interH - $targetH) / 2);
@@ -185,6 +191,7 @@ final class ImageTransformer
             }
             $interW = \max(1, (int) \round($origW * $ratio));
             $interH = \max(1, (int) \round($origH * $ratio));
+            $this->limit->check($interW, $interH);
             $tmp = $this->createTrueColor($targetW, $targetH, true);
             $tmp2 = $this->createTrueColor($interW, $interH, true);
             \imagecopyresampled($tmp2, $gd, 0, 0, 0, 0, $interW, $interH, $origW, $origH);
@@ -492,7 +499,7 @@ final class ImageTransformer
         $x = isset($options['x']) ? (int) $options['x'] : null;
         $y = isset($options['y']) ? (int) $options['y'] : null;
 
-        $wm = new self($this->logger);
+        $wm = new self($this->logger, $this->limit);
         try {
             if (\is_file($wmPathOrBlob)) {
                 $wm->loadFromFile($wmPathOrBlob);

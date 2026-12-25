@@ -15,7 +15,7 @@ final readonly class SysvSemaphoreManager
 
     public function __construct(
         private int $baseKey,
-        private int $permissions = 0666,
+        private int $permissions = 0600,
         private string $namespace = 'sysv-ipc',
     ) {
         SysvIpcSupport::requireFunction('sem_get', 'sysvsem');

@@ -6,7 +6,6 @@ namespace Atom\Security;
 
 use Atom\Component\Cache\CacheWrapper;
 use Atom\DataBase\Database;
-use PDO;
 use SortDirection;
 use Time\Duration;
 
@@ -474,25 +473,7 @@ final class SafetyDataStructureVariable
      */
     private function loadAllRowsFromDatabase(): array
     {
-        $rawPrefix = $this->database->tablePrefix;
-        $prefix = $rawPrefix !== ''
-            ? (\preg_replace('/[^a-zA-Z0-9_]/', '', $rawPrefix) ?? '')
-            : '';
-
-        $sql = "SELECT * FROM `{$prefix}allowed_values` WHERE is_active = 1";
-        $stmt = $this->database->pdo->query($sql);
-
-        if ($stmt === false) {
-            return [];
-        }
-
-        try {
-            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        } finally {
-            $stmt->closeCursor();
-        }
-
-        return $rows;
+        return $this->database->fetchRows('allowed_values', ['is_active' => 1], limit: 0);
     }
 
     private function cacheKey(string $scope): string

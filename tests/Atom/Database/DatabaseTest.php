@@ -79,14 +79,24 @@ class DatabaseTest extends TestCase
     }
 
     /**
-     * Test table with existing prefix already prefixed returns original.
+     * Test table already prefixed returns original when explicitly flagged.
      */
     public function test_table_with_existing_prefix_already_prefixed_returns_original()
     {
         $this->database->setTablePrefix('prefix_');
         
-        $result = $this->database->table('prefix_users');
+        $result = $this->database->table('prefix_users', alreadyPrefixed: true);
         $this->assertEquals('prefix_users', $result);
+    }
+
+    /**
+     * Test table never guesses: a name merely starting with the prefix is still prefixed by default.
+     */
+    public function test_table_does_not_guess_already_prefixed_names()
+    {
+        $this->database->setTablePrefix('prefix_');
+
+        $this->assertEquals('prefix_prefix_users', $this->database->table('prefix_users'));
     }
 
     /**

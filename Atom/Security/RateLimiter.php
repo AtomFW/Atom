@@ -6,6 +6,7 @@ namespace Atom\Security;
 
 use Atom\Cache\Contract\RedisAdapterInterface;
 use Atom\Cache\MemoryCacheManager;
+use Atom\Cache\RamCacheDriver;
 use Atom\Cache\RespRedisAdapter;
 use Atom\Exception\PayloadTooLargeException;
 use Atom\Exception\TooManyRequestsException;
@@ -22,7 +23,8 @@ use Time\Duration;
  *
  * Backends:
  * - Distributed Redis (`RedisAdapterInterface`: `ext-redis` or PHP 8.6 `\Io\Poll` RESP2 sockets) for multi-node clusters.
- * - Adaptive local shared RAM (`MemoryCacheManager`: `APCu` -> `SysV` IPC -> bounded LRU RAM) as zero-hop fallback.
+ * - Adaptive local shared RAM (`MemoryCacheManager`: `APCu` -> `SysV` IPC) as zero-hop fallback.
+ * - Locked files (`SharedCounter`) when a web request has neither, because its own memory ends with the request.
  */
 final class RateLimiter
 {
@@ -61,6 +63,7 @@ final class RateLimiter
         bool $enforceInCli = false,
         int $maxBodyBytes = 10_485_760,
         string $prefix = 'atom:rl:',
+        private readonly ?SharedCounter $sharedCounter = null,
     ) {
         $this->enabled = $enabled;
         $this->redis = $redis;
@@ -130,6 +133,9 @@ final class RateLimiter
             }
         }
 
+        $memoryDriver = $memoryCache?->getDriver();
+        $isMemoryShared = $memoryDriver !== null && $memoryDriver !== RamCacheDriver::Memory;
+
         $limiter = new self(
             enabled: $enabled,
             defaultMaxAttempts: $maxAttempts,
@@ -140,6 +146,9 @@ final class RateLimiter
             trustProxy: $trustProxy,
             enforceInCli: $enforceInCli,
             maxBodyBytes: $maxBodyBytes,
+            sharedCounter: $enabled && $redis === null && !$isMemoryShared && \PHP_SAPI !== 'cli'
+                ? SharedCounter::inRuntime('rate-limit')
+                : null,
         );
 
         // Pre-register dedicated policies if configured under `security.rateLimiter.policies`
@@ -289,8 +298,32 @@ final class RateLimiter
             );
         }
 
-        $identity = $this->resolveRequestIdentity($request, $clientIp);
-        return $this->attempt($identity, policy: $policy, nowEpoch: $now);
+        // The address is always counted. A token is not verified yet, so on its own it could be invented for every request.
+        $byAddress = $this->attempt('ip:' . self::networkOf($clientIp), policy: $policy, nowEpoch: $now);
+        $credential = $request->getBearerToken() ?? $request->getApiKey();
+        if (!$byAddress->allowed || $credential === null) {
+            return $byAddress;
+        }
+
+        $byCredential = $this->attempt('credential:' . $credential, policy: $policy, nowEpoch: $now);
+
+        return $byCredential->remaining < $byAddress->remaining || !$byCredential->allowed ? $byCredential : $byAddress;
+    }
+
+    /**
+     * Returns the part of the address that belongs to one customer of a network provider. A single customer has
+     * 2^64 addresses of IPv6 and could otherwise use a new one for every request.
+     */
+    public static function networkOf(string $ip): string
+    {
+        $packed = \filter_var($ip, \FILTER_VALIDATE_IP, \FILTER_FLAG_IPV6) !== false ? \inet_pton($ip) : false;
+        if ($packed === false) {
+            return $ip;
+        }
+
+        return \str_starts_with($packed, "\0\0\0\0\0\0\0\0\0\0\xff\xff")
+            ? (string) \inet_ntop(\substr($packed, 12))
+            : \inet_ntop(\substr($packed, 0, 8) . \str_repeat("\0", 8)) . '/64';
     }
 
     /**
@@ -304,9 +337,9 @@ final class RateLimiter
         ?int $nowEpoch = null,
     ): RateLimitDecision {
         if ($this->maxBodyBytes > 0) {
-            $declaredLength = $request->getContentLength();
-            if ($declaredLength > $this->maxBodyBytes) {
-                throw new PayloadTooLargeException($declaredLength, $this->maxBodyBytes);
+            $length = $request->measureBody($this->maxBodyBytes);
+            if ($length > $this->maxBodyBytes) {
+                throw new PayloadTooLargeException($length, $this->maxBodyBytes);
             }
         }
 
@@ -341,22 +374,8 @@ final class RateLimiter
         if ($this->redis !== null) {
             $this->redis->del($bucketKey);
         }
+        $this->sharedCounter?->forget($bucketKey);
         $this->memoryCache->delete($bucketKey);
-    }
-
-    private function resolveRequestIdentity(Request $request, string $clientIp): string
-    {
-        $bearer = $request->getBearerToken();
-        if ($bearer !== null) {
-            return 'bearer:' . $bearer;
-        }
-
-        $apiKey = $request->getApiKey();
-        if ($apiKey !== null) {
-            return 'apikey:' . $apiKey;
-        }
-
-        return 'ip:' . $clientIp;
     }
 
     private function incrementWindowCounter(string $bucketKey, int $step, int $ttlSeconds): int
@@ -369,6 +388,10 @@ final class RateLimiter
             if ($total > 0) {
                 return $total;
             }
+        }
+
+        if ($this->sharedCounter !== null) {
+            return $this->sharedCounter->increment($bucketKey, $ttlSeconds, $step);
         }
 
         return $this->memoryCache->increment($bucketKey, $step, Duration::fromSeconds($ttlSeconds));

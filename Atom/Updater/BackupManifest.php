@@ -17,6 +17,7 @@ final readonly class BackupManifest implements JsonSerializable
      * @param array<string, array{size: int, sha256: string}> $files
      * @param list<string> $databaseTables
      * @param array{coreAndApp: list<string>, modules: list<string>} $migrationState
+     * @param list<string> $skippedSecrets Files with passwords left out, because the archive is not encrypted
      */
     public function __construct(
         public string $backupId,
@@ -38,6 +39,7 @@ final readonly class BackupManifest implements JsonSerializable
         public array $migrationState,
         public Duration $duration,
         public string $label = '',
+        public array $skippedSecrets = [],
     ) {}
 
     /**
@@ -95,6 +97,7 @@ final readonly class BackupManifest implements JsonSerializable
             ],
             duration: Duration::fromNanoseconds(\clamp($durationNs, 0, \PHP_INT_MAX)),
             label: (string) ($data['label'] ?? ''),
+            skippedSecrets: \array_values(\array_map(\strval(...), \is_array($data['skippedSecrets'] ?? null) ? $data['skippedSecrets'] : [])),
         );
     }
 
@@ -118,6 +121,7 @@ final readonly class BackupManifest implements JsonSerializable
         return [
             'backupId' => $this->backupId,
             'label' => $this->label,
+            'skippedSecrets' => $this->skippedSecrets,
             'createdAtUtc' => $this->createdAtUtc,
             'atomVersion' => $this->atomVersion,
             'profile' => $this->profile->value,

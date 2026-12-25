@@ -90,6 +90,11 @@ final class CoreFixesVerificationTest extends TestCase
             self::assertTrue($cache->set('shared_service_key', ['status' => 'warm'], Duration::fromSeconds(60)));
             self::assertSame(['status' => 'warm'], $app->cache()->get('shared_service_key'));
 
+            // The HTTP client works with defaults although this application has no config/http.php
+            $app->http->fake(['https://partner.example/*' => ['ok' => true]]);
+            self::assertTrue($app->http->cache(60)->get('https://partner.example/state')->json('ok'));
+            self::assertTrue($app->http->cache(60)->get('https://partner.example/state')->fromCache);
+
             // 3. Router::head() supports both static and TUS-style parameterized routes with empty wire body
             $app->router->head('/tus/files/{id:[a-f0-9\-]+}', static function (Request $req, Response $res): string {
                 $res->statusCode(200);

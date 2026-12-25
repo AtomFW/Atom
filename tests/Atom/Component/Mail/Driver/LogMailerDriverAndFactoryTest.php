@@ -89,6 +89,37 @@ final class LogMailerDriverAndFactoryTest extends TestCase
         $this->assertSame(587, $proxySmtp->Port);
     }
 
+    /**
+     * The proxy used to send with the plain mail() function when it could not use the selected driver.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('driversUnknownToProxy')]
+    public function testProxyRefusesDriverItCannotUse(string $driver, string $message): void
+    {
+        $factory = new MailerFactory(['default' => 'chosen', 'choices' => ['chosen' => ['driver' => $driver]]]);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage($message);
+        $factory->createProxy();
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function driversUnknownToProxy(): iterable
+    {
+        yield 'symfony' => ['symfony', 'Use create() instead'];
+        yield 'unknown' => ['pigeon', 'Unsupported mail driver "pigeon"'];
+    }
+
+    public function testProxyKeepsTransportOfEveryPhpMailerDriver(): void
+    {
+        $transports = ['smtp' => 'smtp', 'local' => 'sendmail', 'sendmail' => 'sendmail', 'native' => 'mail', 'mail' => 'mail', 'log' => 'mail'];
+        foreach ($transports as $driver => $transport) {
+            $factory = new MailerFactory(['default' => 'chosen', 'choices' => ['chosen' => ['driver' => $driver]]]);
+            $this->assertSame($transport, $factory->createProxy()->Mailer, $driver);
+        }
+    }
+
     private function isExportable(mixed $value): bool
     {
         if (\is_scalar($value) || $value === null) {

@@ -35,6 +35,7 @@ use Time\Duration;
 final class AtomCluster implements AtomModuleInterface
 {
     public const string VERSION = '1.0.0';
+    private const int MIN_KEY_LENGTH = 16;
 
     private const string REDIS_NODES_HASH = 'nodes:telemetry';
     private const string REDIS_STATE_HASH = 'state:shared';
@@ -122,7 +123,8 @@ final class AtomCluster implements AtomModuleInterface
         $this->encryptionEnabled = (bool) ($encCfg['on'] ?? true);
         $sharedKey = (string) ($encCfg['sharedKey'] ?? '');
         if ($sharedKey === '') {
-            $sharedKey = 'atom-cluster-default-key-' . $this->clusterId;
+            // Known only to this object, so nobody else can read or forge its data. A real cluster needs a common key.
+            $sharedKey = \bin2hex(\random_bytes(32));
         }
 
         $this->clusterCipher = new ExchangeCipher(
@@ -259,6 +261,8 @@ final class AtomCluster implements AtomModuleInterface
             return;
         }
 
+        self::assertKeysConfigured($clusterCfg);
+
         // Re-initialize from full `config/cluster.php` when booted inside Atom kernel
         $reconfigured = new self($clusterCfg, $this->redisAdapter);
         $this->config = $reconfigured->config;
@@ -291,6 +295,27 @@ final class AtomCluster implements AtomModuleInterface
         $app->on(Atom::EVENT_AFTER_REQUEST, function (): void {
             $this->activeInflightRequests = \max(0, $this->activeInflightRequests - 1);
         });
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     */
+    private static function assertKeysConfigured(#[SensitiveParameter] array $config): void
+    {
+        $supervisor = \is_array($config['supervisor'] ?? null) ? $config['supervisor'] : [];
+        $keys = ['CLUSTER_ENCRYPTION_KEY' => $config['encryption']['sharedKey'] ?? ''];
+        if ($supervisor['on'] ?? true) {
+            $keys['CLUSTER_SUPERVISOR_SECRET_KEY'] = $supervisor['secretKey'] ?? '';
+        }
+
+        foreach ($keys as $variable => $key) {
+            if (\strlen(\trim((string) $key)) < self::MIN_KEY_LENGTH) {
+                throw new RuntimeException(
+                    "The cluster is on, but {$variable} is missing or shorter than " . self::MIN_KEY_LENGTH . ' characters. '
+                    . 'Set the same random value on every server, for example from: php -r "echo bin2hex(random_bytes(32));"',
+                );
+            }
+        }
     }
 
     /**

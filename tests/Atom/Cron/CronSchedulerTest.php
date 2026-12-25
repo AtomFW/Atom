@@ -160,7 +160,7 @@ final class CronSchedulerTest extends TestCase
         // Acquire distributed lock from another node -> active scheduler skips locked task
         self::assertTrue($fileStore->acquireLock('cleanup', 'other-cluster-node', 1_700_000_100, 300));
 
-        $activeScheduler = new CronScheduler(store: $fileStore, enabled: true, workerOwnerId: 'local-node');
+        $activeScheduler = new CronScheduler(store: $fileStore, enabled: true, workerOwnerId: 'local-node', handlerNamespaces: ['Tests']);
         $lockedReport = $activeScheduler->runDue(1_700_000_110);
         self::assertSame([], $lockedReport->executedTasks);
         self::assertSame('locked_by_another_worker', $lockedReport->skippedTasks['cleanup']);
@@ -171,5 +171,25 @@ final class CronSchedulerTest extends TestCase
         self::assertSame(['cleanup'], $okReport->executedTasks);
         self::assertSame(['cleanup'], SampleStaticCronHandler::$invocations);
         self::assertSame(1, $fileStore->getTask('cleanup')?->runCount);
+    }
+
+    public function testTaskFromTheStorageCannotRunAnyClass(): void
+    {
+        $store = new FileCronStore($this->tempDir . '/cron_state.json');
+        new CronScheduler(store: $store)->register(
+            name: 'planted',
+            interval: 60,
+            handler: SampleStaticCronHandler::class . '::execute',
+            payload: ['job' => 'planted'],
+            runImmediatelyOnNextTick: true,
+        );
+
+        new CronScheduler(store: $store)->runDue(1_700_000_100);
+        self::assertSame([], SampleStaticCronHandler::$invocations);
+        self::assertStringContainsString('outside the namespaces', (string) $store->getTask('planted')?->lastError);
+
+        $config = ['driver' => ['driver' => 'file', 'path' => $this->tempDir . '/cron_state.json'], 'handlerNamespaces' => 'App, \\Tests\\'];
+        CronScheduler::fromConfig($config, projectRoot: $this->tempDir)->runDue(1_700_001_000);
+        self::assertSame(['planted'], SampleStaticCronHandler::$invocations);
     }
 }

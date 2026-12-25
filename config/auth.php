@@ -53,6 +53,7 @@ return [
          */
         'user' => [
             'class' => 'user',
+            // `expire`, `throttle` and `resettingThrottle` are reserved for password resetting, which Atom does not have yet.
             'expire' => 60,
             'throttle' => 60,
             'table' => env('AUTH_PASSWORD_RESET_TABLE', 'password_resets_token'),
@@ -61,6 +62,8 @@ return [
     ],
 
     /**
+     * Not used yet, because Atom does not have password resetting.
+     *
      * Number of seconds that a password reset token is valid for.
      * After this time, the token will be invalid and the user will need to request a new one.
      *
@@ -117,7 +120,7 @@ return [
         'on' => (bool) env('AUTH_LOCKOUT_ON', true),
 
         /**
-         * Maximum failed login attempts before temporary lockout.
+         * Maximum failed login attempts for one account from one address before temporary lockout.
          *
          * @var int
          */
@@ -129,6 +132,20 @@ return [
          * @var int
          */
         'decaySeconds' => (int) env('AUTH_LOCKOUT_DECAY_SECONDS', 900),
+
+        /**
+         * Maximum attempts from one address for all accounts together, within the same time.
+         *
+         * @var int
+         */
+        'maxAttemptsPerAddress' => (int) env('AUTH_LOCKOUT_MAX_ATTEMPTS_PER_ADDRESS', 20),
+
+        /**
+         * Maximum attempts for one account from all addresses together, within the same time.
+         *
+         * @var int
+         */
+        'maxAttemptsPerAccount' => (int) env('AUTH_LOCKOUT_MAX_ATTEMPTS_PER_ACCOUNT', 50),
     ],
 
     /**

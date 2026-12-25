@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace Atom\DataBase;
 
 use Atom\Atom;
+use Atom\DataBase\Schema\Collation;
+use Atom\DataBase\Schema\MigrationContext;
+use Atom\DataBase\Schema\SchemaBuilder;
+use Atom\DataBase\Schema\SchemaMigrationLoader;
+use Atom\DataBase\Schema\TableDefinition;
 use Atom\DateTime\DateTime;
-use PDO;
 use PDOStatement;
 use RuntimeException;
 
@@ -16,7 +20,6 @@ use function clamp;
 use function count;
 use function date;
 use function file_get_contents;
-use function gethostname;
 use function hash;
 use function hash_file;
 use function is_array;
@@ -24,7 +27,6 @@ use function is_dir;
 use function is_file;
 use function ksort;
 use function pathinfo;
-use function php_uname;
 use function preg_match;
 use function preg_replace;
 use function preg_split;
@@ -38,9 +40,13 @@ use function substr;
 use function trim;
 
 /**
- * Database schema migration runner supporting SQL (`.up.sql` / `.down.sql` / `.sql`)
- * and PHP migrations across Atom's internal `Atom/DataBase/migrations` directory
+ * Database schema migration runner for Atom's internal `Atom/DataBase/migrations` directory
  * and the application's `/migrations` directory, with SHA-512/256 integrity hashing.
+ *
+ * Supported files:
+ * - `<name>.schema.php`: described in PHP, works on every database (used by Atom itself)
+ * - `<name>.up.sql` / `<name>.down.sql` / `<name>.sql`: plain SQL
+ * - `<name>.php`: class with `up()` / `down()` methods
  */
 final class Migrations
 {
@@ -82,7 +88,7 @@ final class Migrations
         public readonly DateTime $datetime,
     ) {
         $this->config = $this->database->getConfig();
-        $this->sqlExecutor = new SqlMigrationExecutor($this->database->pdo);
+        $this->sqlExecutor = new SqlMigrationExecutor($this->database);
     }
 
     public function coreMigrationsDir(): string
@@ -98,7 +104,7 @@ final class Migrations
     }
 
     /**
-     * Applies pending Atom core SQL migrations (`Atom/DataBase/migrations`) and/or
+     * Applies pending Atom core migrations (`Atom/DataBase/migrations`) and/or
      * application migrations (`/migrations`).
      *
      * @return list<string> Applied migration identifiers
@@ -136,7 +142,7 @@ final class Migrations
     }
 
     /**
-     * Applies only Atom's internal SQL migrations located in `Atom/DataBase/migrations`.
+     * Applies only Atom's internal migrations located in `Atom/DataBase/migrations`.
      *
      * @return list<string>
      */
@@ -191,7 +197,7 @@ final class Migrations
                         throw new RuntimeException("Cannot downgrade missing migration '{$name}'.");
                     }
 
-                    if (!$this->isSqlite() && $this->downTouchesServersTable($name, $catalog[$name])) {
+                    if ($this->downTouchesServersTable($name, $catalog[$name])) {
                         $this->dropServerForeignKeyIfExists();
                     }
 
@@ -250,7 +256,7 @@ final class Migrations
                         throw new RuntimeException("Cannot downgrade missing migration '{$name}'.");
                     }
 
-                    if (!$this->isSqlite() && $this->downTouchesServersTable($name, $catalog[$name])) {
+                    if ($this->downTouchesServersTable($name, $catalog[$name])) {
                         $this->dropServerForeignKeyIfExists();
                     }
 
@@ -329,9 +335,11 @@ final class Migrations
     }
 
     /**
-     * Discovers SQL and PHP migrations inside a directory sorted naturally by base identifier.
+     * Discovers migrations inside a directory sorted naturally by base identifier.
      *
-     * @return array<string, array{upSql: ?string, downSql: ?string, phpFile: ?string, hash: string}>
+     * A `.schema.php` file wins over SQL files of the same name, which may remain after an update of Atom.
+     *
+     * @return array<string, array{upSql: ?string, downSql: ?string, phpFile: ?string, schemaFile: ?string, hash: string}>
      */
     public function discoverMigrationsInDirectory(string $directory): array
     {
@@ -344,8 +352,9 @@ final class Migrations
             return [];
         }
 
-        /** @var array<string, array{upSql: ?string, downSql: ?string, phpFile: ?string, hash: string}> $discovered */
+        /** @var array<string, array{upSql: ?string, downSql: ?string, phpFile: ?string, schemaFile: ?string, hash: string}> $discovered */
         $discovered = [];
+        $schemaMigrations = [];
 
         foreach ($entries as $entry) {
             if ($entry === '.' || $entry === '..' || $entry === '.gitkeep') {
@@ -357,10 +366,22 @@ final class Migrations
                 continue;
             }
 
+            $schemaName = SchemaMigrationLoader::nameOf($entry);
+            if ($schemaName !== null) {
+                $schemaMigrations[$schemaName] = [
+                    'upSql' => null,
+                    'downSql' => null,
+                    'phpFile' => null,
+                    'schemaFile' => $fullPath,
+                    'hash' => \hash('sha512/256', $this->readFileStrict($fullPath)),
+                ];
+                continue;
+            }
+
             if (\str_ends_with($entry, '.up.sql')) {
                 $baseName = \substr($entry, 0, -7);
                 $sql = $this->readFileStrict($fullPath);
-                $existing = $discovered[$baseName] ?? ['upSql' => null, 'downSql' => null, 'phpFile' => null, 'hash' => ''];
+                $existing = $discovered[$baseName] ?? ['upSql' => null, 'downSql' => null, 'phpFile' => null, 'schemaFile' => null, 'hash' => ''];
                 $existing['upSql'] = $sql;
                 $existing['hash'] = \hash('sha512/256', $sql . '|' . ($existing['downSql'] ?? ''));
                 $discovered[$baseName] = $existing;
@@ -370,7 +391,7 @@ final class Migrations
             if (\str_ends_with($entry, '.down.sql')) {
                 $baseName = \substr($entry, 0, -9);
                 $sql = $this->readFileStrict($fullPath);
-                $existing = $discovered[$baseName] ?? ['upSql' => null, 'downSql' => null, 'phpFile' => null, 'hash' => ''];
+                $existing = $discovered[$baseName] ?? ['upSql' => null, 'downSql' => null, 'phpFile' => null, 'schemaFile' => null, 'hash' => ''];
                 $existing['downSql'] = $sql;
                 $existing['hash'] = \hash('sha512/256', ($existing['upSql'] ?? '') . '|' . $sql);
                 $discovered[$baseName] = $existing;
@@ -385,6 +406,7 @@ final class Migrations
                     'upSql' => $upSql,
                     'downSql' => $downSql,
                     'phpFile' => null,
+                    'schemaFile' => null,
                     'hash' => \hash('sha512/256', $rawSql),
                 ];
                 continue;
@@ -396,11 +418,13 @@ final class Migrations
                     'upSql' => null,
                     'downSql' => null,
                     'phpFile' => $fullPath,
+                    'schemaFile' => null,
                     'hash' => $fileHash !== false ? $fileHash : '',
                 ];
             }
         }
 
+        $discovered = $schemaMigrations + $discovered;
         \ksort($discovered, \SORT_NATURAL);
 
         return $discovered;
@@ -460,10 +484,15 @@ final class Migrations
     }
 
     /**
-     * @param array{upSql: ?string, downSql: ?string, phpFile: ?string, hash: string} $spec
+     * @param array{upSql: ?string, downSql: ?string, phpFile: ?string, schemaFile: ?string, hash: string} $spec
      */
     private function executeUp(string $name, array $spec): void
     {
+        if ($spec['schemaFile'] !== null) {
+            SchemaMigrationLoader::load($spec['schemaFile'])->up($this->schema());
+            return;
+        }
+
         if ($spec['phpFile'] !== null) {
             require_once $spec['phpFile'];
             $className = \pathinfo($spec['phpFile'], \PATHINFO_FILENAME);
@@ -481,10 +510,15 @@ final class Migrations
     }
 
     /**
-     * @param array{upSql: ?string, downSql: ?string, phpFile: ?string, hash: string} $spec
+     * @param array{upSql: ?string, downSql: ?string, phpFile: ?string, schemaFile: ?string, hash: string} $spec
      */
     private function executeDown(string $name, array $spec): void
     {
+        if ($spec['schemaFile'] !== null) {
+            SchemaMigrationLoader::load($spec['schemaFile'])->down($this->schema());
+            return;
+        }
+
         if ($spec['phpFile'] !== null) {
             require_once $spec['phpFile'];
             $className = \pathinfo($spec['phpFile'], \PATHINFO_FILENAME);
@@ -530,53 +564,18 @@ final class Migrations
 
     protected function createMigrationsTable(): void
     {
-        $table = $this->migrationsTableName();
-
-        if ($this->isSqlite()) {
-            $this->database->pdo->exec("
-                CREATE TABLE IF NOT EXISTS \"{$table}\" (
-                    \"id\" INTEGER PRIMARY KEY AUTOINCREMENT,
-                    \"migration\" TEXT NOT NULL UNIQUE,
-                    \"migration_hash_file\" TEXT NOT NULL,
-                    \"withdrawn\" INTEGER NOT NULL DEFAULT 0,
-                    \"server_id\" INTEGER NOT NULL DEFAULT 1,
-                    \"updated_at\" TEXT NOT NULL,
-                    \"created_at\" TEXT NOT NULL
-                )
-            ");
-            return;
-        }
-
-        $this->database->pdo->exec("
-            CREATE TABLE IF NOT EXISTS `{$table}` (
-                `id` int NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                `migration` varchar(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT 'migration name file',
-                `migration_hash_file` varchar(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT 'to verify existing migrations',
-                `withdrawn` tinyint(1) NOT NULL DEFAULT '0' COMMENT '0 = used, 1 = withdrawn',
-                `server_id` mediumint UNSIGNED NOT NULL COMMENT 'from which server it was added | id from servers table',
-                `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'time when the data was updated',
-                `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'time when migration was added'
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin COMMENT='control of all migrations in the instance';
-        ");
-
-        $idxName = $this->safePrefix() . 'idx_migrations_server_id';
-        $stmt = $this->database->pdo->prepare('
-            SELECT COUNT(*)
-            FROM information_schema.STATISTICS
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = :table
-              AND COLUMN_NAME = :col
-        ');
-        $stmt->execute(['table' => $table, 'col' => 'server_id']);
-        try {
-            $exists = (int) $stmt->fetchColumn() > 0;
-        } finally {
-            $stmt->closeCursor();
-        }
-
-        if (!$exists) {
-            $this->database->pdo->exec("ALTER TABLE `{$table}` ADD KEY `{$idxName}` (`server_id`);");
-        }
+        $schema = $this->schema();
+        $schema->createTable('migrations', static function (TableDefinition $table): void {
+            $table->comment('control of all migrations in the instance');
+            $table->integer('id')->autoIncrement();
+            $table->string('migration')->collation(Collation::Ascii)->comment('migration name file');
+            $table->string('migration_hash_file', 128)->collation(Collation::Ascii)->comment('to verify existing migrations');
+            $table->flag('withdrawn')->default(0)->comment('0 = used, 1 = withdrawn');
+            $table->mediumInteger('server_id')->unsigned()->comment('from which server it was added | id from servers table');
+            $table->dateTime('updated_at')->useCurrent()->useCurrentOnUpdate()->comment('time when the data was updated');
+            $table->dateTime('created_at')->useCurrent()->comment('time when migration was added');
+        });
+        $schema->addIndex('migrations', ['server_id'], '{{prefix}}idx_migrations_server_id');
     }
 
     /**
@@ -584,24 +583,7 @@ final class Migrations
      */
     protected function getAppliedMigrations(): array
     {
-        $table = $this->migrationsTableName();
-        $sql = $this->isSqlite()
-            ? "SELECT \"migration\" FROM \"{$table}\" WHERE \"withdrawn\" = 0 ORDER BY \"id\" ASC"
-            : "SELECT `migration` FROM `{$table}` WHERE `withdrawn` = 0 ORDER BY `id` ASC";
-
-        $statement = $this->database->pdo->prepare($sql);
-        $statement->execute();
-
-        $items = [];
-        try {
-            while (($col = $statement->fetchColumn()) !== false) {
-                $items[] = (string) $col;
-            }
-        } finally {
-            $statement->closeCursor();
-        }
-
-        return $items;
+        return $this->appliedNames(\SortDirection::Ascending);
     }
 
     /**
@@ -609,24 +591,17 @@ final class Migrations
      */
     private function fetchAppliedDesc(): array
     {
-        $table = $this->migrationsTableName();
-        $sql = $this->isSqlite()
-            ? "SELECT \"migration\" FROM \"{$table}\" WHERE \"withdrawn\" = 0 ORDER BY \"id\" DESC"
-            : "SELECT `migration` FROM `{$table}` WHERE `withdrawn` = 0 ORDER BY `id` DESC";
+        return $this->appliedNames(\SortDirection::Descending);
+    }
 
-        $statement = $this->database->pdo->prepare($sql);
-        $statement->execute();
+    /**
+     * @return list<string>
+     */
+    private function appliedNames(\SortDirection $direction): array
+    {
+        $names = $this->store()->pluck('migrations', 'migration', ['withdrawn' => 0], orderBy: 'id', direction: $direction, limit: 0);
 
-        $items = [];
-        try {
-            while (($col = $statement->fetchColumn()) !== false) {
-                $items[] = (string) $col;
-            }
-        } finally {
-            $statement->closeCursor();
-        }
-
-        return $items;
+        return \array_values(\array_map(static fn(mixed $name): string => (string) $name, $names));
     }
 
     /**
@@ -634,50 +609,22 @@ final class Migrations
      */
     protected function saveMigrations(array $newMigrations): void
     {
-        $table = $this->migrationsTableName();
-        $datetimeSQL = $this->datetime->utc()->now()->format('Y-m-d H:i:s.u');
-        $isSqlite = $this->isSqlite();
-
-        $existsSql = $isSqlite
-            ? "SELECT \"id\" FROM \"{$table}\" WHERE \"migration\" = :name LIMIT 1"
-            : "SELECT `id` FROM `{$table}` WHERE `migration` = :name LIMIT 1";
-
-        $updateSql = $isSqlite
-            ? "UPDATE \"{$table}\" SET \"migration_hash_file\" = :hash, \"withdrawn\" = 0, \"updated_at\" = :updated_at WHERE \"migration\" = :name"
-            : "UPDATE `{$table}` SET `migration_hash_file` = :hash, `withdrawn` = 0, `updated_at` = :updated_at WHERE `migration` = :name";
-
-        $insertSql = $isSqlite
-            ? "INSERT INTO \"{$table}\" (\"migration\", \"migration_hash_file\", \"withdrawn\", \"server_id\", \"updated_at\", \"created_at\")
-               VALUES (:name, :hash, 0, 1, :updated_at, :created_at)"
-            : "INSERT INTO `{$table}` (`migration`, `migration_hash_file`, `withdrawn`, `server_id`, `updated_at`, `created_at`)
-               VALUES (:name, :hash, 0, 1, :updated_at, :created_at)";
-
-        $existsStmt = $this->database->pdo->prepare($existsSql);
-        $updateStmt = $this->database->pdo->prepare($updateSql);
-        $insertStmt = $this->database->pdo->prepare($insertSql);
+        $store = $this->store();
+        $now = $this->nowSql();
 
         foreach ($newMigrations as $migration) {
-            $existsStmt->execute(['name' => $migration['name']]);
-            try {
-                $existingId = $existsStmt->fetchColumn();
-            } finally {
-                $existsStmt->closeCursor();
+            $data = ['migration_hash_file' => $migration['hash'], 'withdrawn' => 0, 'updated_at' => $now];
+            if ($store->exists('migrations', ['migration' => $migration['name']])) {
+                $store->updateRows('migrations', $data, ['migration' => $migration['name']]);
+                continue;
             }
 
-            if ($existingId !== false) {
-                $updateStmt->execute([
-                    'name' => $migration['name'],
-                    'hash' => $migration['hash'],
-                    'updated_at' => $datetimeSQL,
-                ]);
-            } else {
-                $insertStmt->execute([
-                    'name' => $migration['name'],
-                    'hash' => $migration['hash'],
-                    'updated_at' => $datetimeSQL,
-                    'created_at' => $datetimeSQL,
-                ]);
-            }
+            $store->insertRow('migrations', [
+                'migration' => $migration['name'],
+                ...$data,
+                'server_id' => 1,
+                'created_at' => $now,
+            ]);
         }
 
         $this->ensureServerForeignKeyIfReady();
@@ -705,17 +652,11 @@ final class Migrations
             return;
         }
 
-        $table = $this->migrationsTableName();
-        $datetimeSQL = $this->datetime->utc()->now()->format('Y-m-d H:i:s.u');
-        $withdrawSql = $this->isSqlite()
-            ? "UPDATE \"{$table}\" SET \"withdrawn\" = 1, \"updated_at\" = :updated_at WHERE \"migration\" = :legacy AND \"withdrawn\" = 0"
-            : "UPDATE `{$table}` SET `withdrawn` = 1, `updated_at` = :updated_at WHERE `migration` = :legacy AND `withdrawn` = 0";
-
-        $stmt = $this->database->pdo->prepare($withdrawSql);
-        $stmt->execute([
-            'legacy' => $legacyName,
-            'updated_at' => $datetimeSQL,
-        ]);
+        $this->store()->updateRows(
+            'migrations',
+            ['withdrawn' => 1, 'updated_at' => $this->nowSql()],
+            ['migration' => $legacyName, 'withdrawn' => 0],
+        );
         unset($appliedSet[$legacyName]);
     }
 
@@ -756,137 +697,34 @@ final class Migrations
     }
 
     /**
-     * Attaches `migrations.server_id -> servers.id` foreign key on MySQL/MariaDB only once
-     * the `servers` table exists AND contains matching parent rows for all recorded migrations
-     * (including the default server `id = 1` seeded by `at0011_insert_servers`).
+     * Attaches `migrations.server_id -> servers.id` foreign key only once the `servers` table exists AND contains
+     * matching parent rows for all recorded migrations (including the default server `id = 1` seeded by
+     * `at0011_insert_servers`). SQLite cannot add it to an existing table and works without it.
      */
     private function ensureServerForeignKeyIfReady(): void
     {
-        if ($this->isSqlite()) {
-            return;
+        $schema = $this->schema();
+        if ($schema->hasTable('servers') && $this->store()->exists('servers', ['id' => 1])) {
+            $schema->addForeignKey('migrations', 'server_id', 'servers', 'id', '{{prefix}}migrations_ibfk_1');
         }
-
-        $table = $this->migrationsTableName();
-        $serversTable = $this->safePrefix() . 'servers';
-
-        $serversTableCheck = $this->database->pdo->prepare('
-            SELECT COUNT(*)
-            FROM information_schema.TABLES
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = :servers_table
-        ');
-        $serversTableCheck->execute(['servers_table' => $serversTable]);
-        try {
-            $hasServersTable = (int) $serversTableCheck->fetchColumn() > 0;
-        } finally {
-            $serversTableCheck->closeCursor();
-        }
-
-        if (!$hasServersTable) {
-            return;
-        }
-
-        $constraintCheck = $this->database->pdo->prepare('
-            SELECT COUNT(*)
-            FROM information_schema.KEY_COLUMN_USAGE
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = :table
-              AND COLUMN_NAME = :column
-              AND REFERENCED_TABLE_NAME IS NOT NULL
-        ');
-        $constraintCheck->execute([
-            'table' => $table,
-            'column' => 'server_id',
-        ]);
-        try {
-            $hasConstraint = (int) $constraintCheck->fetchColumn() > 0;
-        } finally {
-            $constraintCheck->closeCursor();
-        }
-
-        if ($hasConstraint) {
-            return;
-        }
-
-        $defaultServerCheck = $this->database->pdo->prepare("SELECT COUNT(*) FROM `{$serversTable}` WHERE `id` = 1");
-        $defaultServerCheck->execute();
-        try {
-            $hasDefaultServer = (int) $defaultServerCheck->fetchColumn() > 0;
-        } finally {
-            $defaultServerCheck->closeCursor();
-        }
-
-        if (!$hasDefaultServer) {
-            return;
-        }
-
-        $orphanCheck = $this->database->pdo->prepare("
-            SELECT COUNT(*)
-            FROM `{$table}` AS `m`
-            LEFT JOIN `{$serversTable}` AS `s` ON `s`.`id` = `m`.`server_id`
-            WHERE `s`.`id` IS NULL
-        ");
-        $orphanCheck->execute();
-        try {
-            $orphanCount = (int) $orphanCheck->fetchColumn();
-        } finally {
-            $orphanCheck->closeCursor();
-        }
-
-        if ($orphanCount > 0) {
-            return;
-        }
-
-        $constraintName = $this->safePrefix() . 'migrations_ibfk_1';
-        $this->database->pdo->exec(
-            "ALTER TABLE `{$table}` ADD CONSTRAINT `{$constraintName}` FOREIGN KEY (`server_id`) REFERENCES `{$serversTable}` (`id`);"
-        );
     }
 
     private function dropServerForeignKeyIfExists(): void
     {
-        if ($this->isSqlite()) {
-            return;
-        }
-
-        $table = $this->migrationsTableName();
-        $fkQuery = $this->database->pdo->prepare('
-            SELECT CONSTRAINT_NAME
-            FROM information_schema.KEY_COLUMN_USAGE
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = :table
-              AND COLUMN_NAME = :column
-              AND REFERENCED_TABLE_NAME IS NOT NULL
-        ');
-        $fkQuery->execute([
-            'table' => $table,
-            'column' => 'server_id',
-        ]);
-
-        $constraintNames = [];
-        try {
-            while (($fkName = $fkQuery->fetchColumn()) !== false) {
-                $safeFk = \preg_replace('/[^a-zA-Z0-9_]/', '', (string) $fkName) ?? '';
-                if ($safeFk !== '') {
-                    $constraintNames[] = $safeFk;
-                }
-            }
-        } finally {
-            $fkQuery->closeCursor();
-        }
-
-        foreach ($constraintNames as $safeFk) {
-            $this->database->pdo->exec("ALTER TABLE `{$table}` DROP FOREIGN KEY `{$safeFk}`;");
-        }
+        $this->schema()->dropForeignKeysOfColumn('migrations', 'server_id');
     }
 
     /**
-     * @param array{upSql: ?string, downSql: ?string, phpFile: ?string, hash: string} $spec
+     * @param array{upSql: ?string, downSql: ?string, phpFile: ?string, schemaFile: ?string, hash: string} $spec
      */
     private function downTouchesServersTable(string $name, array $spec): bool
     {
         if ($spec['phpFile'] !== null) {
             return true;
+        }
+
+        if ($spec['schemaFile'] !== null) {
+            return \str_contains($name, 'servers');
         }
 
         $downSql = $spec['downSql'] ?? '';
@@ -899,24 +737,17 @@ final class Migrations
 
     private function deleteMigrationRecord(string $migrationName): void
     {
-        $table = $this->migrationsTableName();
-        $sql = $this->isSqlite()
-            ? "DELETE FROM \"{$table}\" WHERE \"migration\" = :name"
-            : "DELETE FROM `{$table}` WHERE `migration` = :name";
-
-        $stmt = $this->database->pdo->prepare($sql);
-        $stmt->execute(['name' => $migrationName]);
+        $this->store()->deleteRows('migrations', ['migration' => $migrationName]);
     }
 
     public function prepare(string $sql): PDOStatement
     {
-        return $this->database->pdo->prepare($sql);
+        return $this->database->getPdo()->prepare($sql);
     }
 
     public function adaptMigration(string $sql): string
     {
-        $rawIp = \trim((string) ($this->config['server_addr'] ?? '127.0.0.1'));
-        $safeIp = \filter_var($rawIp, \FILTER_VALIDATE_IP) !== false ? $rawIp : '127.0.0.1';
+        $context = $this->context();
 
         return \str_replace(
             [
@@ -930,12 +761,12 @@ final class Migrations
             ],
             [
                 $this->safePrefix(),
-                (string) (\gethostname() ?: 'localhost'),
-                \php_uname('s'),
-                \php_uname('r'),
-                $safeIp,
-                $this->datetime->utc()->now()->format('Y-m-d H:i:s.u'),
-                (string) ($this->config['uri'] ?? 'http://localhost'),
+                $context->hostname,
+                $context->osName,
+                $context->osVersion,
+                $context->serverAddress,
+                $context->now,
+                $context->domain,
             ],
             $sql,
         );
@@ -948,9 +779,31 @@ final class Migrations
         }
     }
 
-    private function isSqlite(): bool
+    /**
+     * Connection that adds the table prefix of the migrations.
+     */
+    private function store(): Database
     {
-        return \strtolower((string) $this->database->pdo->getAttribute(PDO::ATTR_DRIVER_NAME)) === 'sqlite';
+        return $this->database->withPrefix($this->safePrefix());
+    }
+
+    private function schema(): SchemaBuilder
+    {
+        return SchemaBuilder::forDatabase($this->store(), $this->context());
+    }
+
+    private function context(): MigrationContext
+    {
+        return MigrationContext::forThisServer(
+            (string) ($this->config['uri'] ?? 'http://localhost'),
+            (string) ($this->config['server_addr'] ?? '127.0.0.1'),
+            $this->datetime->utc()->now(),
+        );
+    }
+
+    private function nowSql(): string
+    {
+        return $this->context()->now;
     }
 
     private function readFileStrict(string $path): string

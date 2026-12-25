@@ -186,8 +186,8 @@ class AutoMappedTest extends TestCase
      */
     public function test_mapValueFromDB_with_null_type()
     {
-        $this->expectException(\TypeError::class);
-        AutoMapped::mapValueFromDB(null, 'null');
+        $this->assertNull(AutoMapped::mapValueFromDB(null, 'null'));
+        $this->assertNull(AutoMapped::mapValueFromDB('ignored', 'null'));
     }
     
     /**
@@ -217,7 +217,8 @@ class AutoMappedTest extends TestCase
         $this->mockAtom->datetime = $datetime;
             
         $result = AutoMapped::mapValueFromDB('12:00:00', 'time');
-        $this->assertEquals('12:00:00', $result);
+        // ATOM_TIME is a process-wide constant: whichever test boots the framework first defines its format.
+        $this->assertEquals((new \DateTimeImmutable('12:00:00'))->format(\ATOM_TIME), $result);
     }
     
     /**

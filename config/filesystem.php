@@ -40,7 +40,7 @@ return [
             'public' => [
                 'driver' => 'public',
                 'root' => env('FILESYSTEM_PUBLIC_ROOT', 'storage/public'),
-                'url' => env('FILESYSTEM_PUBLIC_URL', rtrim(env('APP_URL'), "/") . '/storage'),
+                'url' => env('FILESYSTEM_PUBLIC_URL', rtrim((string) env('APP_URL', 'http://localhost'), '/') . '/storage'),
                 'visibility' => 'public', // private (only for app domain) | public (visible from the Internet as from anywhere)
                 'throw' => false,
                 'report' => false,
@@ -162,6 +162,22 @@ return [
      * @var bool
      */
     'autoConvertGifToMove' => env('FILESYSTEM_AUTO_CONVERT_GIF_TO_MOVE', true),
+
+    /**
+     * Processing of images (`Atom\Images`).
+     *
+     * @var array
+     */
+    'image' => [
+        /**
+         * Largest image that may be decoded, in pixels (width x height, multiplied by the number of frames).
+         *
+         * Decoding takes at least 4 bytes per pixel, so 64 million pixels need about 256 MB of memory.
+         *
+         * @var int
+         */
+        'maxPixels' => (int) env('FILESYSTEM_IMAGE_MAX_PIXELS', 64000000),
+    ],
 
     /**
      * Temporary upload and staging directory configuration (strictly inside runtime/).

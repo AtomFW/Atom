@@ -13,6 +13,12 @@ declare(strict_types=1);
 
 use Atom\Cron\CronScheduler;
 
+// Some hosting providers start cron jobs with php-cgi, so only a request coming from a browser is refused.
+if (\PHP_SAPI !== 'cli' && (isset($_SERVER['REQUEST_METHOD']) || isset($_SERVER['REMOTE_ADDR']))) {
+    \http_response_code(404);
+    exit(1);
+}
+
 require_once __DIR__ . '/vendor/autoload.php';
 
 $report = CronScheduler::runFromEnvironment(__DIR__);

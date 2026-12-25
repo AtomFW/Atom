@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Atom\Form;
 
+use Atom\Atom;
 use Atom\Filter\InputFilter;
 use Atom\Filter\TypeCaster;
 use Atom\Model;
+use Atom\Security\CsrfGuard;
 
 /**
  * HTML Form builder with XSS-safe attribute rendering and automatic type-inferred field creation.
@@ -15,6 +17,8 @@ class Form
 {
     /**
      * Begins an HTML `<form>` element and returns a Form builder instance.
+     *
+     * A form sent with `POST` to this site also gets the hidden CSRF token.
      *
      * @param array<string, scalar> $options
      */
@@ -36,8 +40,32 @@ class Form
             InputFilter::escapeHtml($method),
             \implode(' ', $attributes),
         );
+        if (\strcasecmp(\trim($method), 'post') === 0 && !self::isForeignAddress($action)) {
+            echo self::csrfField();
+        }
 
         return new self();
+    }
+
+    /**
+     * Hidden field with the CSRF token, for forms written without `begin()`.
+     */
+    public static function csrfField(): string
+    {
+        $app = isset(Atom::$app) ? Atom::$app : null;
+        if ($app === null || !isset($app->csrf) || !$app->csrf->isEnabled() || $app->session === null) {
+            return '';
+        }
+
+        return \sprintf('<input type="hidden" name="%s" value="%s">', CsrfGuard::FIELD, $app->csrf->token($app->session));
+    }
+
+    /**
+     * The token must not be sent to another site.
+     */
+    private static function isForeignAddress(string $action): bool
+    {
+        return \preg_match('#^\s*(?:[a-z][a-z0-9+.-]*:|[/\\\\]{2})#i', $action) === 1;
     }
 
     public static function end(): void

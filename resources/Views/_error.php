@@ -1,5 +1,9 @@
 <?php
-/** @var $exception \Exception */
+
+/** @var \Throwable $exception */
+
+use Atom\Filter\InputFilter;
+
 ?>
 
-<h3><?php echo $exception->getCode() ?> - <?php echo $exception->getMessage() ?></h3>
+<h3><?php echo InputFilter::escapeHtml($exception->getCode()) ?> - <?php echo InputFilter::escapeHtml($exception->getMessage()) ?></h3>

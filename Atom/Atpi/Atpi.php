@@ -21,11 +21,13 @@ use Atom\LiveData\LiveData;
 use Atom\Model;
 use Atom\Router;
 use Atom\Security\RateLimiter;
+use Atom\Security\ReplayGuard;
 use Atom\Uuid\UidFactory;
 use JsonSerializable;
 use SensitiveParameter;
 use Throwable;
 use Time\Duration;
+use WeakMap;
 
 /**
  * Core ATPI (Atom API) subsystem (`Atom::$app->atpi`).
@@ -67,6 +69,11 @@ final class Atpi
     private string $signatureHeader;
     private string $timestampHeader;
     private int $maxSignatureSkewSeconds;
+    private bool $acceptLegacySignature;
+    private ?ReplayGuard $replayGuard = null;
+
+    /** @var WeakMap<Request, true>|null */
+    private ?WeakMap $verifiedRequests = null;
 
     private bool $rateLimitEnabled;
     private string $currentGroupPrefix = '';
@@ -118,6 +125,7 @@ final class Atpi
         $this->signatureHeader = (string) ($authCfg['signatureHeader'] ?? 'X-ATPI-Signature');
         $this->timestampHeader = (string) ($authCfg['timestampHeader'] ?? 'X-ATPI-Timestamp');
         $this->maxSignatureSkewSeconds = \clamp((int) ($authCfg['maxSignatureSkewSeconds'] ?? 300), 5, 86_400);
+        $this->acceptLegacySignature = (bool) ($authCfg['acceptLegacySignature'] ?? false);
 
         $rlCfg = \is_array($config['rateLimit'] ?? null) ? $config['rateLimit'] : [];
         $this->rateLimitEnabled = (bool) ($rlCfg['on'] ?? true);
@@ -656,7 +664,11 @@ final class Atpi
     }
 
     /**
-     * Computes an HMAC-SHA256 signature (`timestamp.method.path.body`) for secure inter-Atom `atpi` calls.
+     * Signs a request to another Atom application: its time, method, address with the query string, body and a random
+     * identifier, thanks to which the same request is accepted only once.
+     *
+     * @param string $path Path with the query string, exactly as it will be sent (`/atpi/v1/orders?status=new`)
+     * @return array<string, string> Headers to add to the request
      */
     public function signPayload(
         string $method,
@@ -672,17 +684,31 @@ final class Atpi
         }
 
         $ts = $timestamp ?? \time();
-        $canonical = $ts . '.' . \strtoupper(\trim($method)) . '.' . $path . '.' . $rawBody;
-        $signature = \hash_hmac('sha256', $canonical, $secret);
+        $nonce = \bin2hex(\random_bytes(16));
 
         return [
             $this->timestampHeader => (string) $ts,
-            $this->signatureHeader => $signature,
+            $this->signatureHeader => 'v2.' . $nonce . '.' . self::signatureV2($ts, $nonce, $method, $path, $rawBody, $secret),
         ];
     }
 
+    private static function signatureV2(
+        int $timestamp,
+        string $nonce,
+        string $method,
+        string $target,
+        string $rawBody,
+        #[SensitiveParameter]
+        string $secret,
+    ): string {
+        $canonical = \implode("\n", ['ATPI2', $timestamp, $nonce, \strtoupper(\trim($method)), $target, \hash('sha256', $rawBody)]);
+
+        return \hash_hmac('sha256', $canonical, $secret);
+    }
+
     /**
-     * Verifies an incoming HMAC-SHA256 signed inter-Atom `Request` using constant-time `hash_equals()` and anti-replay skew checks.
+     * Verifies a request signed with `signPayload()`. A request sent for the second time is refused, but the same
+     * `Request` object may be verified again.
      */
     public function verifySignedRequest(
         Request $request,
@@ -707,10 +733,33 @@ final class Atpi
             return false;
         }
 
-        $canonical = $ts . '.' . \strtoupper($request->getMethod()) . '.' . $request->getUrl() . '.' . $request->getRawBody();
-        $expectedSig = \hash_hmac('sha256', $canonical, $secret);
+        $providedSig = \trim($providedSig);
+        if (\preg_match('/^v2\.([0-9a-f]{32})\.[0-9a-f]{64}$/D', $providedSig, $match) === 1) {
+            $query = $request->getQueryString();
+            $target = $request->getUrl() . ($query !== '' ? '?' . $query : '');
+            $expectedSig = 'v2.' . $match[1] . '.'
+                . self::signatureV2($ts, $match[1], $request->getMethod(), $target, $request->getRawBody(), $secret);
+        } elseif ($this->acceptLegacySignature) {
+            $canonical = $ts . '.' . \strtoupper($request->getMethod()) . '.' . $request->getUrl() . '.' . $request->getRawBody();
+            $expectedSig = \hash_hmac('sha256', $canonical, $secret);
+        } else {
+            return false;
+        }
 
-        return \hash_equals($expectedSig, \trim($providedSig));
+        if (!\hash_equals($expectedSig, $providedSig)) {
+            return false;
+        }
+
+        $this->verifiedRequests ??= new WeakMap();
+        if (!isset($this->verifiedRequests[$request])) {
+            $this->replayGuard ??= ReplayGuard::shared('atpi-replay');
+            if (!$this->replayGuard->accept($providedSig, $this->maxSignatureSkewSeconds)) {
+                return false;
+            }
+            $this->verifiedRequests[$request] = true;
+        }
+
+        return true;
     }
 
     /**
@@ -736,6 +785,19 @@ final class Atpi
         }
 
         return false;
+    }
+
+    /**
+     * Origin that may call the endpoints from a browser (`*` for any), or an empty text when CORS is off.
+     */
+    public function corsOrigin(): string
+    {
+        return $this->corsEnabled ? $this->corsAllowOrigin : '';
+    }
+
+    public function corsAllowsCredentials(): bool
+    {
+        return $this->corsEnabled && $this->corsAllowCredentials && $this->corsAllowOrigin !== '*';
     }
 
     public function applyCorsHeaders(Response $response): void

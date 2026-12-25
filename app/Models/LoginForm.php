@@ -6,6 +6,8 @@ namespace App\Models;
 
 use Atom\Atom;
 use Atom\Model;
+use Atom\Modules\UserAuth\LoginThrottle;
+use Atom\Modules\UserAuth\UserAuth;
 
 final class LoginForm extends Model
 {
@@ -61,16 +63,32 @@ final class LoginForm extends Model
 
     public function login(): bool
     {
-        $user = User::findOne(['email' => $this->email]);
-
-        if (!$user instanceof User) {
-            $this->addError('email', 'User does not exist with this email address');
+        $throttle = LoginThrottle::fromConfig();
+        $address = Atom::$app->request->getClientIp(trustProxy: true);
+        if (!$throttle->allows($this->email, $address)) {
+            $this->addError('email', "Too many attempts. Try again in {$throttle->minutes()} minutes.");
             return false;
         }
 
-        if (!\password_verify($this->password, $user->password)) {
-            $this->addError('password', 'Password is incorrect');
+        $user = User::findOne(['email' => $this->email]);
+        $auth = new UserAuth();
+        $hashing = UserAuth::configuredHashing();
+        $isCorrect = $auth->verifyPassword($this->password, $user instanceof User ? $user->password : '', $hashing);
+
+        // One message for both cases, so nobody can check which addresses have an account.
+        if (!$user instanceof User || !$isCorrect) {
+            $this->addError('password', 'The email address or password is incorrect');
             return false;
+        }
+
+        $throttle->succeeded($this->email, $address);
+        if (!$user->isAllowedToSignIn()) {
+            $this->addError('email', 'This account is not active');
+            return false;
+        }
+
+        if ($auth->needsRehash($user->password, $hashing)) {
+            User::updateWhere(['password_hash' => $auth->hashPassword($this->password, $hashing)], ['id' => $user->id]);
         }
 
         return Atom::$app->account !== null && Atom::$app->account->login($user);

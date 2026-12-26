@@ -22,6 +22,7 @@ use Atom\Filter\TypeCaster;
 use Atom\Log\T4LOG;
 use Atom\Modules\Modul;
 use Atom\Modules\ModuleMigrationRunner;
+use Atom\Runner\RunnerExamples;
 use Atom\Shrink\Shrink;
 use Atom\Updater\BackupManifest;
 use Atom\Updater\UpdateCheckpoint;
@@ -502,6 +503,14 @@ final class Terminal
             ));
         }
 
+        if (in_array($cmd, ['view:show', 'view:head', 'view:examples'], true)) {
+            $names = $cmd === 'view:examples'
+                ? array_keys(new RunnerExamples($this->projectRoot)->all())
+                : new ViewFiles($this->projectRoot)->all(onlyTemplates: true);
+
+            return array_values(array_filter($names, static fn(string $name): bool => str_starts_with($name, $argPrefix)));
+        }
+
         if ($cmd === 'completion') {
             $shells = ['bash', 'zsh', 'pwsh'];
             return array_values(array_filter(
@@ -707,19 +716,19 @@ final class Terminal
     {
         $widths = [];
         foreach ($headers as $i => $h) {
-            $widths[$i] = strlen($h);
+            $widths[$i] = \mb_strwidth($h);
         }
 
         foreach ($rows as $row) {
             foreach ($row as $i => $cell) {
-                $widths[$i] = max($widths[$i] ?? 0, strlen($cell));
+                $widths[$i] = max($widths[$i] ?? 0, \mb_strwidth($cell));
             }
         }
 
         $borderParts = [];
         $headerParts = [];
         foreach ($headers as $i => $h) {
-            $w = $widths[$i] ?? strlen($h);
+            $w = $widths[$i] ?? \mb_strwidth($h);
             $borderParts[] = str_repeat('─', $w + 2);
             $headerParts[] = ' ' . $this->style(str_pad($h, $w), 'bold', 'cyan') . ' ';
         }
@@ -736,7 +745,8 @@ final class Terminal
             $cells = [];
             foreach ($headers as $i => $_) {
                 $cellVal = $row[$i] ?? '';
-                $cells[] = ' ' . str_pad($cellVal, $widths[$i]) . ' ';
+                // str_pad() counts bytes, and a letter such as "ó" has two of them.
+                $cells[] = ' ' . str_pad($cellVal, $widths[$i] + strlen($cellVal) - \mb_strwidth($cellVal)) . ' ';
             }
             $this->writeln('│' . implode('│', $cells) . '│');
         }
@@ -1004,6 +1014,14 @@ BASH,
         $this->bindCommand('swoole:start', fn(array $args): int => ($this->commands['serve'])($args, $this), 'Alias for serve (Swoole HTTP worker)');
 
         $this->bindCommand('route:review', fn(array $args): int => new RouteReview($this->projectRoot)->run($this, $args), 'Find routes that need no permission (`route:review [--all]`)');
+
+        $this->bindCommand('view:check', fn(array $args): int => new ViewCheck($this->projectRoot)->run($this, $args), 'Find mistakes in Runner templates without showing them (`view:check [--app]`)');
+        $this->bindCommand('view:make', fn(array $args): int => new ViewMake($this->projectRoot)->run($this, $args), 'Create a Runner template (`view:make <view> [--type=page] [--title=] [--description=] [--extends=] [--fields=] [--force]`)');
+        $this->bindCommand('view:examples', fn(array $args): int => new ViewMake($this->projectRoot)->examples($this, $args), 'List examples for `view:make`, or show one (`view:examples [example]`)');
+        $this->bindCommand('view:head', fn(array $args): int => new ViewHead($this->projectRoot)->run($this, $args), 'Show or change the title and other tags of a page (`view:head <view> [--title=] [--description=] [--auto] [--remove=]`)');
+        $this->bindCommand('view:list', fn(array $args): int => new ViewShow($this->projectRoot)->list($this, $args), 'List views with their layouts and titles (`view:list [--templates]`)');
+        $this->bindCommand('view:show', fn(array $args): int => new ViewShow($this->projectRoot)->show($this, $args), 'Show the parts of a template and the values it needs (`view:show <view>`)');
+        $this->bindCommand('view:directives', fn(array $args): int => new ViewShow($this->projectRoot)->directives($this, $args), 'Show what can be written in a template (`view:directives [word]`)');
 
         $this->bindCommand('call', fn(array $args): int => $this->handleCallCommand($args), 'Invoke any Atom\* class method (`call Class::method [arg1] [arg2] [--ctor=json]`)');
         $this->bindCommand('classes', fn(array $args): int => $this->handleClassesCommand($args), 'List discoverable Atom\* classes or inspect public methods of a class');
@@ -1678,9 +1696,7 @@ BASH,
             $domainUri = Config::isLoaded('app') && is_array($a = Config::get('app'))
                 ? (string) ($a['uri'] ?? $a['url'] ?? 'http://localhost')
                 : 'http://localhost';
-            $db = Database::fromExistingPdo($this->customPdo);
-            $db->pdo = $this->customPdo;
-            $db->setTablePrefix($prefix);
+            $db = Database::fromExistingPdo($this->customPdo, $prefix);
 
             return ['db' => $db, 'dt' => $dt, 'prefix' => $prefix, 'domainUri' => $domainUri];
         }
@@ -2462,15 +2478,13 @@ BASH,
      */
     private function tokenizeCommandLine(string $line): array
     {
-        \preg_match_all('/"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"|\'([^\']*)\'|(\S+)/', $line, $matches, \PREG_SET_ORDER);
+        // The value of an option may be in quotes as well: --label="On leave".
+        \preg_match_all('/(--[\w-]+=)?(?:"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"|\'([^\']*)\')|(\S+)/', $line, $matches, \PREG_SET_ORDER | \PREG_UNMATCHED_AS_NULL);
         $tokens = [];
-        foreach ($matches as $m) {
-            if (isset($m[1]) && $m[1] !== '') {
-                $tokens[] = \stripslashes($m[1]);
-            } elseif (isset($m[2]) && $m[2] !== '') {
-                $tokens[] = $m[2];
-            } elseif (isset($m[3])) {
-                $tokens[] = $m[3];
+        foreach ($matches as [, $option, $quoted, $literal, $word]) {
+            $token = $word ?? $option . ($literal ?? \stripslashes((string) $quoted));
+            if ($token !== '') {
+                $tokens[] = $token;
             }
         }
 

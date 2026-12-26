@@ -1,0 +1,32 @@
+Tdom Library License
+Author: Timonix
+Website: http://tdom.timonix.pl
+Email: t.ch@timonix.pl
+
+All copyrights (economic and moral) to the software belong exclusively to the author (Timonix).
+
+1. PRIVATE (NON-COMMERCIAL) USE
+The library is made available free of charge solely for private, educational and non-commercial use.
+Distribution, dissemination and resale of the source code in any form are prohibited, except as provided in section 5. Modification of the code is permitted solely for the user's own non-commercial use, subject to section 4.
+
+2. COMMERCIAL USE
+Any use of the library in commercial projects (profit-making projects, business applications, SaaS products, etc.) requires the prior written consent of the author and payment of an agreed license fee for the maintenance and development of the project. Resale of the library as a standalone product is strictly prohibited. Modification of the code is permitted only to ensure necessary interoperability or to urgently fix critical bugs in the user's own environment, subject to the obligations described in section 4.
+
+3. DISCLAIMER OF LIABILITY (AS IS)
+The software is provided "as is" (AS IS), without any warranties, express or implied, including in particular the warranty of fitness for a particular purpose. In no event shall the author bear civil or criminal liability for any claims, damage, loss of data or other harm (including lost profits) arising from the use of, or the inability to use, this library.
+
+4. OBLIGATION TO REPORT BUGS (BUG REPORTING)
+The licensee (both commercial and non-commercial) is obliged to promptly report to the author (at the email address given above) all bugs and defects found in the library. A bug report must contain clear technical data:
+- a detailed description of how and under what circumstances the bug occurred,
+- the code fragments, selectors and data sets (e.g. the parsed HTML code) used by the user,
+so that the author can correctly reproduce the problem, eliminate the bug and release an updated version of the software.
+
+5. DISTRIBUTION WITH THE ATOM FRAMEWORK
+As an exception to section 1, the library may be distributed free of charge as part of the Atom framework (https://github.com/AtomFW/Atom), provided that:
+- the library is not modified,
+- this license file is included with it,
+- it is not distributed or sold separately from the Atom framework.
+This exception covers distribution only. Anyone who receives the library in this way may use it only under the terms of this license, including section 2 for commercial use.
+
+6. AUTOMATIC ACCEPTANCE OF THE LICENSE
+Any use of the Tdom library automatically constitutes full acceptance of this license and an obligation to comply with it. No signature or separate statement is required. Use includes in particular running the library, calling its code and enabling it in the settings of an application (in the Atom framework: APP_DOM=true). Anyone who does not accept this license must not use the library.

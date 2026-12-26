@@ -8,6 +8,8 @@ Downloading, installing, using, integrating, distributing, or otherwise accessin
 
 The Author shall not be liable for any errors, inaccuracies, omissions, ambiguities, or deficiencies that may exist within the text of this License. If the User disagrees with any provision of this License, the User must immediately cease using the Framework.
 
+The Framework is provided "AS IS", without any warranty, and is used entirely at the User's own risk. See section 10.
+
 ---
 
 # Framework Community License (FCL) v2.0
@@ -144,29 +146,62 @@ Nothing in this License shall be construed as transferring ownership of any inte
 
 ## 10. Disclaimer of Warranty and Liability
 
-THE FRAMEWORK IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND.
+### 10.1. No Warranty
 
-THE AUTHOR DISCLAIMS ALL WARRANTIES, INCLUDING BUT NOT LIMITED TO:
+THE FRAMEWORK IS PROVIDED "AS IS" AND "AS AVAILABLE", WITH ALL FAULTS AND WITHOUT WARRANTY OF ANY KIND, EXPRESS, IMPLIED, OR STATUTORY.
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE AUTHOR DISCLAIMS ALL WARRANTIES, INCLUDING BUT NOT LIMITED TO:
 
 * MERCHANTABILITY,
 * FITNESS FOR A PARTICULAR PURPOSE,
 * SECURITY,
 * NON-INFRINGEMENT,
+* ACCURACY OF RESULTS AND DOCUMENTATION,
 * UNINTERRUPTED OR ERROR-FREE OPERATION.
 
-THE AUTHOR SHALL NOT BE LIABLE FOR:
+No advice or information given by the Author, in any form, creates a warranty.
+
+### 10.2. Use at the User's Own Risk
+
+USE OF THE FRAMEWORK IS ENTIRELY AT THE USER'S OWN RISK. The User alone is responsible for:
+
+1. Deciding whether the Framework is suitable for the User's purpose.
+2. Testing the Framework and applications based on it before using them in production.
+3. Configuration, security, updates, and regular backups of data.
+4. Compliance of the User's applications with the law, including the protection of personal data.
+
+The Framework is not designed for use where its failure could lead to death, personal injury, or serious damage to property or the environment. The User uses it for such purposes solely at the User's own risk.
+
+### 10.3. Limitation of Liability
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE AUTHOR SHALL NOT BE LIABLE, WHETHER IN CONTRACT, TORT (INCLUDING NEGLIGENCE), OR UNDER ANY OTHER LEGAL THEORY, FOR:
 
 * LOSS OF DATA,
 * LOSS OF REVENUE,
 * LOSS OF CUSTOMERS,
 * LOSS OF PROFITS,
+* BUSINESS INTERRUPTION,
+* SECURITY BREACHES AND UNAUTHORIZED ACCESS TO DATA,
+* CLAIMS OF THIRD PARTIES,
 * INDIRECT DAMAGES,
 * DIRECT DAMAGES,
 * CONSEQUENTIAL DAMAGES,
 * INCIDENTAL DAMAGES,
-* SPECIAL DAMAGES.
+* SPECIAL DAMAGES,
 
-USE OF THE FRAMEWORK IS ENTIRELY AT THE USER'S OWN RISK.
+ARISING FROM THE USE OF, OR THE INABILITY TO USE, THE FRAMEWORK, EVEN IF THE AUTHOR HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+If, despite the above, the Author is found liable, the total liability of the Author shall not exceed the license fees actually paid by the User to the Author for the Framework during the twelve (12) months preceding the event giving rise to the claim, or EUR 50 if no such fees were paid.
+
+### 10.4. Third-Party Claims
+
+To the maximum extent permitted by applicable law, the User shall indemnify the Author against claims of third parties, including reasonable legal costs, arising from the User's applications, from the User's use of the Framework, or from the User's violation of this License or of the law.
+
+### 10.5. Scope
+
+1. This section also protects contributors to the Framework and applies to all components supplied with it, including Tdom.
+2. This section remains in force after the termination of this License.
+3. Nothing in this License excludes or limits liability that cannot be excluded or limited under applicable law, in particular liability for damage caused intentionally, or the statutory rights of consumers.
 
 ## 11. License Violations
 
@@ -199,11 +234,20 @@ The Author reserves the right to pursue legal remedies arising from License viol
 
 For licensing inquiries:
 
-Email: [97761906+di-Timonix@users.noreply.github.com]
+Email: t.ch@timonix.pl
 
 GitHub: https://github.com/AtomFW/Atom
 
-## 13. Final Provisions
+## 13. Tdom Library
+
+The Framework includes the Tdom library (directory `Atom/Lib/Tdom`), which has its own license: `Atom/Lib/Tdom/LICENSE` (the "Tdom License").
+
+1. Tdom is governed by the Tdom License and not by this License. The rights granted in this License, including commercial use, do not extend to Tdom, except that unmodified Tdom may be distributed as part of the Framework together with the Tdom License.
+2. Tdom is disabled by default. Enabling it in the `.env` file (`APP_DOM=true`), or using it in any other way, automatically constitutes full acceptance of the Tdom License and an obligation to comply with it.
+3. Commercial use of Tdom requires the prior written consent of its author and payment of an agreed license fee, regardless of the revenue limits in section 6 of this License.
+4. A User who does not accept the Tdom License must leave Tdom disabled (`APP_DOM=false`) and must not use it.
+
+## 14. Final Provisions
 
 If any provision of this License is determined to be invalid or unenforceable, the remaining provisions shall remain in full force and effect.
 

@@ -84,11 +84,10 @@ class Database extends Connection
     /** @var array<string, mixed> */
     private array $appConfig = [];
 
-    public string $tablePrefix = '';
+    /** Prefix of table names, read only. It comes from `config/database.php`; `withPrefix()` gives a connection with another one. */
+    public private(set) string $tablePrefix = '';
 
-    /**
-     * Read-only property hook exposing configured table prefix without allowing mutation via `$db->prefix`.
-     */
+    /** The same as `$tablePrefix`. */
     public string $prefix {
         get => $this->tablePrefix;
     }
@@ -300,19 +299,6 @@ class Database extends Connection
         return str_replace('{{prefix}}', $safePrefix, $sql);
     }
 
-    public function setTablePrefix(string $prefix): static
-    {
-        $sanitized = self::sanitizePrefix($prefix);
-        $this->tablePrefix = $sanitized;
-        $this->config['prefix'] = $sanitized;
-        if (isset($this->smartConnection) && $this->smartConnection !== $this) {
-            $this->smartConnection->tablePrefix = $sanitized;
-            $this->smartConnection->config['prefix'] = $sanitized;
-        }
-
-        return $this;
-    }
-
     /**
      * Returns a view of the same connection that adds another prefix to table names.
      */
@@ -323,7 +309,7 @@ class Database extends Connection
             return $this;
         }
 
-        return self::fromExistingPdo($this->getPdo())->setTablePrefix($sanitized);
+        return self::fromExistingPdo($this->getPdo(), $sanitized);
     }
 
     public function enableAutoTypeTranslation(bool $enabled = true): static
@@ -496,10 +482,12 @@ class Database extends Connection
         return $this->quoteIdentifier($this->assertSafeIdentifier($resolved));
     }
 
-    public static function fromExistingPdo(PDO $pdo): Database
+    public static function fromExistingPdo(PDO $pdo, string $prefix = ''): Database
     {
         SchemaTypes::register();
         $instance = new static(['pdo' => $pdo], self::driverFor($pdo), new Configuration());
+        $instance->tablePrefix = self::sanitizePrefix($prefix);
+        $instance->config['prefix'] = $instance->tablePrefix;
         $instance->pdo = $pdo;
         $instance->externalPdo = $pdo;
         $instance->smartConnection = $instance;

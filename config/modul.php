@@ -144,6 +144,16 @@ return [
         ],
 
         /**
+         * Lists from the table `allowed_values` for JavaScript (`Atom/Modules/AllowedValueScript`). It gives only the lists
+         * named in `DB_ALLOWED_VALUES_SCRIPT_LISTS`, so without this setting it does nothing.
+         *
+         * @var array{on: bool}
+         */
+        'AllowedValueScript' => [
+            'on' => (bool) env('MODULE_ALLOWED_VALUE_SCRIPT', true),
+        ],
+
+        /**
          * Texts in many languages, also for JavaScript (`Atom/Modules/Translation`), with settings in `config/translation.php`.
          *
          * @var array{on: bool}

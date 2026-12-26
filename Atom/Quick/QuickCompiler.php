@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Quick;
 
+use Atom\Support\ViewCache;
 use PhpToken;
 use RuntimeException;
 
@@ -49,11 +50,8 @@ final class QuickCompiler
      */
     public static function compile(string $viewFile, string $cacheDir): string
     {
-        $modified = \filemtime($viewFile);
-        $version = \implode("\0", [self::class, self::FORMAT, $viewFile, $modified, \filesize($viewFile)]);
-        $target = $cacheDir . \DIRECTORY_SEPARATOR . \hash('xxh128', $version) . '.php';
-        // A copy as old as the view may miss a change saved within the same second.
-        if (\is_file($target) && \filemtime($target) > $modified) {
+        $target = ViewCache::path($viewFile, $cacheDir, self::class, self::FORMAT);
+        if (ViewCache::isFresh($target, $viewFile)) {
             return $target;
         }
 
@@ -73,7 +71,7 @@ final class QuickCompiler
             return $viewFile;
         }
 
-        self::write($target, self::markPlaceholders($source, $viewFile));
+        ViewCache::write($target, self::markPlaceholders($source, $viewFile));
 
         return $target;
     }
@@ -148,26 +146,5 @@ final class QuickCompiler
         }
 
         return \is_dir($directory) && \is_writable($directory);
-    }
-
-    private static function write(string $target, string $code): void
-    {
-        $directory = \dirname($target);
-        if (!\is_dir($directory) && !\mkdir($directory, 0750, true) && !\is_dir($directory)) {
-            throw new RuntimeException("Failed to create view cache directory: {$directory}");
-        }
-
-        $temporary = $target . '.' . \bin2hex(\random_bytes(6)) . '.tmp';
-        if (\file_put_contents($temporary, $code, \LOCK_EX) === false) {
-            throw new RuntimeException("Failed to write view cache file: {$temporary}");
-        }
-
-        if (!\rename($temporary, $target)) {
-            \unlink($temporary);
-            // Another process may have prepared the same view at the same moment.
-            if (!\is_file($target)) {
-                throw new RuntimeException("Failed to move view cache file into place: {$target}");
-            }
-        }
     }
 }

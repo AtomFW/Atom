@@ -180,7 +180,7 @@ return new class implements SchemaMigration {
 };
 ```
 
-Table names get the configured prefix by themselves. Plain `<name>.up.sql` and `<name>.down.sql` files still work, but they are written for one database. Differences to keep in mind:
+Table names get the configured prefix by themselves. Read it from `$app->db->prefix` or `$app->db->getPrefix()`; it cannot be changed, and `$app->db->withPrefix('old_')` gives a second connection object with another prefix. Plain `<name>.up.sql` and `<name>.down.sql` files still work, but they are written for one database. Differences to keep in mind:
 
 - SQLite adds foreign keys only while a table is being created, so the core migrations leave them out there.
 - PostgreSQL compares text case-sensitively, also in columns that ignore case on MySQL and SQLite.
@@ -200,6 +200,8 @@ Table names get the configured prefix by themselves. Plain `<name>.up.sql` and `
 - **LiveData (`Atom\LiveData`)**: Server-Sent Events with `Last-Event-ID` catch-up and keep-alive heartbeats, usable in single routes or as a dedicated microservice (`APP_ATOM_ROLE=livedata`).
 - **Cron Scheduler (`Atom\Cron`)**: One entry point (`cron.php` or `cron:run`) for all tasks, with database, Redis, file, and memory stores and distributed per-task locks.
 - **Updater & Backups (`Atom\Updater`)**: Checkpointed migration upgrades and downgrades, plus verifiable backups with optional AEAD encryption.
+- **Templates (`Atom\Runner`)**: Directives, layouts and components similar to Blade, with checks of unsafe places. See [Runner](#runner-templates).
+- **HTML Documents (`Atom\Dom\Dom`)**: Reading and changing HTML with CSS selectors through the built-in library Tdom: `$app->dom->loadHtml($html)->find('a.link', 0)->text()`. Off by default; by setting `APP_DOM=true` you accept the [license of Tdom](#license).
 - **Identifiers (`Atom\Uuid`)**: UUID v1/v4/v6/v7/v8, ULID, TypeID, NanoID, KSUID, and Snowflake, configured in `config/uid.php`.
 
 ## Built-in Modules
@@ -216,6 +218,7 @@ Modules are switched on and off in `config/modul.php` or through `.env`. Default
 | `AtomExchange` | Encrypted, authenticated data exchange between Atom nodes | on |
 | `AccessGuard` | Early blocking by IP/CIDR, fingerprint, and country | on |
 | `Translation` | Texts in many languages, also for JavaScript | on |
+| `AllowedValueScript` | Lists from `allowed_values` for JavaScript; opens an address only for lists you name | on |
 | `AllowedValueManager` | Safe changes of the lists in the table `allowed_values` | off |
 | `PermissionManager` | Roles and permissions in the database, with tools to manage them safely | off |
 | `AtomCluster` | Load balancing and state synchronization across Atom servers | off |
@@ -259,6 +262,9 @@ php atom.php module:downgrade ErrorDebugger --steps=1
 # Check migration status, or roll back core migrations
 php atom.php migrate:status
 php atom.php migrate:down
+
+# Prepare all views and templates and show mistakes with their file and line
+php atom.php view:check
 
 # Check .env against the installed Atom version, or look one variable up in the PHP files
 php atom.php env:validate
@@ -423,6 +429,69 @@ For other texts, such as an e-mail, use `quick()->render('Hello {{name}}', ['nam
 - Views with placeholders are prepared once in `runtime/cache/views`. The directory must be writable; `php atom.php cache:clear` empties it.
 - `QUICK_ON=false` turns placeholders in views off, except for `{{content}}` in a layout.
 
+## Runner: Templates
+
+A view named `<name>.runner.php` is a template with directives similar to Blade. It is used before `<name>.php`, and both kinds
+can be mixed: a template may stand in a PHP layout and the other way round. Everything from
+[Quick](#quick-placeholders-in-views-and-texts) works in templates too.
+
+```html
+{{-- resources/Views/shop/cart.runner.php, shown by renderView('shop/cart', [...]) or renderView('shop.cart', [...]) --}}
+@extends('Layouts.shop')
+@section('title', 'Cart')
+
+@section('body')
+    <h1>{{t:cart.title}}</h1>
+    @forelse ($products as $product)
+        <x-card :title="$product->name" class="{{ $loop->first ? 'first' : '' }}">
+            {{product.name}} costs @money($product->price, 'PLN')
+        </x-card>
+    @empty
+        <p>The cart is empty.</p>
+    @endforelse
+
+    <form method="post">@csrf <select name="status">@allowed('orders.status_id', $statusId)</select></form>
+@endsection
+
+@push('js')<script>const products = {{js: $products}};</script>@endpush
+```
+
+| Kind | In a template |
+| --- | --- |
+| Values | `{{ $user->name }}` or `{{ any(PHP) }}`, `{{user.name}}` (Quick key), `{!! $trustedHtml !!}`, `{{js: $value}}`, `{{url: $link}}` |
+| Conditions | `@if @elseif @else @endif`, `@unless`, `@isset`, `@empty(...)`, `@switch @case @default`, `@auth`, `@guest`, `@can`, `@cannot`, `@canany`, `@env`, `@production`, `@once` |
+| Loops | `@foreach`, `@forelse … @empty … @endforelse`, `@for`, `@while`, `@break($condition)`, `@continue($condition)`, and `$loop` with `index`, `iteration`, `first`, `last`, `even`, `odd`, `count`, `remaining`, `depth`, `parent` |
+| Layouts | `@extends`, `@section … @endsection` or `@show`, `@parent`, `@yield('name', 'default')`, `@hasSection`, `@sectionMissing`, `@push`, `@pushOnce`, `@prepend`, `@stack`, `{{content}}` |
+| Parts | `@include`, `@includeIf`, `@includeWhen`, `@includeUnless`, `@includeFirst`, `@each('row', $rows, 'row', 'empty')` |
+| Forms | `@csrf`, `@field($model, 'email')`, `@error($model, 'email') {{ $message }} @enderror`, `@flash('saved') {{ $message }} @endflash`, `@allowed('users.status_id', $current)`, `@checked`, `@selected`, `@disabled`, `@readonly`, `@required`, `@class(['big', 'active' => $isActive])` |
+| Texts | `@t('cart.title')`, `@number`, `@percent`, `@money`, `@date`, `@time`, `@dateTime`, `@ago` in the language of the visitor, `@json` |
+| Other | `@head`, `@php … @endphp`, `@use('App\Models\User')`, `@verbatim … @endverbatim`, `@dump`, `{{-- comment --}}`, `@@if` for the text `@if`, `@{{name}}` for a JavaScript template |
+
+**Components** are templates in `resources/Views/Components/`. `<x-form.input>` or `<x-card>` shows
+`Components/form/input.runner.php` or `Components/card.runner.php`:
+
+```html
+@props(['type' => 'info', 'title'])
+<div @attributes(['class' => "card card-{$type}"])><h2>{{ $title }}</h2>{{ $slot }}</div>
+```
+
+`@props` names the values of the component; one without a default must be given. Other attributes go to `@attributes`, which joins
+classes. `:name="$php"` passes a PHP value, and `<x-slot:footer>…</x-slot>` fills the variable `$footer`.
+
+**Own directives** are added before the first view, for example in `public/index.php`:
+
+```php
+runner()->directive('stars', static fn(int $count): string => str_repeat('★', $count));     // @stars(5), escaped for HTML
+runner()->directive('badge', static fn(string $text) => runner()->html('<b>' . htmlspecialchars($text) . '</b>'));
+runner()->if('premium', static fn(User $user): bool => $user->isPremium());                 // @premium($user) … @else … @endpremium
+```
+
+- `{{ }}` checks its place like Quick: in `<script>` and `onclick` write `{{js: $value}}`, at the start of `href` or `src` `{{url: $value}}`. A wrong place throws an exception that tells what to write.
+- Text typed by visitors is never read as a template, also when it contains `{{…}}`, `@if` or `<x-card>`.
+- Errors show the file and line of the template, not of the prepared file. `php atom.php view:check` prepares all views, so mistakes are found before deployment.
+- Templates are prepared again when their file changes. A change inside a directive added by `runner()` works at once.
+- `@method`, `@style` and components made of PHP classes do not exist. The router reads only the real HTTP method, and CSS built from values is not safe.
+
 ## Allowed Values
 
 The table `allowed_values` keeps the values allowed in a column, such as roles, statuses and types of accounts. Use their
@@ -452,8 +521,25 @@ php atom.php allowed:off users.status_id on_leave
 
 In code use `$app->modul->get('AllowedValueManager')->admin()`, and over HTTP `/atpi/v1/values/...` after
 `DB_ALLOWED_VALUES_API=true`. Every change needs the permission `values.edit` and is written in the history. Names used by the
-framework cannot be deleted, and a value cannot be deleted while a row uses it; switch it off instead. Lists named in
-`DB_ALLOWED_VALUES_SCRIPT_LISTS` can be read by anybody at `/_atom/allowed/{list}`.
+framework cannot be deleted, and a value cannot be deleted while a row uses it; switch it off instead.
+
+### Allowed Values in JavaScript
+
+`resources/js/AtomAllowed.js` gives the same lists to a script. Put them in the page, or read them from the server:
+
+```js
+const allowed = new AtomAllowed({{js:lists}});                      // 'lists' => $app->allowedValues->forScript(['orders.status_id'])
+const allowed = await AtomAllowed.load(['orders.status_id']);       // or from /_atom/allowed?lists=orders.status_id
+
+const status = allowed.list('orders.status_id');
+status.is(order.status_id, 'sent', 'delivered');
+status.label(order.status_id);                                      // in the language of the visitor
+status.fill(document.querySelector('#status'), order.status_id);    // options of a <select>
+```
+
+`load()` reads only lists named in `DB_ALLOWED_VALUES_SCRIPT_LISTS=orders.status_id,users.account_type_id`. **Anybody can read
+them**, so do not name lists that should stay private. Without this setting the module `AllowedValueScript` opens no address.
+The server must still check every value it receives; models do it by themselves.
 
 ## Permissions
 
@@ -759,7 +845,12 @@ composer docs
 
 ## License
 
-See [License.md](License.md) (Community License (FCL) 2.0).
+See [License.md](License.md) (Community License (FCL) 2.0). Atom is provided "as is", without any warranty, and you use it at your own
+risk (section 10 of the license).
+
+The library Tdom in `Atom/Lib/Tdom` has its [own license](Atom/Lib/Tdom/LICENSE). It is off by default. **Any use of
+Tdom, such as `APP_DOM=true` in `.env`, automatically means that you accept its license and must follow it.** It allows free private, educational and non-commercial use;
+commercial use needs written consent of the author and an agreed fee. Unmodified Tdom may be passed on as part of Atom, but not separately. If you do not accept it, leave `APP_DOM=false`.
 
 ## Authors
 

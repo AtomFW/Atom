@@ -54,6 +54,7 @@ use Atom\Modules\UserAuth\Account;
 use Atom\Modules\UserAuth\UserModel;
 use Atom\Permission\Permissions;
 use Atom\Quick\Quick;
+use Atom\Runner\Runner;
 use Atom\Security\BrowserProtection;
 use Atom\Security\ConnectionSaving;
 use Atom\Security\BearerGuard;
@@ -305,6 +306,9 @@ class Atom
 
     /** Fills in `{{key}}` in views and other texts. */
     public Quick $quick;
+
+    /** Own directives of Runner templates, in short `runner()`. */
+    public Runner $runner;
 
     /** Who may do what (`config/permission.php`). */
     public Permissions $permissions;
@@ -737,7 +741,8 @@ class Atom
 
         $this->data = new DataRegistry();
         $this->quick = Quick::fromConfig();
-        $this->view = new View(quick: $this->quick);
+        $this->runner = new Runner();
+        $this->view = new View(quick: $this->quick, runner: $this->runner);
         $this->modul->boot($this);
 
         $updaterCfgRaw = Config::isLoaded('updater') ? $this->config->get('updater') : [];
@@ -1269,8 +1274,7 @@ class Atom
                 if ($isDebug && $debugger instanceof ErrorDebugger) {
                     $finalOutput = $debugger->renderThrowable($e, $this->request);
                 } else {
-                    $errorViewFile = \rtrim(self::$ROOT_DIR, '/\\') . '/resources/Views/_error.php';
-                    if (\is_file($errorViewFile)) {
+                    if ($this->view?->exists('_error') === true) {
                         // Details of a server error (queries, paths, addresses) stay in the log.
                         $shown = $isDebug || $resolvedStatus < 500 ? $e : new Exception('Internal Server Error', $resolvedStatus);
                         try {

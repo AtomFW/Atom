@@ -33,6 +33,28 @@ final class QuickContext
         $this->script = new QuickScript();
     }
 
+    /**
+     * A copy is made for every branch of a condition, which must not change the others.
+     */
+    public function __clone(): void
+    {
+        $this->script = clone $this->script;
+    }
+
+    /**
+     * Tells what the browser does with the value of an attribute: `code`, `url` (opens the address) or `text`.
+     */
+    public static function kindOf(string $attribute): string
+    {
+        $attribute = \strtolower($attribute);
+
+        return match (true) {
+            \preg_match('/^on[a-z]+$/', $attribute) === 1, $attribute === 'style', $attribute === 'srcdoc' => 'code',
+            \in_array($attribute, self::URL_ATTRIBUTES, true) => 'url',
+            default => 'text',
+        };
+    }
+
     public function read(string $html): void
     {
         $length = \strlen($html);
@@ -66,6 +88,22 @@ final class QuickContext
     public function isInAttribute(): bool
     {
         return $this->state === QuickContextState::Value;
+    }
+
+    /**
+     * Tells whether the place is between the tags, where elements can be put.
+     */
+    public function isInText(): bool
+    {
+        return $this->state === QuickContextState::Text;
+    }
+
+    /**
+     * Tells whether the place is inside a tag, where attributes can be put.
+     */
+    public function isInTag(): bool
+    {
+        return $this->state === QuickContextState::Tag;
     }
 
     /**

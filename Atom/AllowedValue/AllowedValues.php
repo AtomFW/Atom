@@ -74,6 +74,22 @@ final class AllowedValues
     }
 
     /**
+     * Many lists for JavaScript: `new AtomAllowed({{js:lists}})` (`resources/js/AtomAllowed.js`).
+     *
+     * @param list<string> $names Tables and columns, such as `users.status_id`
+     * @return array<string, list<array{id: int, key: string, label: string}>>
+     */
+    public function forScript(array $names, ?string $locale = null): array
+    {
+        $lists = [];
+        foreach ($names as $name) {
+            $lists[$name] = $this->list($name)->forScript($locale);
+        }
+
+        return $lists;
+    }
+
+    /**
      * @return list<string>
      */
     public function names(): array

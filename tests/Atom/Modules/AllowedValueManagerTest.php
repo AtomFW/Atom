@@ -178,7 +178,7 @@ final class AllowedValueManagerTest extends TestCase
 
     public function testApi(): void
     {
-        $this->open(config: ['database' => ['allowedValues' => ['api' => true, 'scriptLists' => 'users.account_type_id']]]);
+        $this->open(config: ['database' => ['allowedValues' => ['api' => true]]]);
         $address = '/atpi/v1/values';
         $this->app->user = null;
         self::assertSame(403, $this->send('GET', $address)[0]);
@@ -197,11 +197,6 @@ final class AllowedValueManagerTest extends TestCase
         self::assertSame(403, $this->send('DELETE', "{$address}/users.role_id/editor")[0]);
         $history = $this->send('GET', "{$address}/history?list=users.account_type_id&limit=1")[1];
         self::assertSame(['delete', $person], [$history[0]['action'], $history[0]['actor_id']]);
-
-        $this->app->user = null;
-        [$status, $values] = $this->send('GET', '/_atom/allowed/users.account_type_id');
-        self::assertSame([200, ['id' => 45, 'key' => 'private', 'label' => 'private']], [$status, $values[0]]);
-        self::assertSame(404, $this->send('GET', '/_atom/allowed/users.role_id')[0], 'Only lists from the configuration are public.');
     }
 
     public function testCommands(): void

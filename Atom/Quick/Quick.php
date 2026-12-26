@@ -145,11 +145,9 @@ final readonly class Quick
                     throw QuickException::because($placeholder, "{$prefix}: works only in {{ }}.");
                 }
 
-                $value = $this->resolve($inside, $placeholder, $prefix, $sources, $path);
+                $value = $this->value($inside, $placeholder, $prefix, $sources, $path);
 
-                return $isInAttribute || ($escapeHtml && !$isRaw && $prefix !== 'js')
-                    ? \htmlspecialchars($value, \ENT_QUOTES | \ENT_SUBSTITUTE, 'UTF-8')
-                    : $value;
+                return $this->write($value, $placeholder, $prefix, $isInAttribute, $isRaw || !$escapeHtml);
             },
             $text,
         );
@@ -158,6 +156,30 @@ final readonly class Quick
         }
 
         return \str_replace($marker, '', $filled);
+    }
+
+    /**
+     * Writes a value the way a placeholder does.
+     *
+     * @param string $placeholder Shown in the message when the value cannot be written
+     * @param string $prefix `js`, `url` or an empty text
+     * @param bool $isInAttribute Whether a value for JavaScript stands in an attribute and must be escaped for HTML as well
+     * @throws QuickException When the value has no text form or is not a safe address
+     */
+    public function write(mixed $value, string $placeholder, string $prefix = '', bool $isInAttribute = false, bool $isRaw = false): string
+    {
+        $text = $this->convert($value, $placeholder, $prefix);
+        $isEscaped = $prefix === 'js' ? $isInAttribute : !$isRaw;
+
+        return $isEscaped ? \htmlspecialchars($text, \ENT_QUOTES | \ENT_SUBSTITUTE, 'UTF-8') : $text;
+    }
+
+    /**
+     * Tells whether the text between the braces is a key, perhaps with `?? "text"`.
+     */
+    public static function isKey(string $inside): bool
+    {
+        return \preg_match(self::KEY, \trim(\explode('??', $inside, 2)[0])) === 1;
     }
 
     /**
@@ -186,10 +208,13 @@ final readonly class Quick
     }
 
     /**
+     * Finds the value of one placeholder.
+     *
      * @param string $inside Text between the braces without the prefix: a key and perhaps `?? "text"`
      * @param non-empty-list<array<int|string, mixed>> $sources
+     * @throws QuickException When the value is missing or not allowed
      */
-    private function resolve(string $inside, string $placeholder, string $prefix, array $sources, QuickPath $path): string
+    public function value(string $inside, string $placeholder, string $prefix, array $sources, QuickPath $path): mixed
     {
         $parts = \explode('??', $inside, 2);
         $key = \trim($parts[0]);
@@ -204,17 +229,17 @@ final readonly class Quick
 
         $match = $this->find($key, $sources, $path);
         if ($match->isFound) {
-            return $this->convert($match->value, $placeholder, $prefix);
+            return $match->value;
         }
         if ($match->isForbidden) {
             throw QuickException::because($placeholder, $match->problem);
         }
         if ($default === null && \str_starts_with($key, 't:') && self::translator() !== null) {
             // The module decides what happens with a missing text, the same as for t().
-            return $this->convert(self::translator()->text(\substr($key, 2)), $placeholder, $prefix);
+            return self::translator()->text(\substr($key, 2));
         }
         if ($default !== null) {
-            return $this->convert(\substr($default, 1, -1), $placeholder, $prefix);
+            return \substr($default, 1, -1);
         }
 
         $optional = ($prefix === '' ? '' : "{$prefix}:") . $key;

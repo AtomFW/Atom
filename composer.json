@@ -2,7 +2,7 @@
     "name": "timonix/atom",
     "description": "Atom is a simple, easy to use mini PHP framework",
     "type": "project",
-    "license": "MIT",
+    "license": "proprietary",
     "authors": [
         {
             "name": "Timonix"

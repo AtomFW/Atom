@@ -35,8 +35,8 @@ return [
      *
      * - `checkModels`: models refuse to store a value that is not on the list of its column
      * - `cacheSeconds`: how long other processes may still see an old list after a change
-     * - `scriptLists`: lists that anybody may read as JSON at `/_atom/allowed/{list}`, for example `users.account_type_id`
-     *   (needs `MODULE_ALLOWED_VALUE_MANAGER=true`)
+     * - `scriptLists`: lists that anybody may read as JSON at `/_atom/allowed`, for example `users.account_type_id`
+     *   (module `AllowedValueScript`, in JavaScript `AtomAllowed.load()`)
      * - `usedIn`: other columns with values of a list, checked before a value is deleted, for example
      *   `'users.status_id' => ['invitations.status_id']`
      * - `api`: addresses `/atpi/v1/values/...` for changing the lists over HTTP (needs the same module)

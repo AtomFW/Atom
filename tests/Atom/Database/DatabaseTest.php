@@ -50,7 +50,7 @@ class DatabaseTest extends TestCase
      */
     public function test_table_with_empty_prefix_returns_original_name()
     {
-        $this->database->tablePrefix = '';
+        $this->database->boot([]);
         
         $result = $this->database->table('users');
         $this->assertEquals('users', $result);
@@ -61,7 +61,7 @@ class DatabaseTest extends TestCase
      */
     public function test_table_with_existing_prefix_returns_qualified_name()
     {
-        $this->database->setTablePrefix('prefix_');
+        $this->database->boot(['prefix' => 'prefix_']);
         
         $result = $this->database->table('users');
         $this->assertEquals('prefix_users', $result);
@@ -72,7 +72,7 @@ class DatabaseTest extends TestCase
      */
     public function test_table_with_override_prefix_uses_custom_prefix()
     {
-        $this->database->setTablePrefix('default_');
+        $this->database->boot(['prefix' => 'default_']);
         
         $result = $this->database->table('users', 'custom_');
         $this->assertEquals('custom_users', $result);
@@ -83,7 +83,7 @@ class DatabaseTest extends TestCase
      */
     public function test_table_with_existing_prefix_already_prefixed_returns_original()
     {
-        $this->database->setTablePrefix('prefix_');
+        $this->database->boot(['prefix' => 'prefix_']);
         
         $result = $this->database->table('prefix_users', alreadyPrefixed: true);
         $this->assertEquals('prefix_users', $result);
@@ -94,9 +94,33 @@ class DatabaseTest extends TestCase
      */
     public function test_table_does_not_guess_already_prefixed_names()
     {
-        $this->database->setTablePrefix('prefix_');
+        $this->database->boot(['prefix' => 'prefix_']);
 
         $this->assertEquals('prefix_prefix_users', $this->database->table('prefix_users'));
+    }
+
+    /**
+     * The prefix can be read from outside, but not changed.
+     */
+    public function test_prefix_is_read_only()
+    {
+        $database = Database::fromExistingPdo(new \PDO('sqlite::memory:'), 'at_;x');
+
+        $this->assertSame(['at_x', 'at_x', 'at_x', 'at_x'], [$database->prefix, $database->tablePrefix, $database->getPrefix(), $database->prefix()]);
+        $this->assertSame('at_xusers', $database->prefix('users'));
+        $this->assertFalse(method_exists($database, 'setTablePrefix'));
+
+        $other = $database->withPrefix('shop_');
+        $this->assertSame(['shop_', 'at_x'], [$other->prefix, $database->prefix]);
+
+        foreach (['prefix', 'tablePrefix'] as $name) {
+            try {
+                $database->{$name} = 'x_';
+                $this->fail("{$name} was changed.");
+            } catch (\Error $e) {
+                $this->assertSame('at_x', $database->{$name});
+            }
+        }
     }
 
     /**

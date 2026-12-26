@@ -14,8 +14,8 @@ final readonly class HeadGenerate
     private const string TITLE_PLACEHOLDER = '{{headTitle}}';
     private const string DESCRIPTION_PLACEHOLDER = '{{headDescription}}';
 
-    /** @var list<string> Placeholders put into the generated tags, which the view fills in for every page. */
-    public const array PLACEHOLDERS = [self::TITLE_PLACEHOLDER, self::DESCRIPTION_PLACEHOLDER];
+    /** @var array<string, string> Placeholders put into the generated tags, which the view fills in for every page. */
+    public const array PLACEHOLDERS = ['title' => self::TITLE_PLACEHOLDER, 'description' => self::DESCRIPTION_PLACEHOLDER];
 
     /**
      * @param array<string, mixed> $option

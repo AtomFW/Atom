@@ -49,8 +49,7 @@ final class ClusterDatabaseManager
      */
     public function bindPdo(PDO $pdo, string $prefix = ''): Database
     {
-        $db = Database::fromExistingPdo($pdo);
-        $db->setTablePrefix($prefix !== '' ? $prefix : (string) ($this->remoteConfig['prefix'] ?? ''));
+        $db = Database::fromExistingPdo($pdo, $prefix !== '' ? $prefix : (string) ($this->remoteConfig['prefix'] ?? ''));
         $this->database = $db;
 
         return $db;

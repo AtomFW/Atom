@@ -9,12 +9,8 @@ use Atom\Atom;
 use Atom\Config\Config;
 use Atom\DataBase\Database;
 use Atom\Exception\ForbiddenException;
-use Atom\Exception\NotFoundException;
-use Atom\HttpFoundation\Request;
-use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Modules\PermissionManager\PermissionActor;
-use Atom\Permission\PublicRoute;
 use Atom\Security\SafetyDataStructureVariable;
 use Atom\Terminal\Terminal;
 use LogicException;
@@ -61,13 +57,6 @@ final class AllowedValueManager implements AtomModuleInterface
         $config = self::config();
         if (\filter_var($config['api'] ?? false, \FILTER_VALIDATE_BOOL)) {
             new AllowedValueApi($this)->register($app->atpi);
-        }
-        $public = self::names($config['scriptLists'] ?? '');
-        if ($public !== []) {
-            $app->router->get(
-                '/_atom/allowed/{list:\w+\.\w+}',
-                #[PublicRoute] static fn(Request $request, Response $response): string => self::sendToScript($app->allowedValues, $public, $request, $response),
-            );
         }
     }
 
@@ -126,23 +115,6 @@ final class AllowedValueManager implements AtomModuleInterface
     }
 
     /**
-     * @param list<string> $public
-     */
-    private static function sendToScript(AllowedValues $values, array $public, Request $request, Response $response): string
-    {
-        $list = (string) $request->getRouteParam('list');
-        if (!\in_array($list, $public, true)) {
-            throw new NotFoundException();
-        }
-
-        $content = $response->json($values->list($list)->forScript());
-        $response->setHeader('Cache-Control', 'private, no-cache');
-        $response->withETag(\hash('xxh128', $content));
-
-        return $response->isNotModified($request) ? '' : $content;
-    }
-
-    /**
      * @return array<array-key, mixed> Part `allowedValues` of `config/database.php`
      */
     private static function config(): array
@@ -151,15 +123,5 @@ final class AllowedValueManager implements AtomModuleInterface
         $config = \is_array($database) ? $database['allowedValues'] ?? [] : [];
 
         return \is_array($config) ? $config : [];
-    }
-
-    /**
-     * @return list<string>
-     */
-    private static function names(mixed $names): array
-    {
-        $names = \is_array($names) ? $names : \explode(',', (string) $names);
-
-        return \array_values(\array_diff(\array_map(static fn(mixed $name): string => \trim((string) $name), $names), ['']));
     }
 }

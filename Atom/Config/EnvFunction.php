@@ -19,6 +19,7 @@ use Atom\Modules\AccessGuard\AccessGuard;
 use Atom\Modules\AtomExchange\AtomExchange;
 use Atom\Quick\Quick;
 use Atom\Router;
+use Atom\Runner\Runner;
 use Atom\Security\RateLimiter;
 use Atom\Support\AtomDataSentinel;
 use Atom\Support\DataRegistry;
@@ -62,6 +63,17 @@ if (!\function_exists('quick')) {
     function quick(): Quick
     {
         return isset(Atom::$app) && isset(Atom::$app->quick) ? Atom::$app->quick : Quick::fromConfig();
+    }
+}
+
+if (!\function_exists('runner')) {
+    /**
+     * Own directives of Runner templates: `runner()->directive('price', ...)`, `runner()->if('premium', ...)`, and ready
+     * HTML: `runner()->html('<b>new</b>')`.
+     */
+    function runner(): Runner
+    {
+        return isset(Atom::$app) && isset(Atom::$app->runner) ? Atom::$app->runner : new Runner();
     }
 }
 

@@ -103,6 +103,41 @@ final class TerminalTest extends TestCase
         self::assertStringContainsString('a.b', $output);
     }
 
+    public function testViewCheckFindsMistakesInTemplates(): void
+    {
+        $directory = $this->tempDir . '/resources/Views/shop';
+        \mkdir($directory, recursive: true);
+        $run = function (string ...$options): array {
+            $terminal = new Terminal(projectRoot: $this->tempDir, colorsEnabled: false);
+
+            return [$terminal->run(['atom.php', 'view:check', ...$options]), $terminal->getOutputBuffer()];
+        };
+        \file_put_contents("{$directory}/good.runner.php", '@if ($a){{name}}@endif');
+        \file_put_contents("{$directory}/plain.php", '@if');
+        [$code, $output] = $run();
+        self::assertSame(0, $code, $output);
+        self::assertStringContainsString('Templates without mistakes: 1.', $output);
+
+        \file_put_contents("{$directory}/open.runner.php", "\n@foreach (\$a as \$b)");
+        \file_put_contents("{$directory}/unsafe.runner.php", '<script>{{name}}</script>');
+        \file_put_contents("{$directory}/own.runner.php", '@premium a @else b @endpremium');
+        [$code, $output] = $run();
+        self::assertSame(1, $code);
+        self::assertStringContainsString('@foreach has no @endforeach', $output);
+        self::assertStringContainsString('on line 2', $output);
+        self::assertStringContainsString('{{js:name}}', $output);
+        self::assertStringContainsString('3 of 4 templates have a mistake.', $output);
+
+        \mkdir($this->tempDir . '/public');
+        \file_put_contents($this->tempDir . '/public/index.php', <<<'PHP'
+            <?php
+            $app = new \ReflectionClass(\Atom\Atom::class)->newInstanceWithoutConstructor();
+            $app->runner = new \Atom\Runner\Runner()->if('premium', static fn(): bool => true);
+            $app->run();
+            PHP);
+        self::assertStringContainsString('2 of 4 templates have a mistake.', $run('--app')[1], 'The application adds @premium.');
+    }
+
     public function testBannerContainsLogoVersionTsrStatusAndAuthor(): void
     {
         $terminal = new Terminal(colorsEnabled: false);

@@ -9,21 +9,36 @@ use Atom\HttpFoundation\ResponseFormat;
 use Atom\Quick\Quick;
 use Atom\Quick\QuickCompiler;
 use Atom\Quick\QuickException;
+use Atom\Runner\Runner;
+use Atom\Runner\RunnerCompiler;
+use Atom\Runner\RunnerException;
+use Atom\Runner\RunnerPage;
 use Atom\Support\DataRegistry;
+use Error;
+use ErrorException;
 use InvalidArgumentException;
 use RuntimeException;
 
+/**
+ * Renders views from `resources/Views`: Runner templates (`shop/cart.runner.php`) and plain PHP files (`shop/cart.php`).
+ *
+ * Both are called by the same name, `shop/cart` or `shop.cart`. When both exist, the Runner template is used.
+ */
 class View
 {
+    public const string RUNNER_EXTENSION = '.runner.php';
+
     public string $title = '';
 
     private DataRegistry $viewData;
     private Quick $quick;
+    private Runner $runner;
 
-    public function __construct(?DataRegistry $viewData = null, ?Quick $quick = null)
+    public function __construct(?DataRegistry $viewData = null, ?Quick $quick = null, ?Runner $runner = null)
     {
         $this->viewData = $viewData ?? new DataRegistry();
         $this->quick = $quick ?? Quick::fromConfig();
+        $this->runner = $runner ?? new Runner();
     }
 
     public function __clone()
@@ -133,65 +148,163 @@ class View
     }
 
     /**
+     * Renders a view inside the layout of the controller, or inside the one chosen in the template with `@extends`.
+     *
      * @param array<string, mixed> $params
      */
     public function renderView(string $view, array $params = []): string
     {
-        $this->assertHtmlViewRenderingAllowed($view);
         $controller = Atom::$app->controller;
-        $layoutName = $controller !== null ? $controller->layout : Atom::$app->layout;
-        $safeLayout = $this->sanitizeViewName($layoutName);
-        $viewContent = $this->renderViewOnly($view, $params);
 
-        $layoutFile = \rtrim(Atom::$ROOT_DIR, '/\\') . '/resources/Views/Layouts/' . $safeLayout . '.php';
-        $probe = isset(Atom::$app) ? Atom::$app->probe : null;
-        $layoutSpan = '';
+        return $this->renderPage($view, $params, 'Layouts/' . ($controller !== null ? $controller->layout : Atom::$app->layout));
+    }
 
-        if ($probe !== null) {
-            $probe->recordTraversedFile($layoutFile, 'layout', 1);
-            $layoutSpan = $probe->startSpan('view.layout:' . $safeLayout, 'view', $layoutFile, 1);
-        }
+    /**
+     * Renders a view without the layout of the controller.
+     *
+     * @param array<string, mixed> $params
+     */
+    public function renderViewOnly(string $view, array $params = []): string
+    {
+        return $this->renderPage($view, $params, null);
+    }
 
-        try {
-            $layoutContent = $this->includeTemplate($layoutFile, []);
-        } finally {
-            if ($probe !== null && $layoutSpan !== '') {
-                $probe->endSpan($layoutSpan);
-            }
-        }
-
-        // The view is ready by now and must not be searched again, because it contains data typed by visitors.
-        return \implode($viewContent, \array_map(
-            fn(string $part): string => $this->fillPlaceholders($part, $params, $layoutFile),
-            QuickCompiler::splitLayout($layoutContent),
-        ));
+    /**
+     * Tells whether there is such a view, for example `shop/cart`.
+     */
+    public function exists(string $view): bool
+    {
+        return $this->findFile($this->sanitizeViewName($view)) !== null;
     }
 
     /**
      * @param array<string, mixed> $params
      */
-    public function renderViewOnly(string $view, array $params = []): string
+    private function renderPage(string $view, array $params, ?string $layout): string
     {
         $this->assertHtmlViewRenderingAllowed($view);
-        $safeView = $this->sanitizeViewName($view);
-        $viewFile = \rtrim(Atom::$ROOT_DIR, '/\\') . '/resources/Views/' . $safeView . '.php';
-        $probe = isset(Atom::$app) ? Atom::$app->probe : null;
-        $viewSpan = '';
+        $page = new RunnerPage(
+            $this->quick,
+            $this->runner,
+            fn(string $part, array $values, RunnerPage $page): string => $this->renderPart($part, $values, $page),
+            $this->exists(...),
+            \array_values(\array_filter($this->registries())),
+        );
 
-        if ($probe !== null) {
-            $probe->recordTraversedFile($viewFile, 'view', 1);
-            $viewSpan = $probe->startSpan('view.template:' . $safeView, 'view', $viewFile, 1);
+        $html = $this->renderPart($view, $params, $page);
+        [$name, $data] = $page->takeLayout() ?? [$layout, null];
+        while ($name !== null) {
+            $html = $this->renderLayout($name, $html, $params, $data, $page);
+            [$name, $data] = $page->takeLayout() ?? [null, null];
         }
 
+        return $page->finish($html);
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    private function renderPart(string $view, array $params, RunnerPage $page): string
+    {
+        $safeView = $this->sanitizeViewName($view);
+        $file = $this->fileOf($safeView);
+        $render = fn(): string => self::isRunner($file)
+            ? $this->runTemplate($file, $params, $page)
+            : $this->includeTemplate($file, $params);
+
+        return $this->fillPlaceholders($this->probed('view', 'view.template:' . $safeView, $file, $render), $params, $file);
+    }
+
+    /**
+     * Puts a ready view inside a layout.
+     *
+     * @param array<string, mixed> $params Values given to the view, also available in the layout as `{{key}}`
+     * @param array<string, mixed>|null $data Values from `@extends`, or null for the layout of the controller
+     */
+    private function renderLayout(string $layout, string $content, array $params, ?array $data, RunnerPage $page): string
+    {
+        $safeLayout = $this->sanitizeViewName($layout);
+        $file = $this->fileOf($safeLayout);
+        $values = [...$params, ...$data ?? []];
+        $name = 'view.layout:' . (\str_starts_with($safeLayout, 'Layouts/') ? \substr($safeLayout, 8) : $safeLayout);
+
+        if (self::isRunner($file)) {
+            $page->setContent($content);
+            $html = $this->probed('layout', $name, $file, fn(): string => $this->runTemplate($file, $values, $page));
+            if (!$page->isContentShown() && \trim($content) !== '') {
+                throw new RunnerException("The layout has no {{content}}, so the text of the view outside @section would be lost ({$file}).");
+            }
+
+            return $this->fillPlaceholders($html, $values, $file);
+        }
+
+        $include = fn(): string => $this->includeTemplate($file, $data === null ? [] : $values);
+        $html = $this->probed('layout', $name, $file, $page->hasHead() ? fn(): string => $this->withHead($page, $include) : $include);
+
+        // The view is ready by now and must not be searched again, because it contains data typed by visitors.
+        return \implode($content, \array_map(
+            fn(string $part): string => $this->fillPlaceholders($part, $values, $file),
+            QuickCompiler::splitLayout($html),
+        ));
+    }
+
+    /**
+     * Gives the values of `@head([...])` to a layout written in PHP, which shows `$this->title` or `Atom::$app->headTag`.
+     *
+     * @param callable(): string $include
+     */
+    private function withHead(RunnerPage $page, callable $include): string
+    {
+        [$title, $tags] = [$this->title, Atom::$app->headTag];
+        $this->title = $page->title() ?? $title;
+        if ($tags !== '') {
+            Atom::$app->headTag = $page->head();
+        }
         try {
-            $rendered = $this->includeTemplate($viewFile, $params);
+            return $include();
         } finally {
-            if ($probe !== null && $viewSpan !== '') {
-                $probe->endSpan($viewSpan);
+            [$this->title, Atom::$app->headTag] = [$title, $tags];
+        }
+    }
+
+    /**
+     * Runs a Runner template. A mistake in its code is shown in the template, not in the prepared copy.
+     *
+     * @param array<string, mixed> $values
+     */
+    private function runTemplate(string $file, array $values, RunnerPage $page): string
+    {
+        $prepared = RunnerCompiler::prepare($file, self::cacheDir(), $this->runner, $this->quick->isOn);
+        try {
+            return $page->during($values, fn(): string => $this->includeIsolated($prepared, [...$values, '__runner' => $page]));
+        } catch (Error | ErrorException $e) {
+            throw \realpath($e->getFile()) === \realpath($prepared)
+                ? new RunnerException($e->getMessage(), $file, $e->getLine(), $e)
+                : $e;
+        }
+    }
+
+    /**
+     * Measures the rendering of a file when a profiler is on.
+     *
+     * @param callable(): string $render
+     */
+    private function probed(string $kind, string $name, string $file, callable $render): string
+    {
+        $probe = isset(Atom::$app) ? Atom::$app->probe : null;
+        if ($probe === null) {
+            return $render();
+        }
+
+        $probe->recordTraversedFile($file, $kind, 1);
+        $span = $probe->startSpan($name, 'view', $file, 1);
+        try {
+            return $render();
+        } finally {
+            if ($span !== '') {
+                $probe->endSpan($span);
             }
         }
-
-        return $this->fillPlaceholders($rendered, $params, $viewFile);
     }
 
     private function assertHtmlViewRenderingAllowed(string $view): void
@@ -216,19 +329,50 @@ class View
         return $normalized;
     }
 
+    private function fileOf(string $safeName): string
+    {
+        return $this->findFile($safeName) ?? throw new RuntimeException('View file not found: ' . self::directory() . $safeName . '.php');
+    }
+
+    /**
+     * Finds the file of `shop/cart` or `shop.cart`.
+     */
+    private function findFile(string $safeName): ?string
+    {
+        foreach (\array_unique([$safeName, \str_replace('.', '/', $safeName)]) as $name) {
+            foreach ([self::RUNNER_EXTENSION, '.php'] as $extension) {
+                $file = self::directory() . $name . $extension;
+                if (\is_file($file)) {
+                    return $file;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static function directory(): string
+    {
+        return \rtrim(Atom::$ROOT_DIR, '/\\') . '/resources/Views/';
+    }
+
+    private static function cacheDir(): string
+    {
+        return \rtrim(Atom::$ROOT_DIR, '/\\') . '/runtime/cache/views';
+    }
+
+    private static function isRunner(string $file): bool
+    {
+        return \str_ends_with($file, self::RUNNER_EXTENSION);
+    }
+
     /**
      * @param array<string, mixed> $params
      */
     private function includeTemplate(string $file, array $params): string
     {
-        if (!\is_file($file)) {
-            throw new RuntimeException("View file not found: {$file}");
-        }
-
-        $cacheDir = \rtrim(Atom::$ROOT_DIR, '/\\') . '/runtime/cache/views';
-
         return $this->includeIsolated(
-            $this->quick->isOn ? QuickCompiler::compile($file, $cacheDir) : $file,
+            $this->quick->isOn ? QuickCompiler::compile($file, self::cacheDir()) : $file,
             $params,
         );
     }

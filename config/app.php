@@ -266,7 +266,8 @@ return [
         /**
          * Whether to enable DOM parsing.
          *
-         * When set to true, the application will use the DOM parser to parse HTML.
+         * When set to true, `Atom::$app->dom` (`Atom\Dom\Dom`, the library Tdom) is ready to parse HTML.
+         * By enabling it you accept the license of Tdom (`Atom/Lib/Tdom/LICENSE`) and agree to follow it.
          *
          * Defaults to false.
          *

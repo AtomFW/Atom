@@ -6,6 +6,7 @@ namespace Atom\Terminal;
 
 use Atom\Atom;
 use Atom\Permission\RouteAccess;
+use Closure;
 use InvalidArgumentException;
 use LogicException;
 
@@ -55,18 +56,30 @@ final readonly class RouteReview
      */
     private function routes(): array
     {
-        $entryFile = $this->projectRoot . '/public/index.php';
+        return self::startApplication($this->projectRoot, static fn(Atom $app): array => $app->router->review());
+    }
+
+    /**
+     * Starts the application, but instead of answering a request reads something from it.
+     *
+     * @template T
+     * @param Closure(Atom): T $read
+     * @return T
+     */
+    public static function startApplication(string $projectRoot, Closure $read): mixed
+    {
+        $entryFile = $projectRoot . '/public/index.php';
         if (!\is_file($entryFile)) {
-            throw new InvalidArgumentException('There is no public/index.php, in which routes are written.');
+            throw new InvalidArgumentException('There is no public/index.php, which starts the application.');
         }
 
-        $routes = null;
-        Atom::insteadOfRun(static function (Atom $app) use (&$routes): void {
-            $routes = $app->router->review();
+        $result = [];
+        Atom::insteadOfRun(static function (Atom $app) use (&$result, $read): void {
+            $result = [$read($app)];
         });
         (static fn(): mixed => require $entryFile)();
 
-        return $routes ?? throw new LogicException('public/index.php did not call $app->run().');
+        return $result === [] ? throw new LogicException('public/index.php did not call $app->run().') : $result[0];
     }
 
     private static function describe(RouteAccess $access): string

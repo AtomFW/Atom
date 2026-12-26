@@ -158,8 +158,7 @@ final class AccessGuardBlockerTest extends TestCase
         $applied = $runner->migrateUp('AccessGuard');
         self::assertSame(['AccessGuard:ag0001_create_access_guard_rules'], $applied);
 
-        $db = Database::fromExistingPdo($pdo);
-        $db->setTablePrefix('at_');
+        $db = Database::fromExistingPdo($pdo, 'at_');
 
         $guard = new AccessGuard([
             'on' => true,

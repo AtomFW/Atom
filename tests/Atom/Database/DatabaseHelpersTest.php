@@ -64,8 +64,7 @@ final class DatabaseHelpersTest extends TestCase
         $pdo = new PDO('sqlite::memory:');
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-        $this->db = Database::fromExistingPdo($pdo);
-        $this->db->setTablePrefix('at_');
+        $this->db = Database::fromExistingPdo($pdo, 'at_');
 
         $this->db->rawExecute(
             'CREATE TABLE `{{prefix}}items` (
@@ -206,7 +205,7 @@ final class DatabaseHelpersTest extends TestCase
     private static function everyWayToConnect(): iterable
     {
         yield 'DSN from config/database.php' => [new Database(new DateTime(), ['dsn' => 'sqlite::memory:', 'prefix' => 'at_'])];
-        yield 'ready PDO' => [Database::fromExistingPdo(new PDO('sqlite::memory:'))->setTablePrefix('at_')];
+        yield 'ready PDO' => [Database::fromExistingPdo(new PDO('sqlite::memory:'), 'at_')];
         yield 'Doctrine parameters' => [Database::fromAppConfig(['driver' => 'pdo_sqlite', 'memory' => true, 'prefix' => 'at_'])];
     }
 

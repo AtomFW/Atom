@@ -435,16 +435,19 @@ final class Atpi
     /**
      * Prepares `$response` for ATPI execution (CORS, correlation `X-Request-ID`, format lock, rate limiting).
      * Returns an immediate preflight body string (`''` with `204`) if `$request` is an `OPTIONS` preflight, or `null` to continue.
+     *
+     * @param string $requestId Number of the request known to the kernel; used when the client sent none
      */
     public function prepareRequest(
         Request $request,
         Response $response,
         bool $enforceRateLimit = true,
         ResponseFormat|string|null $formatOverride = null,
+        string $requestId = '',
     ): ?string {
         $this->applyCorsHeaders($response);
 
-        $requestId = $this->resolveOrCreateRequestId($request, $response);
+        $requestId = $this->resolveOrCreateRequestId($request, $response, $requestId);
         if ($this->includeRequestId && $requestId !== '') {
             $response->setHeader('X-Request-ID', $requestId);
         }
@@ -867,7 +870,7 @@ final class Atpi
         return $combined === '' ? '/' : $combined;
     }
 
-    private function resolveOrCreateRequestId(Request $request, Response $response): string
+    private function resolveOrCreateRequestId(Request $request, Response $response, string $known = ''): string
     {
         $existingHeader = $response->getHeader('X-Request-ID');
         if ($existingHeader !== null && $existingHeader !== '') {
@@ -877,6 +880,10 @@ final class Atpi
         $incoming = $request->getCorrelationId('X-Correlation-ID') ?? $request->getCorrelationId('X-Request-ID');
         if ($incoming !== null) {
             return $incoming;
+        }
+
+        if ($known !== '') {
+            return $known;
         }
 
         if ($this->uidFactory !== null) {

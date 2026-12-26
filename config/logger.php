@@ -19,6 +19,13 @@ return [
     /**
      * Driver-specific settings resolved by `Atom\Config\Config::get('logger')`.
      *
+     * `level` is the least serious level that is written: `dev` (0), `debug` (1), `info` (2), `notice` (3),
+     * `warning` (4), `error` (5), `critical` (6), `alert` (7) or `emergency` (8). Empty (no `LOG_LEVEL` in `.env`)
+     * writes everything.
+     *
+     * A file that reached `maxFileSizeBytes` is continued in the next one (`name.2.log`). When a new file is started,
+     * only the newest `maxFiles` files stay in the folder. 0 turns either limit off.
+     *
      * @var array<string, array<string, mixed>>
      */
     'choices' => [
@@ -30,7 +37,7 @@ return [
         'log' => [
             'driver' => 'log',
             'path' => (\realpath((string) env('LOG_PATH', __DIR__ . '/../runtime/log/')) ?: (__DIR__ . '/../runtime/log')) . \DIRECTORY_SEPARATOR,
-            'level' => env('LOG_LEVEL', 'debug'),
+            'level' => env('LOG_LEVEL', ''),
             'maxFileSizeBytes' => (int) env('LOG_MAX_FILE_SIZE_BYTES', 10485760),
             'maxFiles' => (int) env('LOG_MAX_FILES', 14),
         ],
@@ -43,7 +50,7 @@ return [
         'stdout' => [
             'driver' => 'stdout',
             'path' => (\realpath((string) env('LOG_PATH', __DIR__ . '/../runtime/log/')) ?: (__DIR__ . '/../runtime/log')) . \DIRECTORY_SEPARATOR,
-            'level' => env('LOG_LEVEL', 'info'),
+            'level' => env('LOG_LEVEL', ''),
             'json' => (bool) env('LOG_STDOUT_JSON', true),
         ],
 
@@ -55,7 +62,7 @@ return [
         'native' => [
             'driver' => 'native',
             'path' => (\realpath((string) env('LOG_PATH', __DIR__ . '/../runtime/log/')) ?: (__DIR__ . '/../runtime/log')) . \DIRECTORY_SEPARATOR,
-            'level' => env('LOG_LEVEL', 'debug'),
+            'level' => env('LOG_LEVEL', ''),
         ],
 
         /**
@@ -78,6 +85,14 @@ return [
             'path' => (\realpath((string) env('LOG_EMERGENCY_PATH', __DIR__ . '/../runtime/log/')) ?: (__DIR__ . '/../runtime/log')) . \DIRECTORY_SEPARATOR,
         ],
     ],
+
+    /**
+     * How many seconds the repetitions of one warning or error are only counted. The log gets the entry once and later
+     * one line with the number of repetitions. `ALERT` and `EMERG` are always written. 0 writes every entry.
+     *
+     * @var int
+     */
+    'repeatSeconds' => (int) env('LOG_REPEAT_SECONDS', 60),
 
     /**
      * Global PHP error, uncaught Throwable, and fatal shutdown capturing settings.

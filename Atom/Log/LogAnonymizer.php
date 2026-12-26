@@ -571,7 +571,7 @@ final readonly class LogAnonymizer
             ) ?? $output;
         }
 
-        return $output;
+        return LogSecretMask::clean($output);
     }
 
     /**

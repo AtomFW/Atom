@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Log;
 
 use Atom\Log\Contract\LogTraceObserverInterface;
+use Atom\Uuid\Uuid;
 use Closure;
 use ErrorException;
 use Override;
@@ -22,32 +23,32 @@ use WeakReference;
  */
 class T4LOG implements LoggerInterface
 {
-    // Own levels of Atom, numbered as in RFC 5424 and the same on every system. The `\LOG_*` constants of PHP are not:
-    // on Windows several of them share one value and `\LOG_ERR` is 4, so they are used only for the system log.
+    // Own levels of Atom, the same on every system: the more serious the entry, the higher the number. The `\LOG_*`
+    // constants of PHP have another order and on Windows share values, so they are used only for the system log.
     // Never pass `\LOG_*` or `\E_*` to a method of this class.
-    public const int PRIORITY_EMERG = 0;
-    public const int PRIORITY_ALERT = 1;
-    public const int PRIORITY_CRIT = 2;
-    public const int PRIORITY_ERR = 3;
+    public const int PRIORITY_DEV = 0;
+    public const int PRIORITY_DEBUG = 1;
+    public const int PRIORITY_INFO = 2;
+    public const int PRIORITY_NOTICE = 3;
     public const int PRIORITY_WARNING = 4;
-    public const int PRIORITY_NOTICE = 5;
-    public const int PRIORITY_INFO = 6;
-    public const int PRIORITY_DEBUG = 7;
-    public const int PRIORITY_DEV = 44;
+    public const int PRIORITY_ERR = 5;
+    public const int PRIORITY_CRIT = 6;
+    public const int PRIORITY_ALERT = 7;
+    public const int PRIORITY_EMERG = 8;
     public const int PRIORITY_NORMAL = self::PRIORITY_NOTICE;
     public const int PRIORITY_DEFAULT = self::PRIORITY_NORMAL;
 
-    /** @var array<int, string> Names of the levels in log files. */
+    /** @var array<int, string> Names of the levels in log files, from the least to the most serious. */
     public const array LEVEL_NAMES = [
-        self::PRIORITY_EMERG => 'EMERG',
-        self::PRIORITY_ALERT => 'ALERT',
-        self::PRIORITY_CRIT => 'CRIT',
-        self::PRIORITY_ERR => 'ERR',
-        self::PRIORITY_WARNING => 'WARNING',
-        self::PRIORITY_NOTICE => 'NOTICE',
-        self::PRIORITY_INFO => 'INFO',
-        self::PRIORITY_DEBUG => 'DEBUG',
         self::PRIORITY_DEV => 'DEV',
+        self::PRIORITY_DEBUG => 'DEBUG',
+        self::PRIORITY_INFO => 'INFO',
+        self::PRIORITY_NOTICE => 'NOTICE',
+        self::PRIORITY_WARNING => 'WARNING',
+        self::PRIORITY_ERR => 'ERR',
+        self::PRIORITY_CRIT => 'CRIT',
+        self::PRIORITY_ALERT => 'ALERT',
+        self::PRIORITY_EMERG => 'EMERG',
     ];
 
     /** @var array<string, int> Longer names of PSR-3 and other libraries; names from `LEVEL_NAMES` work too. */
@@ -66,6 +67,8 @@ class T4LOG implements LoggerInterface
         | \E_CORE_ERROR
         | \E_COMPILE_ERROR;
 
+    private const array UNKNOWN_PLACE = ['function' => 'main', 'line' => 'null', 'file' => 'null', 'class' => 'null'];
+
     private const array SENSITIVE_TOKENS = [
         'password',
         'passwd',
@@ -82,6 +85,32 @@ class T4LOG implements LoggerInterface
     private string $datetimeFile = 'd_m_Y';
     private int $priority = self::PRIORITY_DEFAULT;
 
+    /** Entries below this level are not written; null writes everything. */
+    private ?int $minimumLevel = null;
+
+    /** Size in bytes after which a log is continued in a new file, 0 means no limit. */
+    private int $maxFileSizeBytes = 0;
+
+    /** Number of log files kept in one folder, 0 keeps all of them. */
+    private int $maxFiles = 0;
+
+    /** Whether files stay open between entries; much faster, meant for the running application. */
+    private bool $keepFilesOpen = false;
+
+    private bool $stdoutJson = false;
+    private ?RepeatedEntries $repeatedEntries = null;
+
+    /** @var resource|null */
+    private $stdout = null;
+
+    /** @var array<string, LogFile> Open log files by their path. */
+    private array $files = [];
+
+    private string $requestId = '';
+
+    /** @var (Closure(): string)|null */
+    private ?Closure $requestIdSource = null;
+
     public static string $LOG_ROOT_DIR = __DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . 'runtime' . \DIRECTORY_SEPARATOR . 'log' . \DIRECTORY_SEPARATOR;
     public static string $LOG_ROOT_DEV_DIR = 'dev' . \DIRECTORY_SEPARATOR;
 
@@ -93,15 +122,15 @@ class T4LOG implements LoggerInterface
     protected string $separator = '-';
     protected string $logScheme =
         '{{datetime}} {{separator}} [{{prefix}}] {{before}} {{message}} {{after}} {{separator}} {{file}}::{{line}}'
-        . ' |{{ip}}| {{separator}} {{php_version}} {{separator}} {{system_user}}/{{os}}/{{os_family}}';
+        . ' |{{ip}}| {{separator}} {{request_id}} {{separator}} {{php_version}} {{separator}} {{system_user}}/{{os}}/{{os_family}}';
     protected string $logFileScheme = '{{date_file}}_{{php_version}}.log';
     protected string $logFileDevScheme = '{{date_file}}_{{php_version}}.t4log';
     protected string $startScheme =
-        '{{datetime}} {{separator}} [{{prefix}}][START:APP] {{before}} {{message}} {{after}} {{separator}} '
+        '{{datetime}} {{separator}} [{{prefix}}][START:APP] {{before}} {{message}} {{after}} {{separator}} {{request_id}} {{separator}} '
         . '{{php_version}}::{{php_version_id}} {{separator}} {{system_user}}/{{os}}/{{os_family}} {{separator}} '
         . '{{php_config_file_path}} {{pear_install_dir}}';
     protected string $stopScheme =
-        '{{datetime}} {{separator}} [{{prefix}}][STOP:APP] {{before}} {{message}} {{after}} {{separator}} '
+        '{{datetime}} {{separator}} [{{prefix}}][STOP:APP] {{before}} {{message}} {{after}} {{separator}} {{request_id}} {{separator}} '
         . '{{php_version}}::{{php_version_id}} {{separator}} {{system_user}}/{{os}}/{{os_family}} {{separator}} '
         . '{{php_config_file_path}} {{pear_install_dir}}';
 
@@ -264,6 +293,21 @@ class T4LOG implements LoggerInterface
             knownDbHosts: [...$dbTargets['dbHosts'], ...$extraDbHosts],
             knownSecrets: [...$dbTargets['secrets'], ...$extraSecrets],
         );
+
+        $this->maxFileSizeBytes = \max(0, (int) ($params['maxFileSizeBytes'] ?? 0));
+        $this->maxFiles = \max(0, (int) ($params['maxFiles'] ?? 0));
+        $this->stdoutJson = (bool) ($params['stdoutJson'] ?? false);
+
+        $repeatSeconds = (int) ($params['repeatSeconds'] ?? 0);
+        if ($repeatSeconds > 0 && !\in_array($this->driverMode, ['null', 'stdout', 'native'], true)) {
+            $this->repeatedEntries = new RepeatedEntries($resolvedRootDir . '.repeats.json', $repeatSeconds);
+        }
+
+        $level = $params['level'] ?? '';
+        $this->minimumLevel = self::levelFrom($level);
+        if ($level !== '' && $this->minimumLevel === null) {
+            $this->warning('LOG_LEVEL has an unknown value, so every entry is written. Use one of: ' . \implode(', ', self::LEVEL_NAMES));
+        }
 
         $this->logsLifecycle = ($params['autoLogStartStopConnection'] ?? false) === true;
         if ($this->logsLifecycle) {
@@ -646,19 +690,99 @@ class T4LOG implements LoggerInterface
         return $this->agentLogEnabled;
     }
 
+    /**
+     * Settings of the logger from `config/logger.php`, for every place that creates a logger itself.
+     *
+     * @return array<string, mixed>
+     */
+    public static function optionsFrom(mixed $config): array
+    {
+        $config = \is_array($config) ? $config : [];
+        $driver = \is_array($config['driver'] ?? null) ? $config['driver'] : [];
+
+        return [
+            'level' => $driver['level'] ?? '',
+            'maxFiles' => (int) ($driver['maxFiles'] ?? 0),
+            'maxFileSizeBytes' => (int) ($driver['maxFileSizeBytes'] ?? 0),
+            'stdoutJson' => (bool) ($driver['json'] ?? false),
+            'repeatSeconds' => (int) ($config['repeatSeconds'] ?? 0),
+        ];
+    }
+
+    /**
+     * Keeps log files open between entries, which makes every entry many times faster. Meant for a web server; on
+     * Windows the folder of an open file cannot be removed.
+     */
+    public function keepFilesOpen(bool $isOn): void
+    {
+        $this->keepFilesOpen = $isOn;
+        foreach ($this->files as $file) {
+            $file->close();
+        }
+        $this->files = [];
+    }
+
+    /**
+     * Number shared by all entries of one request.
+     */
+    public function getRequestId(): string
+    {
+        $id = $this->requestIdSource !== null ? ($this->requestIdSource)() : '';
+        if ($id !== '') {
+            return $id;
+        }
+
+        if ($this->requestId === '') {
+            $this->requestId = self::sentRequestId() ?: Uuid::v7()->toString();
+        }
+
+        return $this->requestId;
+    }
+
+    /**
+     * Number sent by the client, read before the kernel has its request, with the rules of `Request::getCorrelationId()`.
+     */
+    private static function sentRequestId(): string
+    {
+        if (\PHP_SAPI === 'cli') {
+            return '';
+        }
+
+        $sent = $_SERVER['HTTP_X_CORRELATION_ID'] ?? $_SERVER['HTTP_X_REQUEST_ID'] ?? '';
+
+        return \substr(\preg_replace('/[^a-zA-Z0-9\-_.:]/', '', \is_string($sent) ? $sent : '') ?? '', 0, 128);
+    }
+
+    /**
+     * Sets where the number of the current request comes from, for a process that serves many requests.
+     *
+     * @param Closure(): string $source Returns an empty string outside a request
+     */
+    public function useRequestIds(Closure $source): self
+    {
+        $this->requestIdSource = $source;
+
+        return $this;
+    }
+
     public function getCurrentLogPath(): string
     {
-        return $this->currentLogPath;
+        return $this->writtenPath($this->currentLogPath);
     }
 
     public function getCurrentDevLogPath(): string
     {
-        return $this->currentDevLogPath;
+        return $this->writtenPath($this->currentDevLogPath);
     }
 
     public function getCurrentAgentLogPath(): string
     {
-        return $this->currentAgentLogPath;
+        return $this->writtenPath($this->currentAgentLogPath);
+    }
+
+    private function writtenPath(string $path): string
+    {
+        return isset($this->files[$path]) ? $this->files[$path]->path() : $path;
     }
 
     public function getAgentAnonymizer(): LogAnonymizer
@@ -739,6 +863,15 @@ class T4LOG implements LoggerInterface
     }
 
     /**
+     * Whether an entry of this level reaches the log. Listeners of trace events get every entry, also a skipped one.
+     */
+    public function isWritten(int $priority): bool
+    {
+        return ($this->minimumLevel === null || $priority >= $this->minimumLevel)
+            && ($this->driverMode !== 'null' || $priority === self::PRIORITY_EMERG);
+    }
+
+    /**
      * Turns an `\E_*` severity of PHP into an own level.
      */
     public static function mapPhpSeverityToPriority(int $severity): int
@@ -768,6 +901,10 @@ class T4LOG implements LoggerInterface
         if (self::levelFrom($priority) === null) {
             $context['unknown_level'] = $priority;
             $priority = self::PRIORITY_NORMAL;
+        }
+
+        if (!$this->isWritten($priority) && $this->traceListeners === [] && \count($this->weakObservers) === 0) {
+            return;
         }
 
         $msg = (string) $message;
@@ -1053,59 +1190,183 @@ class T4LOG implements LoggerInterface
         ?bool $isDevLog = null,
         bool $nativeSystemLog = false,
     ): bool {
-        if ($this->driverMode === 'null' && $priority !== self::PRIORITY_EMERG) {
+        if (!$this->isWritten($priority)) {
             return true;
         }
 
         try {
-            $template = $scheme ?? $this->logScheme;
-            $rendered = $this->paramParse($template, $priority, $message);
-
-            if (!\is_string($rendered)) {
-                throw new ErrorException('paramParse method return false', 1);
-            }
-
-            $rendered = self::singleEntry($this->contextParse($rendered, $context));
-
-            if ($this->driverMode === 'stdout') {
-                if (\defined('STDOUT') && \is_resource(\STDOUT)) {
-                    \fwrite(\STDOUT, $rendered . \PHP_EOL);
-                }
-                if ($this->agentLogEnabled) {
-                    $this->writeAgentLogEntry($priority, $message, $context, $scheme, $isDevLog);
-                }
+            $message = LogSecretMask::clean($message);
+            $place = self::callerPlace();
+            if ($scheme === null && !$this->isFirstOccurrence($priority, $message, $context, $place)) {
                 return true;
             }
 
-            $path = !\is_bool($isDevLog) ? $this->currentLogPath : $this->currentDevLogPath;
-            $path = $this->filterFileName($path);
-
-            if (($nativeSystemLog && \is_string($this->systemLog)) || $this->driverMode === 'native') {
-                \syslog(self::systemPriority($priority), $rendered);
-                if ($this->agentLogEnabled) {
-                    $this->writeAgentLogEntry($priority, $message, $context, $scheme, $isDevLog);
-                }
-                return true;
-            }
-
-            $dir = \dirname($path);
-            if (!\is_dir($dir) && !\mkdir($dir, 0750, true) && !\is_dir($dir)) {
-                return false;
-            }
-
-            $written = \file_put_contents($path, $rendered . \PHP_EOL, \FILE_APPEND | \LOCK_EX);
-            if ($written === false) {
-                throw new ErrorException('file_put_contents method return false', 1);
-            }
-
-            if ($this->agentLogEnabled) {
-                $this->writeAgentLogEntry($priority, $message, $context, $scheme, $isDevLog);
-            }
-
-            return true;
+            return $this->writeEntry($priority, $message, $context, $place, $scheme, $isDevLog ?? $priority === self::PRIORITY_DEV, $nativeSystemLog);
         } catch (Throwable) {
             return false;
         }
+    }
+
+    /**
+     * Counts a warning or an error repeated in a short time instead of writing it again. The most serious entries
+     * (`ALERT`, `EMERG`) are always written.
+     *
+     * @param array<string, mixed> $context
+     * @param array{function: string, line: string, file: string, class: string} $place
+     */
+    private function isFirstOccurrence(int $priority, string $message, array $context, array $place): bool
+    {
+        if ($this->repeatedEntries === null || $priority < self::PRIORITY_WARNING || $priority > self::PRIORITY_CRIT) {
+            return true;
+        }
+
+        // A captured error is the same for every visitor; other entries (a refused login) also depend on the address.
+        $visitor = isset($context['occurred_at'], $context['exception_class']) ? '' : self::visitorAddress();
+        unset($context['occurred_at']);
+        $data = \json_encode($context, \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_PARTIAL_OUTPUT_ON_ERROR) ?: '';
+        $key = \hash('xxh128', "{$priority}|{$message}|{$place['file']}:{$place['line']}|{$visitor}|{$data}");
+
+        $result = $this->repeatedEntries->register($key, $priority, $message);
+        $this->writeSummaries($result['finished']);
+
+        return $result['isNew'];
+    }
+
+    /**
+     * @param list<array{level: int, text: string}> $summaries
+     */
+    private function writeSummaries(array $summaries): void
+    {
+        foreach ($summaries as $summary) {
+            $level = self::levelFrom($summary['level']) ?? self::PRIORITY_NORMAL;
+            $this->writeEntry($level, $summary['text'], [], self::callerPlace());
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $context
+     * @param array{function: string, line: string, file: string, class: string} $place
+     */
+    private function writeEntry(
+        int $priority,
+        string $message,
+        array $context,
+        array $place,
+        ?string $scheme = null,
+        bool $isDevLog = false,
+        bool $nativeSystemLog = false,
+    ): bool {
+        if ($this->driverMode === 'stdout') {
+            $isWritten = $this->writeToStdout($this->stdoutJson
+                ? $this->jsonEntry($priority, $message, $context, $place, $scheme)
+                : $this->textEntry($priority, $message, $context, $place, $scheme));
+        } elseif ($this->driverMode === 'native' || ($nativeSystemLog && \is_string($this->systemLog))) {
+            $isWritten = \syslog(self::systemPriority($priority), $this->textEntry($priority, $message, $context, $place, $scheme));
+        } else {
+            $isWritten = $this->file($isDevLog ? $this->currentDevLogPath : $this->currentLogPath)
+                ->append($this->textEntry($priority, $message, $context, $place, $scheme) . \PHP_EOL);
+        }
+
+        // Entries with an own scheme are the start and stop of the application.
+        if ($this->agentLogEnabled && ($scheme === null || $this->agentIncludeLifecycle)) {
+            $this->writeAgentLogEntry($priority, $message, $context, $place);
+        }
+
+        return $isWritten;
+    }
+
+    /**
+     * @param array<string, mixed> $context
+     * @param array{function: string, line: string, file: string, class: string} $place
+     */
+    private function textEntry(int $priority, string $message, array $context, array $place, ?string $scheme): string
+    {
+        $rendered = $this->paramParse($scheme ?? $this->logScheme, $priority, $message, $place);
+        if (!\is_string($rendered)) {
+            throw new ErrorException('paramParse method return false', 1);
+        }
+
+        return self::singleEntry($this->contextParse($rendered, $context));
+    }
+
+    /**
+     * One JSON object in one line, for programs that collect the output of containers.
+     *
+     * @param array<string, mixed> $context
+     * @param array{function: string, line: string, file: string, class: string} $place
+     */
+    private function jsonEntry(int $priority, string $message, array $context, array $place, ?string $scheme): string
+    {
+        $record = [
+            'ts' => \gmdate(\DATE_ATOM),
+            'level' => $this->priorityParse($priority),
+            'priority' => $priority,
+            'message' => match ($scheme) {
+                $this->startScheme => 'START:APP',
+                $this->stopScheme => 'STOP:APP',
+                default => $message,
+            },
+            'file' => $place['file'],
+            'line' => (int) $place['line'],
+            'ip' => self::visitorAddress(),
+            'request' => $this->getRequestId(),
+        ];
+        if ($context !== []) {
+            $record['context'] = self::redactMap($context);
+        }
+
+        $flags = \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_PARTIAL_OUTPUT_ON_ERROR;
+
+        return \json_encode($record, $flags) ?: '{}';
+    }
+
+    /**
+     * Only the command line has `STDOUT`; a web server collects the error stream instead.
+     */
+    private function writeToStdout(string $line): bool
+    {
+        if (!\is_resource($this->stdout)) {
+            $stream = \defined('STDOUT') && \is_resource(\STDOUT) ? \STDOUT : @\fopen('php://stderr', 'ab');
+            $this->stdout = $stream === false ? null : $stream;
+        }
+
+        return $this->stdout !== null && \fwrite($this->stdout, $line . \PHP_EOL) !== false;
+    }
+
+    private function file(string $path): LogFile
+    {
+        $path = $this->filterFileName($path);
+
+        return $this->files[$path] ??= new LogFile($path, $this->maxFileSizeBytes, $this->maxFiles, $this->keepFilesOpen);
+    }
+
+    /**
+     * Finds the code that wrote the entry: the first place outside this file.
+     *
+     * @return array{function: string, line: string, file: string, class: string}
+     */
+    private static function callerPlace(): array
+    {
+        $frames = \debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, 10);
+        $index = \array_find_key($frames, static fn(array $frame): bool => ($frame['file'] ?? __FILE__) !== __FILE__);
+        if ($index === null) {
+            return self::UNKNOWN_PLACE;
+        }
+
+        // The next frame is the function that contains this place.
+        $caller = $frames[$index + 1] ?? [];
+
+        return [
+            'function' => (string) ($caller['function'] ?? 'main'),
+            'line' => (string) ($frames[$index]['line'] ?? 'null'),
+            'file' => (string) ($frames[$index]['file'] ?? 'null'),
+            'class' => (string) ($caller['class'] ?? 'null'),
+        ];
+    }
+
+    private static function visitorAddress(): string
+    {
+        return (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
     }
 
     /**
@@ -1114,23 +1375,9 @@ class T4LOG implements LoggerInterface
      *
      * @param array<string, mixed> $context
      */
-    private function writeAgentLogEntry(
-        int $priority,
-        string $message,
-        array $context,
-        ?string $scheme,
-        ?bool $isDevLog,
-    ): void {
-        $isLifecycleBanner = $scheme === $this->startScheme
-            || $scheme === $this->stopScheme
-            || \is_bool($isDevLog);
-
-        if ($isLifecycleBanner && !$this->agentIncludeLifecycle) {
-            return;
-        }
-
-        $agentPath = $this->filterFileName($this->currentAgentLogPath);
-        if ($agentPath === '') {
+    private function writeAgentLogEntry(int $priority, string $message, array $context, array $place): void
+    {
+        if ($this->currentAgentLogPath === '') {
             return;
         }
 
@@ -1138,17 +1385,9 @@ class T4LOG implements LoggerInterface
 
         $callerFile = \is_string($context['file'] ?? null) ? $context['file'] : '';
         $callerLine = \is_int($context['line'] ?? null) ? $context['line'] : 0;
-
-        if ($callerFile === '') {
-            $frames = \debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, 6);
-            foreach ($frames as $frame) {
-                $frameFile = (string) ($frame['file'] ?? '');
-                if ($frameFile !== '' && $frameFile !== __FILE__) {
-                    $callerFile = $frameFile;
-                    $callerLine = (int) ($frame['line'] ?? 0);
-                    break;
-                }
-            }
+        if ($callerFile === '' && $place !== self::UNKNOWN_PLACE) {
+            $callerFile = $place['file'];
+            $callerLine = (int) $place['line'];
         }
 
         $relativeFile = $callerFile !== '' ? $anonymizer->normalizePath($callerFile) : 'unknown';
@@ -1185,6 +1424,7 @@ class T4LOG implements LoggerInterface
                 'file' => $relativeFile,
                 'line' => $callerLine,
                 'ip' => $anonIp,
+                'request' => $this->getRequestId(),
                 'php' => \PHP_VERSION,
                 'osFamily' => \PHP_OS_FAMILY,
             ];
@@ -1194,15 +1434,7 @@ class T4LOG implements LoggerInterface
             $line = \json_encode($record, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '{}';
         }
 
-        $agentDir = \dirname($agentPath);
-        if (!\is_dir($agentDir) && !\mkdir($agentDir, 0750, true) && !\is_dir($agentDir)) {
-            return;
-        }
-
-        $written = \file_put_contents($agentPath, $line . \PHP_EOL, \FILE_APPEND | \LOCK_EX);
-        if ($written === false) {
-            return;
-        }
+        $this->file($this->currentAgentLogPath)->append($line . \PHP_EOL);
     }
 
     /**
@@ -1221,134 +1453,89 @@ class T4LOG implements LoggerInterface
         ) ?? $entry;
     }
 
-    protected function paramParse(string $log, ?int $priority = null, ?string $message = null): string|bool
+    /**
+     * Fills in the `{{names}}` of a scheme. Only names used in it are read, because some of them are slow, and a name
+     * written inside the message is left alone.
+     *
+     * @param array{function: string, line: string, file: string, class: string}|null $place
+     */
+    protected function paramParse(string $log, ?int $priority = null, ?string $message = null, ?array $place = null): string|bool
     {
         try {
-            $needsTrace = \str_contains($log, '{{function}}')
-                || \str_contains($log, '{{line}}')
-                || \str_contains($log, '{{file}}')
-                || \str_contains($log, '{{class}}');
+            return \preg_replace_callback(
+                '/\{\{(\w+)\}\}/',
+                function (array $found) use ($priority, $message, &$place): string {
+                    $name = $found[1];
+                    if (\in_array($name, ['function', 'line', 'file', 'class'], true)) {
+                        $place ??= self::callerPlace();
 
-            $debugTrace = ['function' => 'main', 'line' => 'null', 'file' => 'null', 'class' => 'null'];
-            if ($needsTrace) {
-                // The first frame outside this file is the place that wrote the entry; the next one names its function.
-                $frames = \debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, 10);
-                $place = \array_find_key($frames, static fn(array $frame): bool => ($frame['file'] ?? __FILE__) !== __FILE__);
-                if ($place !== null) {
-                    $caller = $frames[$place + 1] ?? [];
-                    $debugTrace = [
-                        'function' => (string) ($caller['function'] ?? 'main'),
-                        'line' => (string) ($frames[$place]['line'] ?? 'null'),
-                        'file' => (string) ($frames[$place]['file'] ?? 'null'),
-                        'class' => (string) ($caller['class'] ?? 'null'),
-                    ];
-                }
-            }
+                        return $place[$name];
+                    }
 
-            $serverJson = \str_contains($log, '{{server}}')
-                ? (\json_encode(self::redactMap($_SERVER), \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '[]')
-                : '[]';
-
-            $headersJson = (\str_contains($log, '{{getallheaders}}') && \PHP_SAPI !== 'cli' && \function_exists('getallheaders'))
-                ? (\json_encode(self::redactMap((array) \getallheaders()), \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '[]')
-                : '[]';
-
-            return \str_replace(
-                [
-                    '{{datetime}}',
-                    '{{separator}}',
-                    '{{after}}',
-                    '{{before}}',
-                    '{{message}}',
-                    '{{function}}',
-                    '{{line}}',
-                    '{{file}}',
-                    '{{class}}',
-                    '{{php_version}}',
-                    '{{system_user}}',
-                    '{{prefix}}',
-                    '{{os}}',
-                    '{{os_family}}',
-                    '{{php_sapi}}',
-                    '{{php_binary}}',
-                    '{{php_prefix}}',
-                    '{{php_datadir}}',
-                    '{{php_extension_dir}}',
-                    '{{php_extra_version}}',
-                    '{{php_session_active}}',
-                    '{{php_release_version}}',
-                    '{{php_major_version}}',
-                    '{{php_minor_version}}',
-                    '{{php_version_id}}',
-                    '{{default_include_path}}',
-                    '{{pear_install_dir}}',
-                    '{{pear_extension_dir}}',
-                    '{{php_libdir}}',
-                    '{{php_sysconfdir}}',
-                    '{{php_localstatedir}}',
-                    '{{php_config_file_path}}',
-                    '{{pid}}',
-                    '{{gid}}',
-                    '{{uid}}',
-                    '{{node}}',
-                    '{{server}}',
-                    '{{getallheaders}}',
-                    '{{ip}}',
-                    '{{date}}',
-                    '{{timezone}}',
-                    '{{DIRECTORY_SEPARATOR}}',
-                    '{{date_file}}',
-                ],
-                [
-                    \date($this->datetime),
-                    $this->separator,
-                    $this->after,
-                    $this->before,
-                    $message ?? $this->message,
-                    $debugTrace['function'],
-                    $debugTrace['line'],
-                    $debugTrace['file'],
-                    $debugTrace['class'],
-                    \PHP_VERSION,
-                    \get_current_user(),
-                    $this->priorityParse($priority),
-                    \PHP_OS,
-                    \PHP_OS_FAMILY,
-                    \PHP_SAPI,
-                    \PHP_BINARY,
-                    \PHP_PREFIX,
-                    \PHP_DATADIR,
-                    \PHP_EXTENSION_DIR,
-                    \PHP_EXTRA_VERSION,
-                    (string) \PHP_SESSION_ACTIVE,
-                    (string) \PHP_RELEASE_VERSION,
-                    (string) \PHP_MAJOR_VERSION,
-                    (string) \PHP_MINOR_VERSION,
-                    (string) \PHP_VERSION_ID,
-                    \DEFAULT_INCLUDE_PATH,
-                    \PEAR_INSTALL_DIR,
-                    \PEAR_EXTENSION_DIR,
-                    \PHP_LIBDIR,
-                    \PHP_SYSCONFDIR,
-                    \PHP_LOCALSTATEDIR,
-                    \PHP_CONFIG_FILE_PATH,
-                    (string) (\getmypid() ?: 0),
-                    (string) (\getmygid() ?: 0),
-                    (string) (\getmyuid() ?: 0),
-                    (string) (\getmyinode() ?: 0),
-                    $serverJson,
-                    $headersJson,
-                    (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'),
-                    \date('d_m_Y'),
-                    \date_default_timezone_get(),
-                    \DIRECTORY_SEPARATOR,
-                    $this->datetimeFile,
-                ],
+                    return $this->schemeValue($name, $priority, $message) ?? $found[0];
+                },
                 $log,
-            );
+            ) ?? false;
         } catch (Throwable) {
             return false;
         }
+    }
+
+    /**
+     * @return string|null Null for a name that is not known
+     */
+    private function schemeValue(string $name, ?int $priority, ?string $message): ?string
+    {
+        return match ($name) {
+            'datetime' => \date($this->datetime),
+            'separator' => $this->separator,
+            'after' => $this->after,
+            'before' => $this->before,
+            'message' => $message ?? $this->message,
+            'prefix' => $this->priorityParse($priority),
+            'request_id' => $this->getRequestId(),
+            'ip' => self::visitorAddress(),
+            'date' => \date('d_m_Y'),
+            'date_file' => $this->datetimeFile,
+            'timezone' => \date_default_timezone_get(),
+            'system_user' => \get_current_user(),
+            'os' => \PHP_OS,
+            'os_family' => \PHP_OS_FAMILY,
+            'pid' => (string) (\getmypid() ?: 0),
+            'gid' => (string) (\getmygid() ?: 0),
+            'uid' => (string) (\getmyuid() ?: 0),
+            'node' => (string) (\getmyinode() ?: 0),
+            'server' => \json_encode(self::redactMap($_SERVER), \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '[]',
+            'getallheaders' => self::requestHeaders(),
+            'php_version' => \PHP_VERSION,
+            'php_version_id' => (string) \PHP_VERSION_ID,
+            'php_major_version' => (string) \PHP_MAJOR_VERSION,
+            'php_minor_version' => (string) \PHP_MINOR_VERSION,
+            'php_release_version' => (string) \PHP_RELEASE_VERSION,
+            'php_extra_version' => \PHP_EXTRA_VERSION,
+            'php_sapi' => \PHP_SAPI,
+            'php_binary' => \PHP_BINARY,
+            'php_prefix' => \PHP_PREFIX,
+            'php_datadir' => \PHP_DATADIR,
+            'php_extension_dir' => \PHP_EXTENSION_DIR,
+            'php_session_active' => (string) \PHP_SESSION_ACTIVE,
+            'php_libdir' => \PHP_LIBDIR,
+            'php_sysconfdir' => \PHP_SYSCONFDIR,
+            'php_localstatedir' => \PHP_LOCALSTATEDIR,
+            'php_config_file_path' => \PHP_CONFIG_FILE_PATH,
+            'default_include_path' => \DEFAULT_INCLUDE_PATH,
+            'pear_install_dir' => \PEAR_INSTALL_DIR,
+            'pear_extension_dir' => \PEAR_EXTENSION_DIR,
+            'DIRECTORY_SEPARATOR' => \DIRECTORY_SEPARATOR,
+            default => null,
+        };
+    }
+
+    private static function requestHeaders(): string
+    {
+        $headers = \PHP_SAPI !== 'cli' && \function_exists('getallheaders') ? (array) \getallheaders() : [];
+
+        return \json_encode(self::redactMap($headers), \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '[]';
     }
 
     /**
@@ -1391,9 +1578,10 @@ class T4LOG implements LoggerInterface
                 ? '[REDACTED]'
                 : (\is_array($val)
                     ? self::redactMap($val)
+                    : (\is_string($val) ? LogSecretMask::clean($val)
                     : ($val instanceof Throwable
-                        ? \sprintf('[%s] %s (%s:%d)', $val::class, $val->getMessage(), $val->getFile(), $val->getLine())
-                        : $val));
+                        ? \sprintf('[%s] %s (%s:%d)', $val::class, LogSecretMask::clean($val->getMessage()), $val->getFile(), $val->getLine())
+                        : $val)));
         }
 
         return $sanitized;
@@ -1500,6 +1688,11 @@ class T4LOG implements LoggerInterface
         // A folder removed in the meantime (temporary projects, tests) must not come back only for the closing entry.
         $writesToFile = !\in_array($this->driverMode, ['null', 'stdout', 'native'], true);
         if (!$writesToFile || (isset($this->currentLogPath) && \is_dir(\dirname($this->filterFileName($this->currentLogPath))))) {
+            try {
+                $this->writeSummaries($this->repeatedEntries?->finish() ?? []);
+            } catch (Throwable) {
+                // The summary is written at the end of another request.
+            }
             $this->saveLog(self::PRIORITY_INFO, '', [], $this->stopScheme);
             if ($this->logsLifecycle) {
                 $this->logLifecycleEvent('STOP');

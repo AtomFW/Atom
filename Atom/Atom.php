@@ -66,6 +66,7 @@ use Atom\Support\DataRegistry;
 use Atom\Support\RuntimeProbeInterface;
 use Atom\Updater\UpdateManager;
 use Atom\Uuid\UidFactory;
+use Atom\Uuid\Uuid;
 use Closure;
 use Doctrine\DBAL\Exception\TableNotFoundException;
 use Exception;
@@ -326,6 +327,7 @@ class Atom
         $this->log = new T4LOG([
             'driver' => (string) ($loggerConfig['driver']['driver'] ?? 'log'),
             'logRootDir' => (string) ($loggerConfig['driver']['path'] ?? (self::$ROOT_DIR . 'runtime/log/')),
+            ...T4LOG::optionsFrom($loggerConfig),
             'captureGlobalErrors' => (bool) ($globalErrCfg['on'] ?? false),
             'captureFatalShutdown' => (bool) ($globalErrCfg['captureFatalShutdown'] ?? true),
             'traceEventsEnabled' => (bool) ($traceCfg['on'] ?? true),
@@ -337,11 +339,15 @@ class Atom
             'databaseConfig' => \is_array($dbConfig) ? $dbConfig : [],
         ]);
 
+        $kernel = WeakReference::create($this);
+        $this->log->useRequestIds(static fn(): string => $kernel->get()?->scope()->requestId ?? '');
+
         self::$ROOT_URI = (string) ($appConfig['uri'] ?? '');
         self::$app = $this;
 
         // 1. Earliest-stage runtime, async, RAM cache, Request/Response, and RateLimiter initialization
         $this->runtime = $runtimeOverride ?? RuntimeDetector::detect($appConfig, $asyncCfg);
+        $this->log->keepFilesOpen(\PHP_SAPI !== 'cli' || $this->runtime->isPersistentWorker());
         $this->async = Async::fromConfig($asyncCfg);
 
         $queueCfg = \is_array($asyncCfg['queue'] ?? null) ? $asyncCfg['queue'] : [];
@@ -1031,6 +1037,11 @@ class Atom
             }
         }
 
+        $scope = $this->scope();
+        $scope->requestId = $this->request->getCorrelationId('X-Correlation-ID')
+            ?? $this->request->getCorrelationId('X-Request-ID')
+            ?? ($scope === $this->bootScope && isset($this->log) ? $this->log->getRequestId() : Uuid::v7()->toString());
+
         $requestStartedNs = \hrtime(true);
         if (isset($this->browserProtection)) {
             $this->browserProtection->addHeaders($this->request, $this->response);
@@ -1101,6 +1112,7 @@ class Atom
                     response: $this->response,
                     enforceRateLimit: true,
                     formatOverride: $routeFormatOverride,
+                    requestId: $scope->requestId,
                 );
                 if ($preflight !== null) {
                     $finalOutput = $preflight;

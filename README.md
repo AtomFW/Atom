@@ -98,7 +98,20 @@ Limits and used signatures are kept in `runtime/state`, separately on every serv
 - A known address with another method gets 405 with the `Allow` header; 404 means that the address does not exist.
 - `HEAD` is answered by the `GET` route: the same status and headers, without the content.
 
-Levels in the log are own levels of Atom (`T4LOG::PRIORITY_*`: `EMERG` 0, `ALERT` 1, `CRIT` 2, `ERR` 3, `WARNING` 4, `NOTICE` 5, `INFO` 6, `DEBUG` 7, `DEV` 44), the same on every system. Do not pass `LOG_ERR` or `E_WARNING` of PHP to the logger: their numbers mean something else. `log()` also accepts names, such as `error` or `dev`; an unknown level is written as `NOTICE`.
+Levels in the log are own levels of Atom (`T4LOG::PRIORITY_*`), the same on every system. A higher number is more serious: `DEV` 0, `DEBUG` 1, `INFO` 2, `NOTICE` 3, `WARNING` 4, `ERR` 5, `CRIT` 6, `ALERT` 7, `EMERG` 8.
+
+`LOG_LEVEL` in `.env` is the least serious level that is written, for example `LOG_LEVEL=warning` (or `4`) skips `NOTICE` and everything below. Without it everything is written. Tools that listen to log events still get every entry.
+
+Do not pass `LOG_ERR` or `E_WARNING` of PHP to the logger: their numbers mean something else. `log()` also accepts names, such as `error` or `dev`; an unknown level is written as `NOTICE`.
+
+What else the logger does:
+
+- All entries of one request have the same number. ATPI returns it in the `X-Request-ID` header; a number sent by the client is kept.
+- Passwords, tokens and keys are replaced with `[REDACTED]`, also inside the message (`password=...`, `Bearer ...`, `https://user:password@host`).
+- A warning or an error repeated within `LOG_REPEAT_SECONDS` (default 60) is written once, then one line tells how many times it was repeated.
+- Only the newest `LOG_MAX_FILES` files (default 14) stay in each log folder, and a file bigger than `LOG_MAX_FILE_SIZE_BYTES` is continued in the next one. Set 0 to turn a limit off.
+- `dev()` writes to a separate file, `runtime/log/dev/*.t4log`.
+- `LOG_DRIVER=stdout` writes one JSON object per line; `LOG_STDOUT_JSON=false` gives plain text.
 
 Answers 4xx are written to the log as `NOTICE` (exceptions of Atom) or `WARNING` (other exceptions), and 5xx as `ERR` or `CRIT`.
 

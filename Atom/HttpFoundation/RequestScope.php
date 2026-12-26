@@ -36,6 +36,9 @@ final class RequestScope
     public string $headTag = '';
     public string $scheme = '';
 
+    /** Number of the request, the same in every entry of the log and in the `X-Request-ID` header of ATPI. */
+    public string $requestId = '';
+
     /** Finds the signed-in user on first use. */
     public ?Closure $userResolver = null;
 

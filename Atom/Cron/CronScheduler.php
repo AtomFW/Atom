@@ -179,7 +179,11 @@ final class CronScheduler
         }
 
         $logDir = $rootPath . \DIRECTORY_SEPARATOR . 'runtime' . \DIRECTORY_SEPARATOR . 'log' . \DIRECTORY_SEPARATOR;
-        $logger = new T4LOG(['logRootDir' => $logDir, 'captureGlobalErrors' => true]);
+        $logger = new T4LOG([
+            'logRootDir' => $logDir,
+            'captureGlobalErrors' => true,
+            ...T4LOG::optionsFrom(Config::isLoaded('logger') ? Config::get('logger') : []),
+        ]);
 
         $scheduler = self::fromConfig(logger: $logger, projectRoot: $rootPath);
         $scheduler->startApplication = true;

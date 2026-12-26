@@ -28,7 +28,7 @@ final readonly class LogTraceEvent
      */
     public function isError(): bool
     {
-        return $this->priority <= T4LOG::PRIORITY_ERR;
+        return $this->priority >= T4LOG::PRIORITY_ERR;
     }
 
     /**

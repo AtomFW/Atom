@@ -257,8 +257,12 @@ final readonly class GlobalErrorEvent
         return $clean;
     }
 
+    /**
+     * Shortens a text of an event and hides the secrets written in it.
+     */
     public static function truncate(string $text, int $maxBytes): string
     {
+        $text = LogSecretMask::clean($text);
         if (\strlen($text) <= $maxBytes) {
             return $text;
         }

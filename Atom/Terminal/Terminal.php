@@ -1367,7 +1367,7 @@ BASH,
         if (!is_dir($logDir)) {
             \mkdir($logDir, 0775, true);
         }
-        $logger = new T4LOG(['logRootDir' => $logDir]);
+        $logger = $this->createLogger($logDir);
         $shrink = new Shrink($logger, [...$resPaths, ...$defaultShrinkConfig]);
 
         $bar = $this->createProgressBar($totalFiles);
@@ -1596,7 +1596,15 @@ BASH,
         }
 
         $modulesDir = $this->projectRoot . \DIRECTORY_SEPARATOR . 'Atom' . \DIRECTORY_SEPARATOR . 'Modules';
-        return new Modul($modulConfig, new FileSystem(), new T4LOG(['logRootDir' => $logDir]), $modulesDir);
+        return new Modul($modulConfig, new FileSystem(), $this->createLogger($logDir), $modulesDir);
+    }
+
+    private function createLogger(string $logDir): T4LOG
+    {
+        return new T4LOG([
+            'logRootDir' => $logDir,
+            ...T4LOG::optionsFrom(Config::isLoaded('logger') ? Config::get('logger') : []),
+        ]);
     }
 
     /**

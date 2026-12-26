@@ -41,8 +41,14 @@ final class CurrentServerTest extends TestCase
     /** @var array<string, mixed> */
     private array $previousConfig;
 
+    private ?Atom $previousApp = null;
+
     protected function setUp(): void
     {
+        // Another test may have left an application without a database, which refuses migrations.
+        $this->previousApp = isset(Atom::$app) ? Atom::$app : null;
+        Atom::$app = new ReflectionClass(Atom::class)->newInstanceWithoutConstructor();
+
         // The database is shared by tests, so everything done here (also a removed table) is taken back.
         $this->database = self::migratedDatabase('sqlite');
         $this->database->pdo->beginTransaction();
@@ -62,6 +68,9 @@ final class CurrentServerTest extends TestCase
 
     protected function tearDown(): void
     {
+        if ($this->previousApp !== null) {
+            Atom::$app = $this->previousApp;
+        }
         $this->database->pdo->rollBack();
         new ReflectionClass(Config::class)->setStaticPropertyValue('from', $this->previousConfig);
     }

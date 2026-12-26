@@ -51,10 +51,10 @@ final class LogLevelsTest extends TestCase
             yield 'name ' . $name => [$name, $name, $number];
             yield 'lower case ' . $name => [\strtolower($name), $name, $number];
         }
-        yield 'PSR-3 emergency' => ['emergency', 'EMERG', 0];
-        yield 'PSR-3 critical' => ['critical', 'CRIT', 2];
-        yield 'PSR-3 error' => ['error', 'ERR', 3];
-        yield 'number as text' => ['4', 'WARNING', 4];
+        yield 'PSR-3 emergency' => ['emergency', 'EMERG', T4LOG::PRIORITY_EMERG];
+        yield 'PSR-3 critical' => ['critical', 'CRIT', T4LOG::PRIORITY_CRIT];
+        yield 'PSR-3 error' => ['error', 'ERR', T4LOG::PRIORITY_ERR];
+        yield 'number as text' => ['4', 'WARNING', T4LOG::PRIORITY_WARNING];
     }
 
     #[DataProvider('levels')]
@@ -62,11 +62,101 @@ final class LogLevelsTest extends TestCase
     {
         $this->log->log($level, 'wiadomość');
 
-        self::assertStringContainsString(" [{$name}] ", $this->lastLine($this->log->getCurrentLogPath()));
+        $path = $name === 'DEV' ? $this->log->getCurrentDevLogPath() : $this->log->getCurrentLogPath();
+        self::assertStringContainsString(" [{$name}] ", $this->lastLine($path));
         $agent = \json_decode($this->lastLine($this->log->getCurrentAgentLogPath()), true);
         self::assertSame([$name, $number], [$agent['level'], $agent['priority']]);
         self::assertSame([$name, $number], [$this->events[0]->level, $this->events[0]->priority]);
-        self::assertSame($number <= 3, $this->events[0]->isError());
+        self::assertSame(\in_array($name, ['ERR', 'CRIT', 'ALERT', 'EMERG'], true), $this->events[0]->isError());
+    }
+
+    public function testMoreSeriousLevelHasAHigherNumber(): void
+    {
+        self::assertSame(
+            ['DEV', 'DEBUG', 'INFO', 'NOTICE', 'WARNING', 'ERR', 'CRIT', 'ALERT', 'EMERG'],
+            \array_values(T4LOG::LEVEL_NAMES),
+        );
+        $numbers = \array_keys(T4LOG::LEVEL_NAMES);
+        $sorted = $numbers;
+        \sort($sorted);
+        self::assertSame($sorted, $numbers);
+        self::assertSame(\range(0, 8), $numbers);
+    }
+
+    #[DataProvider('ownLevels')]
+    public function testLogLevelSkipsLessSeriousEntries(string $minimum): void
+    {
+        $log = new T4LOG(['logRootDir' => $this->directory . '/', 'level' => \strtolower($minimum), 'agentLog' => ['on' => true]]);
+        foreach (T4LOG::LEVEL_NAMES as $number => $name) {
+            $log->log($name, 'wpis próbny ' . $number);
+        }
+        unset($log);
+
+        $expected = \array_slice(\array_values(T4LOG::LEVEL_NAMES), (int) \array_search($minimum, \array_values(T4LOG::LEVEL_NAMES), true));
+        $agentPath = $this->log->getCurrentAgentLogPath();
+        if ($minimum === 'DEV') {
+            self::assertStringContainsString('wpis próbny 0', $this->lastLine($this->log->getCurrentDevLogPath()));
+            \file_put_contents($agentPath, \str_replace('"level":"DEV"', '"level":"-"', (string) \file_get_contents($agentPath)));
+            $expected = \array_slice($expected, 1);
+        }
+        foreach ([$this->log->getCurrentLogPath() => '/ \[([A-Z]+)\] .*wpis próbny/', $agentPath => '/"level":"([A-Z]+)".*wpis próbny/'] as $path => $pattern) {
+            \preg_match_all($pattern, (string) \file_get_contents($path), $found);
+            self::assertSame($expected, $found[1]);
+        }
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function ownLevels(): iterable
+    {
+        foreach (T4LOG::LEVEL_NAMES as $name) {
+            yield $name => [$name];
+        }
+    }
+
+    public function testSkippedEntryStillReachesListeners(): void
+    {
+        $log = new T4LOG(['logRootDir' => $this->directory . '/', 'level' => 'error']);
+        $events = [];
+        $log->onLogTrace('test', static function (LogTraceEvent $event) use (&$events): void {
+            $events[] = $event->level;
+        });
+        $log->info('tylko dla narzędzi');
+
+        self::assertSame(['INFO'], $events);
+        self::assertStringNotContainsString('tylko dla narzędzi', (string) \file_get_contents($log->getCurrentLogPath()));
+    }
+
+    public function testStartAndStopEntriesObeyTheLevel(): void
+    {
+        $directory = $this->directory . '/warning/';
+        $log = new T4LOG(['logRootDir' => $directory, 'level' => 'warning', 'autoLogStartStopConnection' => true]);
+        $log->notice('pominięty');
+        unset($log);
+
+        self::assertDirectoryDoesNotExist($directory);
+    }
+
+    #[DataProvider('settingsWithoutALevel')]
+    public function testWithoutAKnownLevelEverythingIsWritten(mixed $setting, bool $isWarned): void
+    {
+        $log = new T4LOG(['logRootDir' => $this->directory . '/', 'level' => $setting]);
+        $log->dev('najniższy');
+
+        $content = (string) \file_get_contents($log->getCurrentLogPath());
+        self::assertStringContainsString('najniższy', $this->lastLine($log->getCurrentDevLogPath()));
+        self::assertSame($isWarned, \str_contains($content, 'LOG_LEVEL has an unknown value'));
+    }
+
+    /**
+     * @return iterable<string, array{mixed, bool}>
+     */
+    public static function settingsWithoutALevel(): iterable
+    {
+        yield 'empty' => ['', false];
+        yield 'null' => [null, false];
+        yield 'misspelt' => ['warnning', true];
     }
 
     /**
@@ -113,7 +203,7 @@ final class LogLevelsTest extends TestCase
     public function testSeverityOfPhpGetsAnOwnLevel(int $severity, int $priority): void
     {
         self::assertSame($priority, T4LOG::mapPhpSeverityToPriority($severity));
-        self::assertSame($priority <= 3, new LogTraceEvent($priority, '', '', '')->isError());
+        self::assertSame($priority >= T4LOG::PRIORITY_ERR, new LogTraceEvent($priority, '', '', '')->isError());
     }
 
     public function testCompilerWarningIsNotAFatalStop(): void

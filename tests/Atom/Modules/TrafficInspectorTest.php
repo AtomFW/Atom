@@ -82,7 +82,7 @@ final class TrafficInspectorTest extends TestCase
 
         $refCfg = new ReflectionClass(Config::class);
         $refCfg->getProperty('from')->setValue(null, [
-            'app' => ['debug' => false, 'templateData' => ['on' => true, 'escapeHtml' => true]],
+            'app' => ['debug' => false],
         ]);
     }
 

@@ -234,6 +234,7 @@ class ConfigTest extends TestCase
             'atpi',
             'updater',
             'http',
+            'quick',
         ];
         
         $this->assertEquals($expected, $result);

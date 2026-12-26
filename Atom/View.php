@@ -6,26 +6,24 @@ namespace Atom;
 
 use Atom\Head\HeadGenerate;
 use Atom\HttpFoundation\ResponseFormat;
+use Atom\Quick\Quick;
+use Atom\Quick\QuickCompiler;
+use Atom\Quick\QuickException;
 use Atom\Support\DataRegistry;
-use Atom\Support\TemplateCompiler;
-use Atom\Support\TemplateInterpolator;
 use InvalidArgumentException;
 use RuntimeException;
-use SensitiveParameter;
 
 class View
 {
     public string $title = '';
 
     private DataRegistry $viewData;
-    private bool $autoInterpolate = true;
-    private bool $escapeInterpolatedHtml = true;
+    private Quick $quick;
 
-    public function __construct(?DataRegistry $viewData = null, bool $autoInterpolate = true, bool $escapeInterpolatedHtml = true)
+    public function __construct(?DataRegistry $viewData = null, ?Quick $quick = null)
     {
         $this->viewData = $viewData ?? new DataRegistry();
-        $this->autoInterpolate = $autoInterpolate;
-        $this->escapeInterpolatedHtml = $escapeInterpolatedHtml;
+        $this->quick = $quick ?? Quick::fromConfig();
     }
 
     public function __clone()
@@ -68,43 +66,70 @@ class View
      */
     public function interpolateHtml(string $html, array $params = [], ?bool $escapeHtml = null): string
     {
-        return $this->interpolate($html, $params, $escapeHtml ?? $this->escapeInterpolatedHtml, '');
+        return $this->quick->fill($html, $params, $this->registries(), $escapeHtml ?? $this->quick->escapesHtml);
     }
 
     /**
      * Fills in the placeholders written in the view file and leaves look-alikes that came with the data untouched.
      *
      * @param array<string, mixed> $params
+     * @throws QuickException When a value is missing
      */
-    private function fillPlaceholders(string $html, array $params): string
+    private function fillPlaceholders(string $html, array $params, string $file): string
     {
-        if (!$this->shouldInterpolate()) {
+        if (!$this->quick->isOn) {
             return $html;
         }
 
-        $marker = TemplateCompiler::marker();
-        foreach (HeadGenerate::PLACEHOLDERS as $placeholder) {
-            $html = \str_replace($placeholder, $marker . $placeholder, $html);
+        try {
+            return $this->quick->fill(
+                $this->prepareHead($html, $params),
+                $params,
+                $this->registries(),
+                $this->quick->escapesHtml,
+                QuickCompiler::marker(),
+            );
+        } catch (QuickException $e) {
+            throw $e->inFile($file);
         }
-
-        return $this->interpolate($html, $params, $this->escapeInterpolatedHtml, $marker);
     }
 
     /**
+     * Gives the title and description of the page to the tags made by `HeadGenerate`. They are optional: on a page
+     * without them the tags keep only the text of the whole site.
+     *
      * @param array<string, mixed> $params
      */
-    private function interpolate(string $html, array $params, bool $escapeHtml, #[SensitiveParameter] string $marker): string
+    private function prepareHead(string $html, array $params): string
     {
-        $appRegistry = isset(Atom::$app) && isset(Atom::$app->data) ? Atom::$app->data : null;
+        $end = \strpos($html, '</head>');
+        if ($end === false) {
+            if (!\str_contains($html, '<title')) {
+                return $html;
+            }
+            $end = \strlen($html);
+        }
 
-        return TemplateInterpolator::interpolate(
-            html: $html,
-            viewParams: $params,
-            primaryRegistry: $this->viewData,
-            fallbackRegistry: $appRegistry,
-            escapeByDefault: $escapeHtml,
-            marker: $marker,
-        );
+        $head = \substr($html, 0, $end);
+        $marker = QuickCompiler::marker();
+        foreach (HeadGenerate::PLACEHOLDERS as $placeholder) {
+            if (!\str_contains($head, $placeholder)) {
+                continue;
+            }
+            $head = $this->quick->has(\trim($placeholder, '{}'), $params, $this->registries())
+                ? \str_replace($placeholder, $marker . $placeholder, $head)
+                : (string) \preg_replace('/(?<!' . $marker . ')' . \preg_quote($placeholder, '/') . '(?: \S+ )?/', '', $head);
+        }
+
+        return $head . \substr($html, $end);
+    }
+
+    /**
+     * @return list<DataRegistry|null>
+     */
+    private function registries(): array
+    {
+        return [$this->viewData, isset(Atom::$app) && isset(Atom::$app->data) ? Atom::$app->data : null];
     }
 
     /**
@@ -136,12 +161,9 @@ class View
         }
 
         // The view is ready by now and must not be searched again, because it contains data typed by visitors.
-        $slot = TemplateCompiler::marker() . '{{content}}';
-        $layoutParts = \explode(\str_contains($layoutContent, $slot) ? $slot : '{{content}}', $layoutContent);
-
         return \implode($viewContent, \array_map(
-            fn(string $part): string => $this->fillPlaceholders($part, $params),
-            $layoutParts,
+            fn(string $part): string => $this->fillPlaceholders($part, $params, $layoutFile),
+            QuickCompiler::splitLayout($layoutContent),
         ));
     }
 
@@ -169,7 +191,7 @@ class View
             }
         }
 
-        return $this->fillPlaceholders($rendered, $params);
+        return $this->fillPlaceholders($rendered, $params, $viewFile);
     }
 
     private function assertHtmlViewRenderingAllowed(string $view): void
@@ -177,22 +199,6 @@ class View
         if (isset(Atom::$app) && isset(Atom::$app->response)) {
             Atom::$app->response->assertFormatAllowed(ResponseFormat::Html, "View::renderView('{$view}')");
         }
-    }
-
-    private function shouldInterpolate(): bool
-    {
-        if (!$this->autoInterpolate) {
-            return false;
-        }
-
-        if (isset(Atom::$app) && isset(Atom::$app->config) && Config\Config::isLoaded('app')) {
-            $appCfg = Atom::$app->config->get('app');
-            if (\is_array($appCfg) && isset($appCfg['templateData']['on'])) {
-                return (bool) $appCfg['templateData']['on'];
-            }
-        }
-
-        return true;
     }
 
     /**
@@ -222,7 +228,7 @@ class View
         $cacheDir = \rtrim(Atom::$ROOT_DIR, '/\\') . '/runtime/cache/views';
 
         return $this->includeIsolated(
-            $this->shouldInterpolate() ? TemplateCompiler::compile($file, $cacheDir) : $file,
+            $this->quick->isOn ? QuickCompiler::compile($file, $cacheDir) : $file,
             $params,
         );
     }

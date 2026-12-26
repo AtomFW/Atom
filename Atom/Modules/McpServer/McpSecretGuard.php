@@ -35,7 +35,7 @@ final readonly class McpSecretGuard
     ];
 
     /** @var list<string> Classes that resolve `{{config:...}}` placeholders. */
-    private const array BLOCKED_CLASSES = ['Atom\\Support\\TemplateInterpolator', 'Atom\\View'];
+    private const array BLOCKED_CLASSES = ['Atom\\Quick\\Quick', 'Atom\\Quick\\QuickAtomData', 'Atom\\View'];
 
     /** `.env`, the compiled configuration and backup archives all contain secrets. */
     private const string PROTECTED_FILES = '~\.env\b|cache[/\\\\]+config\b|[/\\\\]backups?(?:[/\\\\]|$)~i';

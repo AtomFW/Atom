@@ -370,22 +370,50 @@ $app->router->post('/hooks/shop', static function (Request $request, Response $r
 Another Atom site sends it with `$http->sendWebhook('https://partner.example/hooks/shop', ['type' => 'order.paid'], $secret)`.
 A message may still arrive twice in rare cases, so make the handler safe to repeat.
 
-## Placeholders in Views
+## Quick: Placeholders in Views and Texts
 
-A view or layout file may contain placeholders, which are filled in with view parameters, `$this->assign()` values,
-`atom_data()` values or settings:
+`{{products.0.available}}` in a view or layout file is replaced with a value given by the application. A missing value
+always throws `Atom\Quick\QuickException`, so a typo never reaches a visitor:
 
-```php
-<h1>{{page.title}}</h1>            <!-- escaped -->
-<div>{!! page.trustedHtml !!}</div> <!-- raw HTML, only for content you trust -->
-<footer>{{config:app.name}}</footer>
+```text
+{{products.3.available}} in …/resources/Views/shop.php on line 12 cannot be filled in: "products" has no "3". It has: 0, 1.
 ```
 
-- Only placeholders **written in the view file** are replaced. Text printed by PHP (`<?= $comment ?>`) stays as it is, so a visitor who types `{{config:...}}` sees exactly that.
-- `{{config:...}}` never shows secrets, user names or database settings, even when the view asks for them.
+Give values under any key; the first place that has the key wins:
+
+```php
+return $app->view->renderView('shop', ['products' => $products]);       // 1. parameters of the view
+$app->view->assign('page.title', 'Shoes');                              // 2. values of the view
+quick()->set('shop.open', true);                                        // 3. values for all views of this request
+quick()->set('products', static fn(): array => Product::findAll());     // a function runs only when a view needs it
+```
+
+| In the view | Result |
+| --- | --- |
+| `{{products.0.available}}` | value escaped for HTML |
+| `{{products.first.name}}`, `{{products.last.name}}`, `{{products.count}}` | first and last element, number of elements |
+| `{{products.(main\|first\|0).name}}` | the first of these names that leads to a value |
+| `{{product.unit_price}}` | element of an array, public property, `getUnitPrice()`, `isUnitPrice()` or `hasUnitPrice()` |
+| `{{product.note ?? "none"}}` | text for a value that may be missing |
+| `href="{{url:product.link}}"` | path on this site or an `http`, `https`, `mailto` or `tel` address; any other, such as `javascript:`, throws |
+| `<script>show({{js:products}})</script>` | value for JavaScript with its own quotes, also in `onclick="…"` |
+| `{!! page.trustedHtml !!}` | raw HTML, only for content you trust |
+| `{{atom.version}}`, `{{config:app.name}}` | data and settings of Atom allowed in `config/quick.php` |
+| `@{{name}}` | `{{name}}` left for a JavaScript template; `{{{name}}}` is never touched |
+
+The value always becomes text: `null` is empty, a list is JSON, a date uses `app.datetimeFormat`. An object that has no
+text form throws an exception.
+
+For other texts, such as an e-mail, use `quick()->render('Hello {{name}}', ['name' => $name])`; pass `escapeHtml: false` for plain text.
+
+- Only placeholders **written in the view file** are replaced. Text printed by PHP (`<?= $comment ?>`) and inserted values stay as they are, so a visitor who types `{{config:...}}` sees exactly that.
+- `quick()->render($text)` and `$this->interpolateHtml($html)` replace every placeholder in the given text, so never pass them text that contains data from visitors.
+- Data of Atom is shown only when it is listed in `QUICK_ATOM` and `QUICK_CONFIG`. Secrets, user names and database settings are never shown, even when they are listed.
+- Escaping for HTML does not protect every place, so Quick checks where a placeholder stands. `{{key}}` in `<script>`, `<style>`, `onclick`, `style`, at the start of `href`, `src` or a similar attribute, or inside a tag without quotes throws an exception that tells what to write instead. The check runs once, when the view is prepared, and does not cover `{!! key !!}` or HTML tags printed by PHP code.
+- Attributes run as code by JavaScript libraries (`x-data`, `@click`, `v-on:…`) look like ordinary ones, so use `{{js:key}}` there yourself.
 - Render partial views with `<?= $this->renderViewOnly('parts/header', $params) ?>`. Placeholders are not filled in files loaded with `include`.
-- `$this->interpolateHtml($html)` replaces every placeholder in the given text, so never pass it text that contains data from visitors.
 - Views with placeholders are prepared once in `runtime/cache/views`. The directory must be writable; `php atom.php cache:clear` empties it.
+- `QUICK_ON=false` turns placeholders in views off, except for `{{content}}` in a layout.
 
 ## Testing & Code Quality
 

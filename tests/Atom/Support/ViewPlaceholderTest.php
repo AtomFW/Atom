@@ -6,9 +6,10 @@ namespace Tests\Atom\Support;
 
 use Atom\Atom;
 use Atom\Config\Config;
+use Atom\Quick\Quick;
+use Atom\Quick\QuickCompiler;
+use Atom\Quick\QuickException;
 use Atom\Support\DataRegistry;
-use Atom\Support\TemplateCompiler;
-use Atom\Support\TemplateInterpolator;
 use Atom\View;
 use FilesystemIterator;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -49,8 +50,8 @@ final class ViewPlaceholderTest extends TestCase
                 'apiKey' => 'abc',
                 'proxy' => 'http://jan:sekret@10.0.0.1',
                 'mailbox' => ['host' => 'mail.example.com', 'username' => 'jan'],
-                'templateData' => ['on' => true, 'escapeHtml' => true],
             ],
+            'quick' => ['config' => '*'],
             'database' => [
                 'default' => 'mysql',
                 'choices' => ['mysql' => ['driver' => 'mysql', 'host' => '10.10.0.5', 'user' => 'atom', 'password' => self::PASSWORD]],
@@ -108,6 +109,7 @@ final class ViewPlaceholderTest extends TestCase
         yield 'application registry' => ['{{shop.owner}}'];
         yield 'placeholder used by the view itself' => ['{{heading}}'];
         yield 'page content' => ['{{content}}'];
+        yield 'escaped placeholder' => ['@{{heading}}'];
         yield 'guessed marker' => ['%00000000000000000000000000000000%{{heading}}'];
     }
 
@@ -163,13 +165,57 @@ final class ViewPlaceholderTest extends TestCase
 
     public function testMarkerNeverReachesThePage(): void
     {
-        $this->file('page', '{{heading}} {{ unknown.key }} {!! unknown !!} {{content}} {{config:database.default}}');
-        $this->file('Layouts/main', '{{other}}|{{content}}|{{ content }}');
+        $this->file('page', '{{heading}} @{{ unknown.key }} @{!! unknown !!} {{{icon}}} {{ unknown ?? "brak" }} biuro@{{heading}}');
+        $this->file('Layouts/main', '{{heading}}|{{content}}|{{ content }}');
 
         $html = Atom::$app->view->renderView('page', ['heading' => 'A']);
 
-        self::assertSame('{{other}}|A {{ unknown.key }} {!! unknown !!} {{content}} {{config:database.default}}|{{ content }}', $html);
-        self::assertStringNotContainsString(TemplateCompiler::marker(), $html);
+        $page = 'A {{ unknown.key }} {!! unknown !!} {{{icon}}} brak biuro@A';
+        self::assertSame("A|{$page}|{$page}", $html);
+        self::assertStringNotContainsString(QuickCompiler::marker(), $html);
+    }
+
+    public function testMissingValueNamesTheFileAndLine(): void
+    {
+        $view = $this->file('page', "<h1>Sklep</h1>\n<?php \$a = 1; ?>\n<p>{{products.3.available}}</p>");
+
+        try {
+            Atom::$app->view->renderView('page', ['products' => [['available' => 1], ['available' => 2]]]);
+            self::fail('A missing value was not reported.');
+        } catch (QuickException $e) {
+            self::assertStringStartsWith(
+                "{{products.3.available}} in {$view} on line 3 cannot be filled in: \"products\" has no \"3\". It has: 0, 1.",
+                \str_replace('\\', '/', $e->getMessage()) === $e->getMessage() ? $e->getMessage() : \str_replace(\realpath($view) ?: '', $view, $e->getMessage()),
+            );
+            self::assertStringNotContainsString(QuickCompiler::marker(), $e->getMessage());
+        }
+    }
+
+    public function testMissingValueOfTheLayoutNamesTheLayout(): void
+    {
+        $this->file('page', 'x');
+        $this->file('Layouts/main', "<main>{{content}}</main>\n{{user_name}}");
+
+        $this->expectException(QuickException::class);
+        $this->expectExceptionMessageMatches('~^\{\{user_name\}\} in .+Layouts/main\.php on line 2 cannot~');
+        Atom::$app->view->renderView('page');
+    }
+
+    public function testViewWritesValuesForAddressesAndScripts(): void
+    {
+        $this->file('page', '<a href="{{url:link}}" onclick="buy({{js:name}})" title="<?= 1 ?>">x</a><script>const n = {{js:name}};</script>');
+
+        self::assertSame(
+            '<a href="/p?a=1&amp;b=2" onclick="buy(&quot;Buty \u0022A\u0022&quot;)" title="1">x</a><script>const n = "Buty \u0022A\u0022";</script>',
+            Atom::$app->view->renderViewOnly('page', ['link' => '/p?a=1&b=2', 'name' => 'Buty "A"']),
+        );
+    }
+
+    public function testPageWithWronglyEncodedDataIsShown(): void
+    {
+        $this->file('page', '{{heading}}<?= $comment ?>');
+
+        self::assertSame("A\xB1", Atom::$app->view->renderViewOnly('page', ['heading' => 'A', 'comment' => "\xB1"]));
     }
 
     public function testViewKeepsItsLocationLinesAndSyntax(): void
@@ -185,7 +231,7 @@ final class ViewPlaceholderTest extends TestCase
     {
         $view = $this->file('page', 'reused {{heading}}');
         \touch($view, \time() - 60);
-        $prepared = TemplateCompiler::compile($view, self::$root . '/runtime/cache/views');
+        $prepared = QuickCompiler::compile($view, self::$root . '/runtime/cache/views');
         \file_put_contents($prepared, 'from the prepared copy');
 
         self::assertSame('from the prepared copy', Atom::$app->view->renderViewOnly('page', ['heading' => 1]));
@@ -207,7 +253,7 @@ final class ViewPlaceholderTest extends TestCase
     {
         $view = $this->file('page', '<p><?= basename(__FILE__) ?></p>');
 
-        self::assertSame($view, TemplateCompiler::compile($view, self::$root . '/runtime/cache/views'));
+        self::assertSame($view, QuickCompiler::compile($view, self::$root . '/runtime/cache/views'));
         self::assertSame('<p>page.php</p>', Atom::$app->view->renderViewOnly('page'));
     }
 
@@ -217,7 +263,7 @@ final class ViewPlaceholderTest extends TestCase
         $unusable = $this->file('page', '') . '/views';
         $layout = self::$root . '/resources/Views/Layouts/main.php';
 
-        self::assertSame($layout, TemplateCompiler::compile($layout, $unusable));
+        self::assertSame($layout, QuickCompiler::compile($layout, $unusable));
     }
 
     public function testGeneratedHeadTagsReceiveTitleOfThePage(): void
@@ -231,9 +277,20 @@ final class ViewPlaceholderTest extends TestCase
         );
     }
 
-    public function testDisabledInterpolationOnlyInsertsTheContent(): void
+    public function testGeneratedHeadTagsWorkOnPageWithoutTitle(): void
     {
-        Atom::$app->view = new View(autoInterpolate: false);
+        $this->file('Layouts/main', '<head><?= "<title>{{headTitle}} - Sklep</title><meta content=\"{{headDescription}} | \">" ?></head><p><?= "{{headTitle}} - x" ?></p>{{content}}');
+        $this->file('page', '<?= "{{headTitle}} - x" ?>');
+
+        self::assertSame(
+            '<head><title>Sklep</title><meta content=""></head><p>{{headTitle}} - x</p>{{headTitle}} - x',
+            Atom::$app->view->renderView('page'),
+        );
+    }
+
+    public function testDisabledQuickOnlyInsertsTheContent(): void
+    {
+        Atom::$app->view = new View(quick: new Quick(isOn: false));
         $this->file('page', '{{heading}}');
 
         self::assertSame('<html><title></title><main>{{heading}}</main></html>', Atom::$app->view->renderView('page', ['heading' => 'A']));
@@ -266,12 +323,23 @@ final class ViewPlaceholderTest extends TestCase
     {
         $view = Atom::$app->view;
 
-        self::assertSame($expected ?? "{!!{$token}!!}", TemplateInterpolator::interpolate("{!!{$token}!!}"));
-        self::assertSame($expected ?? "{!!{$token}!!}", $view->interpolateHtml("{!!{$token}!!}"));
-        self::assertSame(
-            $expected !== null ? \htmlspecialchars($expected, \ENT_QUOTES) : "{{ {$token} }}",
-            $view->interpolateHtml("{{ {$token} }}"),
-        );
+        if ($expected === null) {
+            // Even a text for a missing value does not hide such a mistake.
+            foreach (["{!!{$token}!!}", "{{ {$token} }}", "{{{$token} ?? 'x'}}"] as $text) {
+                try {
+                    $view->interpolateHtml($text);
+                    self::fail("{$text} was accepted.");
+                } catch (QuickException $e) {
+                    self::assertStringContainsString('which are never shown', $e->getMessage());
+                    self::assertStringNotContainsString(self::PASSWORD, $e->getMessage());
+                }
+            }
+
+            return;
+        }
+
+        self::assertSame($expected, Quick::fromConfig()->render("{!!{$token}!!}"));
+        self::assertSame(\htmlspecialchars($expected, \ENT_QUOTES), $view->interpolateHtml("{{ {$token} }}"));
     }
 
     private function file(string $name, string $source): string

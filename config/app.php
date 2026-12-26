@@ -1149,30 +1149,6 @@ return [
     ],
 
     /**
-     * HTML view `{{dot.key}}` template data interpolation settings.
-     *
-     * @var array<string, mixed>
-     */
-    'templateData' => [
-        /**
-         * Automatically replace `{{namespace.key}}` placeholders in rendered HTML views.
-         *
-         * Only placeholders written in the view file are replaced, never text printed by it. Views that contain
-         * placeholders are prepared once in `runtime/cache/views`, so this directory must be writable.
-         *
-         * @var bool
-         */
-        'on' => (bool) env('APP_TEMPLATE_DATA_ON', true),
-
-        /**
-         * Escape interpolated string values with UTF-8 `htmlspecialchars` by default (XSS protection).
-         *
-         * @var bool
-         */
-        'escapeHtml' => (bool) env('APP_TEMPLATE_DATA_ESCAPE', true),
-    ],
-
-    /**
      * Quick feature switches mirrored for cluster & MCP server awareness at the app level.
      *
      * @var array<string, mixed>

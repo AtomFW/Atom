@@ -8,7 +8,6 @@ use Atom\Atom;
 use Atom\Config\Config;
 use Atom\Config\DotConfig;
 use Atom\Support\DataRegistry;
-use Atom\Support\TemplateInterpolator;
 use Atom\View;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
@@ -37,10 +36,6 @@ final class DotConfigAndDataRegistryTest extends TestCase
                 'connectionInformation' => [
                     'on' => true,
                     'extension' => true,
-                ],
-                'templateData' => [
-                    'on' => true,
-                    'escapeHtml' => true,
                 ],
             ],
             'database' => [
@@ -151,7 +146,7 @@ final class DotConfigAndDataRegistryTest extends TestCase
 
         \file_put_contents(
             $this->tempDir . '/resources/Views/dashboard.php',
-            '<h1>{{jakaśAplikacja.ui.title}}</h1><div class="safe">{{unsafe.script}}</div><div class="raw">{!! trusted.badge !!}</div><span>{{unresolved.clientToken}}</span>',
+            '<h1>{{jakaśAplikacja.ui.title}}</h1><div class="safe">{{unsafe.script}}</div><div class="raw">{!! trusted.badge !!}</div><span>@{{unresolved.clientToken}}</span>',
         );
 
         atom_data('jakaśAplikacja.core.version', '9.1.5');
@@ -168,8 +163,26 @@ final class DotConfigAndDataRegistryTest extends TestCase
         self::assertStringContainsString('<div class="raw"><strong>Verified</strong></div>', $html);
         self::assertStringContainsString('<footer>Atom ' . self::aboutAtom()['version'] . '</footer>', $html);
         self::assertStringContainsString('<span>{{unresolved.clientToken}}</span>', $html);
+    }
 
-        $inline = TemplateInterpolator::interpolate('Ext={{config:connectionInformation.extension}}');
-        self::assertSame('Ext=true', $inline);
+    public function testRegistryKeepsMapsWithAnyKeysAsOneValue(): void
+    {
+        $registry = new DataRegistry();
+        $registry->merge([
+            'products' => [12 => ['name' => 'Buty'], 15 => ['name' => 'Torba']],
+            'sizes' => ['36.5' => 'mało', '37' => 'dużo'],
+            'shop' => ['open' => true],
+            7 => 'siedem',
+        ]);
+        $registry->merge(['shop' => ['city' => 'Gdańsk'], 'godziny otwarcia' => '8–16']);
+
+        self::assertSame('Torba', $registry->get('products.15.name'));
+        self::assertSame(['36.5' => 'mało', '37' => 'dużo'], $registry->get('sizes'));
+        self::assertSame(['open' => true, 'city' => 'Gdańsk'], $registry->get('shop'));
+        self::assertSame('siedem', $registry->get('7'));
+        self::assertSame('8–16', $registry->get('godziny otwarcia'));
+
+        $this->expectException(\InvalidArgumentException::class);
+        $registry->set('a{{b}}', 1);
     }
 }

@@ -16,6 +16,7 @@ use Atom\DataBase\Database;
 use Atom\LiveData\LiveData;
 use Atom\Modules\AccessGuard\AccessGuard;
 use Atom\Modules\AtomExchange\AtomExchange;
+use Atom\Quick\Quick;
 use Atom\Router;
 use Atom\Security\RateLimiter;
 use Atom\Support\AtomDataSentinel;
@@ -49,6 +50,17 @@ if (!\function_exists('atom_config')) {
     function atom_config(string $path, mixed $default = null, bool $useDefaultChoice = true): mixed
     {
         return DotConfig::get($path, $default, $useDefaultChoice);
+    }
+}
+
+if (!\function_exists('quick')) {
+    /**
+     * Quick placeholders: `quick()->set('shop.open', true)` gives a value to all views, `quick()->render($text, $values)`
+     * fills in a text.
+     */
+    function quick(): Quick
+    {
+        return isset(Atom::$app) && isset(Atom::$app->quick) ? Atom::$app->quick : Quick::fromConfig();
     }
 }
 

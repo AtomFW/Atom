@@ -49,6 +49,7 @@ use Atom\Modules\ErrorDebugger\ErrorDebugger;
 use Atom\Modules\Modul;
 use Atom\Modules\UserAuth\Account;
 use Atom\Modules\UserAuth\UserModel;
+use Atom\Quick\Quick;
 use Atom\Security\BrowserProtection;
 use Atom\Security\ConnectionSaving;
 use Atom\Security\BearerGuard;
@@ -271,6 +272,9 @@ class Atom
     public Async $async;
     public AsyncEventQueue $asyncQueue;
     public HttpClient $http;
+
+    /** Fills in `{{key}}` in views and other texts. */
+    public Quick $quick;
     public RateLimiter $rateLimiter;
     public CsrfGuard $csrf;
     public BearerGuard $bearer;
@@ -689,12 +693,9 @@ class Atom
             }
         }
 
-        $templateCfg = \is_array($appConfig['templateData'] ?? null) ? $appConfig['templateData'] : [];
         $this->data = new DataRegistry();
-        $this->view = new View(
-            autoInterpolate: !$skipInitialUiBuild && (bool) ($templateCfg['on'] ?? true),
-            escapeInterpolatedHtml: (bool) ($templateCfg['escapeHtml'] ?? true),
-        );
+        $this->quick = Quick::fromConfig();
+        $this->view = new View(quick: $this->quick);
         $this->modul->boot($this);
 
         $updaterCfgRaw = Config::isLoaded('updater') ? $this->config->get('updater') : [];
@@ -1217,8 +1218,14 @@ class Atom
                     if (\is_file($errorViewFile)) {
                         // Details of a server error (queries, paths, addresses) stay in the log.
                         $shown = $isDebug || $resolvedStatus < 500 ? $e : new Exception('Internal Server Error', $resolvedStatus);
-                        $finalOutput = $this->router->renderView('_error', ['exception' => $shown]);
-                    } else {
+                        try {
+                            $finalOutput = $this->router->renderView('_error', ['exception' => $shown]);
+                        } catch (Throwable $viewError) {
+                            // The layout may need data that only a working page has.
+                            $this->log->error('The error page cannot be shown: ' . $viewError->getMessage(), ['exception' => $viewError]);
+                        }
+                    }
+                    if ($finalOutput === '') {
                         $safeMsg = \htmlspecialchars(
                             $resolvedStatus < 500 ? $e->getMessage() : 'Internal Server Error',
                             \ENT_QUOTES | \ENT_SUBSTITUTE,

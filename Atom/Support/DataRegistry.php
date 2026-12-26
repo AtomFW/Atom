@@ -28,6 +28,9 @@ final class DataRegistry implements ArrayAccess, Countable, IteratorAggregate
 {
     private const int DEFAULT_MAX_KEYS = 4096;
 
+    /** Names separated by dots. A name may have any characters except those that have a meaning in `{{key}}`. */
+    private const string PATH = '/^[^.()|?{}"\'\x00-\x1f]+(?:\.[^.()|?{}"\'\x00-\x1f]+)*$/';
+
     /** @var array<string, mixed> */
     private array $tree = [];
 
@@ -77,13 +80,15 @@ final class DataRegistry implements ArrayAccess, Countable, IteratorAggregate
     public function merge(array $entries, string $prefix = ''): self
     {
         foreach ($entries as $key => $val) {
-            if (!\is_string($key) || \trim($key) === '') {
+            $key = \trim((string) $key);
+            if ($key === '') {
                 continue;
             }
 
-            $composed = $prefix !== '' ? $prefix . '.' . \trim($key) : \trim($key);
+            $composed = $prefix !== '' ? $prefix . '.' . $key : $key;
 
-            if (\is_array($val) && $val !== [] && !\array_is_list($val) && !\str_contains($key, '.')) {
+            // Only a branch of names is merged. A list or a map of numbers and other texts is one value.
+            if (\is_array($val) && !\str_contains($key, '.') && self::isBranch($val)) {
                 /** @var array<string, mixed> $val */
                 $this->merge($val, $composed);
             } else {
@@ -225,6 +230,17 @@ final class DataRegistry implements ArrayAccess, Countable, IteratorAggregate
         return new ArrayIterator($this->tree);
     }
 
+    /**
+     * @param array<int|string, mixed> $value
+     */
+    private static function isBranch(array $value): bool
+    {
+        return $value !== [] && \array_all(
+            $value,
+            static fn(mixed $item, int|string $name): bool => \is_string($name) && \preg_match(self::PATH, $name) === 1,
+        );
+    }
+
     private function validatePath(string $path): string
     {
         $trimmed = \trim($path);
@@ -232,7 +248,7 @@ final class DataRegistry implements ArrayAccess, Countable, IteratorAggregate
             throw new InvalidArgumentException('DataRegistry dot-path cannot be empty or contain null bytes.');
         }
 
-        if (\preg_match('/^[\p{L}\p{N}_\-]+(?:\.[\p{L}\p{N}_\-]+)*$/u', $trimmed) !== 1) {
+        if (\preg_match(self::PATH, $trimmed) !== 1) {
             throw new InvalidArgumentException("Invalid DataRegistry dot-path syntax: '{$path}'.");
         }
 

@@ -298,9 +298,11 @@ final class AtomCluster implements AtomModuleInterface
     }
 
     /**
+     * Checks that this server knows the secrets of the cluster, without which it cannot belong to it.
+     *
      * @param array<string, mixed> $config
      */
-    private static function assertKeysConfigured(#[SensitiveParameter] array $config): void
+    public static function assertKeysConfigured(#[SensitiveParameter] array $config): void
     {
         $supervisor = \is_array($config['supervisor'] ?? null) ? $config['supervisor'] : [];
         $keys = ['CLUSTER_ENCRYPTION_KEY' => $config['encryption']['sharedKey'] ?? ''];

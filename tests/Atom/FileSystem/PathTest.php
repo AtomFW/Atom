@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\Atom\FileSystem;
 
 use PHPUnit\Framework\TestCase;
-use Atom\FileSyTem\Path;
+use Atom\FileSystem\Path;
 
 /**
  * Test suite for the Path component.
@@ -17,9 +17,9 @@ class PathTest extends TestCase
      */
     public function testNormalize()
     {
-        $this->assertEquals('/home/user', \Atom\FileSyTem\Path::normalize('/home/user'));
-        $this->assertEquals('\\home\\user', \Atom\FileSyTem\Path::normalize('\\home\\user'));
-        $this->assertEquals('/', \Atom\FileSyTem\Path::normalize('/'));
+        $this->assertEquals('/home/user', \Atom\FileSystem\Path::normalize('/home/user'));
+        $this->assertEquals('\\home\\user', \Atom\FileSystem\Path::normalize('\\home\\user'));
+        $this->assertEquals('/', \Atom\FileSystem\Path::normalize('/'));
     }
 
     /**
@@ -27,7 +27,7 @@ class PathTest extends TestCase
      */
     public function testCanonicalizeWithEmptyString()
     {
-        $this->assertEquals('', \Atom\FileSyTem\Path::canonicalize(''));
+        $this->assertEquals('', \Atom\FileSystem\Path::canonicalize(''));
     }
 
     /**
@@ -35,7 +35,7 @@ class PathTest extends TestCase
      */
     public function testCanonicalizeWithRootOnly()
     {
-        $this->assertEquals('/', \Atom\FileSyTem\Path::canonicalize('/'));
+        $this->assertEquals('/', \Atom\FileSystem\Path::canonicalize('/'));
     }
 
     /**
@@ -43,7 +43,7 @@ class PathTest extends TestCase
      */
     public function testCanonicalizeWithSimplePath()
     {
-        $this->assertEquals('/home/user', \Atom\FileSyTem\Path::canonicalize('/home/user'));
+        $this->assertEquals('/home/user', \Atom\FileSystem\Path::canonicalize('/home/user'));
     }
 
     /**
@@ -52,8 +52,8 @@ class PathTest extends TestCase
     public function testBuffering()
     {
         // Test that the buffer works correctly by calling the same path twice
-        $path1 = \Atom\FileSyTem\Path::canonicalize('/home/user');
-        $path2 = \Atom\FileSyTem\Path::canonicalize('/home/user');
+        $path1 = \Atom\FileSystem\Path::canonicalize('/home/user');
+        $path2 = \Atom\FileSystem\Path::canonicalize('/home/user');
         
         // Should be the same result
         $this->assertEquals($path1, $path2);

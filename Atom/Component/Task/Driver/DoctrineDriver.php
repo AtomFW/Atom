@@ -101,6 +101,34 @@ final readonly class DoctrineDriver implements MessageDriverInterface
         return true;
     }
 
+    /**
+     * The time from which the message is available also works as the end of the reservation. Only one worker can move it,
+     * because the old value is a part of the condition.
+     */
+    #[\Override]
+    public function reserve(string $key, int $leaseMs): ?array
+    {
+        $envelope = $this->getMessage($key);
+        $nowMs = (int) (\microtime(true) * 1000);
+        if ($envelope === null || $envelope['available_at'] > $nowMs) {
+            return null;
+        }
+
+        $changed = $this->database->updateRows(
+            $this->table,
+            ['available_at' => $nowMs + \max(1, $leaseMs)],
+            ['id' => $key, 'available_at' => $envelope['available_at']],
+        );
+
+        return $changed === 1 ? $envelope : null;
+    }
+
+    #[\Override]
+    public function release(array $envelope): void
+    {
+        $this->saveMessage($envelope);
+    }
+
     #[\Override]
     public function isOnline(): bool
     {

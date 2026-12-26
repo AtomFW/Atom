@@ -12,7 +12,6 @@ use Psr\Log\LoggerInterface;
 use SensitiveParameter;
 use Stringable;
 use Throwable;
-use TypeError;
 use WeakMap;
 use WeakReference;
 
@@ -23,17 +22,41 @@ use WeakReference;
  */
 class T4LOG implements LoggerInterface
 {
+    // Own levels of Atom, numbered as in RFC 5424 and the same on every system. The `\LOG_*` constants of PHP are not:
+    // on Windows several of them share one value and `\LOG_ERR` is 4, so they are used only for the system log.
+    // Never pass `\LOG_*` or `\E_*` to a method of this class.
     public const int PRIORITY_EMERG = 0;
-    public const int PRIORITY_ALERT = \LOG_ALERT;
+    public const int PRIORITY_ALERT = 1;
     public const int PRIORITY_CRIT = 2;
-    public const int PRIORITY_ERR = \LOG_ERR;
-    public const int PRIORITY_WARNING = \LOG_WARNING;
-    public const int PRIORITY_NOTICE = \LOG_NOTICE;
+    public const int PRIORITY_ERR = 3;
+    public const int PRIORITY_WARNING = 4;
+    public const int PRIORITY_NOTICE = 5;
+    public const int PRIORITY_INFO = 6;
+    public const int PRIORITY_DEBUG = 7;
     public const int PRIORITY_DEV = 44;
-    public const int PRIORITY_DEFAULT = \LOG_ALERT;
-    public const int PRIORITY_NORMAL = \LOG_NOTICE;
-    public const int PRIORITY_INFO = 3;
-    public const int PRIORITY_DEBUG = 40;
+    public const int PRIORITY_NORMAL = self::PRIORITY_NOTICE;
+    public const int PRIORITY_DEFAULT = self::PRIORITY_NORMAL;
+
+    /** @var array<int, string> Names of the levels in log files. */
+    public const array LEVEL_NAMES = [
+        self::PRIORITY_EMERG => 'EMERG',
+        self::PRIORITY_ALERT => 'ALERT',
+        self::PRIORITY_CRIT => 'CRIT',
+        self::PRIORITY_ERR => 'ERR',
+        self::PRIORITY_WARNING => 'WARNING',
+        self::PRIORITY_NOTICE => 'NOTICE',
+        self::PRIORITY_INFO => 'INFO',
+        self::PRIORITY_DEBUG => 'DEBUG',
+        self::PRIORITY_DEV => 'DEV',
+    ];
+
+    /** @var array<string, int> Longer names of PSR-3 and other libraries; names from `LEVEL_NAMES` work too. */
+    private const array LEVEL_WORDS = [
+        'EMERGENCY' => self::PRIORITY_EMERG,
+        'CRITICAL' => self::PRIORITY_CRIT,
+        'ERROR' => self::PRIORITY_ERR,
+        'WARN' => self::PRIORITY_WARNING,
+    ];
 
     public const string EVENT_GLOBAL_ERROR = 't4log.global_error';
     public const string EVENT_LOG_TRACE = 't4log.log_trace';
@@ -41,9 +64,7 @@ class T4LOG implements LoggerInterface
     private const int FATAL_ERROR_MASK = \E_ERROR
         | \E_PARSE
         | \E_CORE_ERROR
-        | \E_CORE_WARNING
-        | \E_COMPILE_ERROR
-        | \E_COMPILE_WARNING;
+        | \E_COMPILE_ERROR;
 
     private const array SENSITIVE_TOKENS = [
         'password',
@@ -67,19 +88,21 @@ class T4LOG implements LoggerInterface
     protected string $after = '';
     protected string $before = '';
     protected string $message = 'APP:LOG >>';
-    protected string $sepparator = '-';
+    private bool $logsLifecycle = false;
+
+    protected string $separator = '-';
     protected string $logScheme =
-        '{{datetime}} {{sepparator}} [{{prefix}}] {{before}} {{message}} {{after}} {{sepparator}} {{file}}::{{line}}'
-        . ' |{{ip}}| {{sepparator}} {{php_version}} {{sepparator}} {{system_user}}/{{os}}/{{os_family}}';
+        '{{datetime}} {{separator}} [{{prefix}}] {{before}} {{message}} {{after}} {{separator}} {{file}}::{{line}}'
+        . ' |{{ip}}| {{separator}} {{php_version}} {{separator}} {{system_user}}/{{os}}/{{os_family}}';
     protected string $logFileScheme = '{{date_file}}_{{php_version}}.log';
     protected string $logFileDevScheme = '{{date_file}}_{{php_version}}.t4log';
     protected string $startScheme =
-        '{{datetime}} {{sepparator}} [{{prefix}}][START:APP] {{before}} {{message}} {{after}} {{sepparator}} '
-        . '{{php_version}}::{{php_version_id}} {{sepparator}} {{system_user}}/{{os}}/{{os_family}} {{sepparator}} '
+        '{{datetime}} {{separator}} [{{prefix}}][START:APP] {{before}} {{message}} {{after}} {{separator}} '
+        . '{{php_version}}::{{php_version_id}} {{separator}} {{system_user}}/{{os}}/{{os_family}} {{separator}} '
         . '{{php_config_file_path}} {{pear_install_dir}}';
     protected string $stopScheme =
-        '{{datetime}} {{sepparator}} [{{prefix}}][STOP:APP] {{before}} {{message}} {{after}} {{sepparator}} '
-        . '{{php_version}}::{{php_version_id}} {{sepparator}} {{system_user}}/{{os}}/{{os_family}} {{sepparator}} '
+        '{{datetime}} {{separator}} [{{prefix}}][STOP:APP] {{before}} {{message}} {{after}} {{separator}} '
+        . '{{php_version}}::{{php_version_id}} {{separator}} {{system_user}}/{{os}}/{{os_family}} {{separator}} '
         . '{{php_config_file_path}} {{pear_install_dir}}';
 
     /** @var list<array<string, mixed>> */
@@ -172,7 +195,7 @@ class T4LOG implements LoggerInterface
         }
 
         if (\array_key_exists('priority', $params)) {
-            $this->priority = (int) $params['priority'];
+            $this->priority = self::levelFrom($params['priority']) ?? self::PRIORITY_DEFAULT;
         }
 
         if (\array_key_exists('logRootDir', $params) && \is_string($params['logRootDir']) && $params['logRootDir'] !== '') {
@@ -187,21 +210,21 @@ class T4LOG implements LoggerInterface
             $this->message = (string) $params['message'];
         }
 
-        $this->datetimeFile = $this->santanizeFileName(\date($this->datetimeFile));
+        $this->datetimeFile = $this->sanitizeFileName(\date($this->datetimeFile));
 
         $this->nameLogFile = \array_key_exists('logFileScheme', $params)
             ? (string) $params['logFileScheme']
             : (string) $this->paramParse($this->logFileScheme);
 
-        $this->nameLogFileT4LOG = \array_key_exists('logFilesDevCheme', $params)
-            ? (string) $params['logFilesDevCheme']
+        $this->nameLogFileT4LOG = \array_key_exists('logFileDevScheme', $params)
+            ? (string) $params['logFileDevScheme']
             : (string) $this->paramParse($this->logFileDevScheme);
 
         $resolvedRootDir = \rtrim((string) $this->paramParse(self::$LOG_ROOT_DIR), '/\\') . \DIRECTORY_SEPARATOR;
         $resolvedDevSubDir = \rtrim((string) $this->paramParse(self::$LOG_ROOT_DEV_DIR), '/\\') . \DIRECTORY_SEPARATOR;
 
-        $this->currentDevLogPath = $resolvedRootDir . $resolvedDevSubDir . $this->filterFillName($this->nameLogFileT4LOG);
-        $this->currentLogPath = $resolvedRootDir . $this->filterFillName($this->nameLogFile);
+        $this->currentDevLogPath = $resolvedRootDir . $resolvedDevSubDir . $this->filterFileName($this->nameLogFileT4LOG);
+        $this->currentLogPath = $resolvedRootDir . $this->filterFileName($this->nameLogFile);
 
         $agentCfg = \is_array($params['agentLog'] ?? null) ? $params['agentLog'] : [];
         $this->agentLogEnabled = (bool) ($agentCfg['on'] ?? $params['agentLogEnabled'] ?? false);
@@ -217,7 +240,7 @@ class T4LOG implements LoggerInterface
         $this->currentAgentLogPath = $resolvedRootDir
             . $this->agentLogSubDir
             . \DIRECTORY_SEPARATOR
-            . $this->filterFillName($this->nameLogFileAgent);
+            . $this->filterFileName($this->nameLogFileAgent);
 
         $defaultProjectRoot = \realpath(__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..')
             ?: (__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..');
@@ -242,8 +265,9 @@ class T4LOG implements LoggerInterface
             knownSecrets: [...$dbTargets['secrets'], ...$extraSecrets],
         );
 
-        if (($params['autoLogStartStopConnection'] ?? false) === true) {
-            $this->t4LOGLooger('START');
+        $this->logsLifecycle = ($params['autoLogStartStopConnection'] ?? false) === true;
+        if ($this->logsLifecycle) {
+            $this->logLifecycleEvent('START');
         }
 
         $this->saveLog(self::PRIORITY_INFO, '', [], $this->startScheme);
@@ -377,8 +401,9 @@ class T4LOG implements LoggerInterface
         Throwable $throwable,
         string $source = 'uncaught',
         array $context = [],
+        ?int $priority = null,
     ): GlobalErrorEvent {
-        $priority = $throwable instanceof \Error ? self::PRIORITY_CRIT : self::PRIORITY_ERR;
+        $priority = self::levelFrom($priority) ?? ($throwable instanceof \Error ? self::PRIORITY_CRIT : self::PRIORITY_ERR);
         $event = GlobalErrorEvent::fromThrowable(
             throwable: $throwable,
             priority: $priority,
@@ -690,19 +715,39 @@ class T4LOG implements LoggerInterface
         $this->currentAgentLogPath = $resolvedRootDir
             . $this->agentLogSubDir
             . \DIRECTORY_SEPARATOR
-            . $this->filterFillName($this->nameLogFileAgent);
+            . $this->filterFileName($this->nameLogFileAgent);
 
         return $this;
     }
 
+    /**
+     * Finds the own level for a number (`PRIORITY_*`) or a name (`error`, `ERR`, `warning`, `dev`...).
+     *
+     * @return int|null Null when Atom has no such level
+     */
+    public static function levelFrom(mixed $level): ?int
+    {
+        if (\is_string($level) || $level instanceof Stringable) {
+            $name = \strtoupper(\trim((string) $level));
+            if (!\ctype_digit($name)) {
+                return self::LEVEL_WORDS[$name] ?? \array_find_key(self::LEVEL_NAMES, static fn(string $known): bool => $known === $name);
+            }
+            $level = (int) $name;
+        }
+
+        return \is_int($level) && isset(self::LEVEL_NAMES[$level]) ? $level : null;
+    }
+
+    /**
+     * Turns an `\E_*` severity of PHP into an own level.
+     */
     public static function mapPhpSeverityToPriority(int $severity): int
     {
         return match (true) {
             (bool) ($severity & self::FATAL_ERROR_MASK) => self::PRIORITY_CRIT,
             (bool) ($severity & (\E_USER_ERROR | \E_RECOVERABLE_ERROR)) => self::PRIORITY_ERR,
-            (bool) ($severity & (\E_WARNING | \E_USER_WARNING)) => self::PRIORITY_WARNING,
             (bool) ($severity & (\E_NOTICE | \E_USER_NOTICE | \E_DEPRECATED | \E_USER_DEPRECATED)) => self::PRIORITY_NOTICE,
-            default => self::PRIORITY_ERR,
+            default => self::PRIORITY_WARNING,
         };
     }
 
@@ -713,35 +758,36 @@ class T4LOG implements LoggerInterface
     }
 
     /**
+     * Writes a message with an own level (`PRIORITY_*`). A number that is not a level is written as `NOTICE` with this
+     * number in the context, so the message is never lost and never looks like an error.
+     *
      * @param array<string, mixed> $context
      */
     public function on(int $priority, string|Stringable $message, array $context = []): void
     {
+        if (self::levelFrom($priority) === null) {
+            $context['unknown_level'] = $priority;
+            $priority = self::PRIORITY_NORMAL;
+        }
+
         $msg = (string) $message;
         $this->saveLog($priority, $msg, $context);
         $this->emitTraceIfSubscribed($priority, $msg, $context, null);
     }
 
     /**
+     * @param mixed $level A name of PSR-3, a name from `LEVEL_NAMES` or an own number (`PRIORITY_*`)
      * @param array<string, mixed> $context
      */
     #[Override]
     public function log($level, string|Stringable $message, array $context = []): void
     {
-        $mappedPriority = \is_int($level) && $this->validatePriority($level)
-            ? $level
-            : match (\strtolower((string) $level)) {
-                'emergency', 'emerg' => self::PRIORITY_EMERG,
-                'alert' => self::PRIORITY_ALERT,
-                'critical', 'crit' => self::PRIORITY_CRIT,
-                'error', 'err' => self::PRIORITY_ERR,
-                'warning', 'warn' => self::PRIORITY_WARNING,
-                'info' => self::PRIORITY_INFO,
-                'debug' => self::PRIORITY_DEBUG,
-                default => self::PRIORITY_NORMAL,
-            };
+        $priority = self::levelFrom($level);
+        if ($priority === null) {
+            $context['unknown_level'] = \is_scalar($level) || $level instanceof Stringable ? (string) $level : \get_debug_type($level);
+        }
 
-        $this->on($mappedPriority, $message, $context);
+        $this->on($priority ?? self::PRIORITY_NORMAL, $message, $context);
     }
 
     /**
@@ -771,7 +817,21 @@ class T4LOG implements LoggerInterface
             $this->systemLogOpened = \openlog($this->message, \LOG_ODELAY | \LOG_CONS | \LOG_PID, $facility);
         }
 
-        $this->saveLog($facility, (string) $message, $context, nativeSystemLog: true);
+        $this->saveLog(self::PRIORITY_NOTICE, (string) $message, $context, nativeSystemLog: true);
+    }
+
+    private static function systemPriority(int $priority): int
+    {
+        return match ($priority) {
+            self::PRIORITY_EMERG => \LOG_EMERG,
+            self::PRIORITY_ALERT => \LOG_ALERT,
+            self::PRIORITY_CRIT => \LOG_CRIT,
+            self::PRIORITY_ERR => \LOG_ERR,
+            self::PRIORITY_WARNING => \LOG_WARNING,
+            self::PRIORITY_NOTICE => \LOG_NOTICE,
+            self::PRIORITY_INFO => \LOG_INFO,
+            default => \LOG_DEBUG,
+        };
     }
 
     /**
@@ -888,10 +948,9 @@ class T4LOG implements LoggerInterface
 
             $traceEvent = null;
             if ($hasTraceListeners || $hasWeakObservers) {
-                $levelName = $this->validatePriority($event->priority) ? $this->priorityParse($event->priority) : 'ERR';
                 $traceEvent = new LogTraceEvent(
                     priority: $event->priority,
-                    level: $levelName,
+                    level: $this->priorityParse($event->priority),
                     message: $formattedMessage,
                     occurredAt: $event->occurredAt,
                     context: $event->context,
@@ -950,10 +1009,9 @@ class T4LOG implements LoggerInterface
 
         $this->dispatchingTrace = true;
         try {
-            $levelName = $this->validatePriority($priority) ? $this->priorityParse($priority) : 'INFO';
             $traceEvent = new LogTraceEvent(
                 priority: $priority,
-                level: $levelName,
+                level: $this->priorityParse($priority),
                 message: GlobalErrorEvent::truncate($message, $this->maxTraceMessageBytes),
                 occurredAt: \gmdate(\DATE_ATOM),
                 context: GlobalErrorEvent::sanitizeContext($context, $this->maxTraceMessageBytes),
@@ -992,7 +1050,7 @@ class T4LOG implements LoggerInterface
         string $message,
         array $context = [],
         ?string $scheme = null,
-        ?bool $stering = null,
+        ?bool $isDevLog = null,
         bool $nativeSystemLog = false,
     ): bool {
         if ($this->driverMode === 'null' && $priority !== self::PRIORITY_EMERG) {
@@ -1014,22 +1072,18 @@ class T4LOG implements LoggerInterface
                     \fwrite(\STDOUT, $rendered . \PHP_EOL);
                 }
                 if ($this->agentLogEnabled) {
-                    $this->writeAgentLogEntry($priority, $message, $context, $scheme, $stering);
+                    $this->writeAgentLogEntry($priority, $message, $context, $scheme, $isDevLog);
                 }
                 return true;
             }
 
-            $path = !\is_bool($stering) ? $this->currentLogPath : $this->currentDevLogPath;
-            $path = $this->filterFillName($path);
+            $path = !\is_bool($isDevLog) ? $this->currentLogPath : $this->currentDevLogPath;
+            $path = $this->filterFileName($path);
 
             if (($nativeSystemLog && \is_string($this->systemLog)) || $this->driverMode === 'native') {
-                if (!$this->validatePriority($priority)) {
-                    throw new TypeError('Priority type is not valid', 1);
-                }
-
-                \syslog($priority, $rendered);
+                \syslog(self::systemPriority($priority), $rendered);
                 if ($this->agentLogEnabled) {
-                    $this->writeAgentLogEntry($priority, $message, $context, $scheme, $stering);
+                    $this->writeAgentLogEntry($priority, $message, $context, $scheme, $isDevLog);
                 }
                 return true;
             }
@@ -1045,7 +1099,7 @@ class T4LOG implements LoggerInterface
             }
 
             if ($this->agentLogEnabled) {
-                $this->writeAgentLogEntry($priority, $message, $context, $scheme, $stering);
+                $this->writeAgentLogEntry($priority, $message, $context, $scheme, $isDevLog);
             }
 
             return true;
@@ -1065,17 +1119,17 @@ class T4LOG implements LoggerInterface
         string $message,
         array $context,
         ?string $scheme,
-        ?bool $stering,
+        ?bool $isDevLog,
     ): void {
         $isLifecycleBanner = $scheme === $this->startScheme
             || $scheme === $this->stopScheme
-            || \is_bool($stering);
+            || \is_bool($isDevLog);
 
         if ($isLifecycleBanner && !$this->agentIncludeLifecycle) {
             return;
         }
 
-        $agentPath = $this->filterFillName($this->currentAgentLogPath);
+        $agentPath = $this->filterFileName($this->currentAgentLogPath);
         if ($agentPath === '') {
             return;
         }
@@ -1100,22 +1154,22 @@ class T4LOG implements LoggerInterface
         $relativeFile = $callerFile !== '' ? $anonymizer->normalizePath($callerFile) : 'unknown';
         $cleanMessage = $anonymizer->sanitizeText($message !== '' ? $message : $this->message);
         $cleanContext = $context !== [] ? $anonymizer->sanitizeContext($context) : [];
-        $level = $this->validatePriority($priority) ? $this->priorityParse($priority) : 'INFO';
+        $level = $this->priorityParse($priority);
         $rawIp = \is_string($context['ip'] ?? null) ? $context['ip'] : '127.0.0.1';
         $anonIp = $anonymizer->anonymizeIp($rawIp);
         $timestamp = \gmdate(\DATE_ATOM);
 
         if ($this->agentLogFormat === 'text') {
             $ctxJson = $cleanContext !== []
-                ? (' ' . $this->sepparator . ' ' . (\json_encode($cleanContext, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '{}'))
+                ? (' ' . $this->separator . ' ' . (\json_encode($cleanContext, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '{}'))
                 : '';
             $line = \sprintf(
                 '%s %s [%s] %s %s %s::%d |%s|%s',
                 $timestamp,
-                $this->sepparator,
+                $this->separator,
                 $level,
                 $cleanMessage,
-                $this->sepparator,
+                $this->separator,
                 $relativeFile,
                 $callerLine,
                 $anonIp,
@@ -1177,14 +1231,18 @@ class T4LOG implements LoggerInterface
 
             $debugTrace = ['function' => 'main', 'line' => 'null', 'file' => 'null', 'class' => 'null'];
             if ($needsTrace) {
-                $frames = \debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, 4);
-                $frame = $frames[2] ?? ($frames[1] ?? []);
-                $debugTrace = [
-                    'function' => (string) ($frame['function'] ?? 'main'),
-                    'line' => (string) ($frame['line'] ?? 'null'),
-                    'file' => (string) ($frame['file'] ?? 'null'),
-                    'class' => (string) ($frame['class'] ?? 'null'),
-                ];
+                // The first frame outside this file is the place that wrote the entry; the next one names its function.
+                $frames = \debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, 10);
+                $place = \array_find_key($frames, static fn(array $frame): bool => ($frame['file'] ?? __FILE__) !== __FILE__);
+                if ($place !== null) {
+                    $caller = $frames[$place + 1] ?? [];
+                    $debugTrace = [
+                        'function' => (string) ($caller['function'] ?? 'main'),
+                        'line' => (string) ($frames[$place]['line'] ?? 'null'),
+                        'file' => (string) ($frames[$place]['file'] ?? 'null'),
+                        'class' => (string) ($caller['class'] ?? 'null'),
+                    ];
+                }
             }
 
             $serverJson = \str_contains($log, '{{server}}')
@@ -1198,7 +1256,7 @@ class T4LOG implements LoggerInterface
             return \str_replace(
                 [
                     '{{datetime}}',
-                    '{{sepparator}}',
+                    '{{separator}}',
                     '{{after}}',
                     '{{before}}',
                     '{{message}}',
@@ -1243,7 +1301,7 @@ class T4LOG implements LoggerInterface
                 ],
                 [
                     \date($this->datetime),
-                    $this->sepparator,
+                    $this->separator,
                     $this->after,
                     $this->before,
                     $message ?? $this->message,
@@ -1253,7 +1311,7 @@ class T4LOG implements LoggerInterface
                     $debugTrace['class'],
                     \PHP_VERSION,
                     \get_current_user(),
-                    $this->validatePriority($priority) ? $this->priorityParse($priority) : 'unknown',
+                    $this->priorityParse($priority),
                     \PHP_OS,
                     \PHP_OS_FAMILY,
                     \PHP_SAPI,
@@ -1313,7 +1371,7 @@ class T4LOG implements LoggerInterface
             }
         }
 
-        return \sprintf('%s %s %s', $scheme, $this->sepparator, $contextJsonEncode);
+        return \sprintf('%s %s %s', $scheme, $this->separator, $contextJsonEncode);
     }
 
     /**
@@ -1343,40 +1401,15 @@ class T4LOG implements LoggerInterface
 
     protected function priorityParse(?int $priority = null): string
     {
-        $target = $priority ?? $this->priority;
-
-        return match ($target) {
-            self::PRIORITY_EMERG => 'EMERG',
-            self::PRIORITY_ALERT => 'ALERT',
-            self::PRIORITY_CRIT => 'CRIT',
-            self::PRIORITY_ERR => 'ERR',
-            self::PRIORITY_WARNING => 'WARNING',
-            self::PRIORITY_NOTICE => 'NOTICE',
-            self::PRIORITY_INFO => 'INFO',
-            self::PRIORITY_DEBUG => 'DEBUG',
-            self::PRIORITY_DEV => 'DEV',
-            default => throw new TypeError($target . ' is not found'),
-        };
+        return self::LEVEL_NAMES[$priority ?? $this->priority] ?? self::LEVEL_NAMES[self::PRIORITY_NORMAL];
     }
 
     protected function validatePriority(?int $priority = null): bool
     {
-        $target = $priority ?? $this->priority;
-
-        return \in_array($target, [
-            self::PRIORITY_EMERG,
-            self::PRIORITY_ALERT,
-            self::PRIORITY_CRIT,
-            self::PRIORITY_ERR,
-            self::PRIORITY_WARNING,
-            self::PRIORITY_NOTICE,
-            self::PRIORITY_INFO,
-            self::PRIORITY_DEBUG,
-            self::PRIORITY_DEV,
-        ], true);
+        return isset(self::LEVEL_NAMES[$priority ?? $this->priority]);
     }
 
-    private function santanizeFileName(string $raw): string
+    private function sanitizeFileName(string $raw): string
     {
         return \str_replace(
             ["\x22", "\x2A", "\x2F", "\x3A", "\x3C", "\x3E", "\x3F", "\x5C", "\x7C"],
@@ -1388,7 +1421,7 @@ class T4LOG implements LoggerInterface
     /**
      * Strips ASCII control characters from file paths without corrupting Windows/UNC backslashes.
      */
-    private function filterFillName(string $raw): string
+    private function filterFileName(string $raw): string
     {
         return \preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F]/', '', $raw) ?? $raw;
     }
@@ -1450,11 +1483,11 @@ class T4LOG implements LoggerInterface
         return $this;
     }
 
-    private function t4LOGLooger(string $event): bool
+    private function logLifecycleEvent(string $event): bool
     {
         return $this->saveLog(
             self::PRIORITY_INFO,
-            \date(\DATE_ATOM) . " - APLICATION is [{$event}]",
+            \date(\DATE_ATOM) . " - APPLICATION is [{$event}]",
             [],
             '{{message}} | {{php_version}}|{{os}}|{{os_family}}|::|{{system_user}}|{{pid}}|{{gid}}|{{uid}}|{{node}}',
             true,
@@ -1464,8 +1497,14 @@ class T4LOG implements LoggerInterface
     public function __destruct()
     {
         $this->releaseGlobalHandlersInternal();
-        $this->saveLog(self::PRIORITY_INFO, '', [], $this->stopScheme);
-        $this->t4LOGLooger('STOP');
+        // A folder removed in the meantime (temporary projects, tests) must not come back only for the closing entry.
+        $writesToFile = !\in_array($this->driverMode, ['null', 'stdout', 'native'], true);
+        if (!$writesToFile || (isset($this->currentLogPath) && \is_dir(\dirname($this->filterFileName($this->currentLogPath))))) {
+            $this->saveLog(self::PRIORITY_INFO, '', [], $this->stopScheme);
+            if ($this->logsLifecycle) {
+                $this->logLifecycleEvent('STOP');
+            }
+        }
 
         if ($this->systemLogOpened) {
             $this->systemLogOpened = false;

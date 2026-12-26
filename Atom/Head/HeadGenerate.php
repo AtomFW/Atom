@@ -51,7 +51,7 @@ final readonly class HeadGenerate
             ->robots((string) ($option['robot'] ?? 'index,follow'))
             ->author('Atom Contributors')
             ->authoringTool('Atom')
-            ->generator('Atom 2.1')
+            ->generator('Atom ' . (string) config('atom.core.version', ''))
             ->base($uri)
             ->themeColor((string) ($option['colorTheme'] ?? '#ffffff'), (bool) ($option['isDarkMode'] ?? false))
             ->colorScheme($colorScheme)
@@ -65,7 +65,7 @@ final readonly class HeadGenerate
                 ->ogType('website')
                 ->ogUrl($uri . $canonical)
                 ->ogImage($imageBase . (string) ($option['iconSvg'] ?? ''))
-                ->ogImageWidth((string) ($option['iconWith'] ?? $option['iconWidth'] ?? '1200'))
+                ->ogImageWidth((string) ($option['iconWidth'] ?? '1200'))
                 ->ogImageHeight((string) ($option['iconHeight'] ?? '630'));
         }
 
@@ -86,6 +86,6 @@ final readonly class HeadGenerate
 
     public static function autoCompleted(): string
     {
-        return 'not compleated';
+        return 'not completed';
     }
 }

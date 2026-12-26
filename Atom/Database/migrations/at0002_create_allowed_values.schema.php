@@ -19,7 +19,7 @@ return new class implements SchemaMigration {
             $table->string('value_key', 80)->comment('SHORT SUMMARY – what will be saved in the database and used in PHP (user, admin, headadmin, over)');
             $table->string('value_label', 120)->comment('FULL NAME – to be displayed in the admin panel/dropdowns');
             $table->smallInteger('sort_order')->unsigned()->default(100)->comment('settings in what order the value should be set');
-            $table->tinyInteger('is_active')->unsigned()->default(1)->comment('1 = active, 0 = deactive value');
+            $table->tinyInteger('is_active')->unsigned()->default(1)->comment('1 = active, 0 = inactive value');
             $table->tinyInteger('is_system')->unsigned()->default(0)->comment('TRUE = system value, cannot be edited/deleted by user');
             $table->string('description')->collation(Collation::Insensitive)->nullable()->comment('what is the property for?');
             $table->bigInteger('added_by')->unsigned()->nullable()->comment('users.id | id from users table');

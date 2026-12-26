@@ -10,6 +10,7 @@ return new class implements SchemaMigration {
     public function up(SchemaBuilder $schema): void
     {
         $now = $schema->context->now;
+        // Ids of `allowed_values`: 45 = private, 112 = system, 70 = active. Without a password nobody can sign in here.
         $schema->insertMissing(
             'users',
             [[
@@ -21,9 +22,9 @@ return new class implements SchemaMigration {
                 'country' => 'PL',
                 'language' => 'pl',
                 'gender' => 1,
-                'account_type_id' => 44,
-                'role_id' => 44,
-                'status_id' => 44,
+                'account_type_id' => 45,
+                'role_id' => 112,
+                'status_id' => 70,
                 'avatar_uri' => $schema->context->domain . '/resources/image/atom.webp',
                 'phone_verified' => 0,
                 'two_factor_enabled' => 0,

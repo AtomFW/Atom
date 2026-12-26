@@ -16,8 +16,8 @@ use Atom\Cron\CronScheduler;
 use Atom\DataBase\Database;
 use Atom\DataBase\Migrations;
 use Atom\DateTime\DateTime;
-use Atom\FileSytem\FileSystem;
-use Atom\FileSytem\ResourcesPath;
+use Atom\FileSystem\FileSystem;
+use Atom\FileSystem\ResourcesPath;
 use Atom\Filter\TypeCaster;
 use Atom\Log\T4LOG;
 use Atom\Modules\Modul;
@@ -974,6 +974,15 @@ BASH,
                 }
             }
 
+            // The routes of the application are in its entry file, so the server has to be started by that file.
+            $entryFile = $this->projectRoot . \DIRECTORY_SEPARATOR . 'public' . \DIRECTORY_SEPARATOR . 'index.php';
+            if (is_file($entryFile)) {
+                \Atom\Atom::serveOnRun($options);
+                (static fn(): mixed => require $entryFile)();
+                return 0;
+            }
+
+            $this->warn('There is no public/index.php, so the server starts without the routes of the application.');
             $app = new \Atom\Atom($this->projectRoot);
             $server = $options !== [] ? $app->createOpenSwooleServer($options) : $app->createOpenSwooleServer();
             $server->start();
@@ -1330,6 +1339,7 @@ BASH,
 
         $defaultShrinkConfig = [
             'singleFile' => $singleFile,
+            'on' => true,
             'onlyRootDir' => false,
             'rootCssDirName' => 'global',
             'rootJsDirName' => 'global',
@@ -1360,42 +1370,34 @@ BASH,
         $logger = new T4LOG(['logRootDir' => $logDir]);
         $shrink = new Shrink($logger, [...$resPaths, ...$defaultShrinkConfig]);
 
-        if (!is_dir($targetCssDir) && $cssFiles !== []) {
-            \mkdir($targetCssDir, 0775, true);
-        }
-        if (!is_dir($targetJsDir) && $jsFiles !== []) {
-            \mkdir($targetJsDir, 0775, true);
-        }
-
         $bar = $this->createProgressBar($totalFiles);
         $bar->start('Starting asset minification');
 
-        $minifiedCss = [];
-        $minifiedJs = [];
+        $minified = ['css' => [], 'js' => []];
+        $sources = [
+            'css' => [$cssFiles, $sourceCssDir, $targetCssDir],
+            'js' => [$jsFiles, $sourceJsDir, $targetJsDir],
+        ];
 
-        foreach ($cssFiles as $file) {
-            $base = \basename($file, '.css');
-            $outName = str_ends_with($base, '.min') ? $base . '.css' : $base . '.min.css';
-            $dest = $targetCssDir . \DIRECTORY_SEPARATOR . $outName;
-            if (!file_exists($dest)) {
-                \file_put_contents($dest, '');
+        foreach ($sources as $type => [$files, $sourceDir, $targetDir]) {
+            if ($files !== [] && $singleFile) {
+                $rootDir = (string) $defaultShrinkConfig[$type === 'css' ? 'rootCssDirName' : 'rootJsDirName'];
+                $fileName = (string) $defaultShrinkConfig[$type . 'SingleFileName'];
+                $dest = $targetDir . \DIRECTORY_SEPARATOR . $rootDir . \DIRECTORY_SEPARATOR . $fileName . '.min.' . $type;
+                $shrink->join($type, $files, $dest);
+                $minified[$type][] = $dest;
+                $bar->advance(count($files), strtoupper($type) . ': ' . \basename($dest));
+                continue;
             }
-            $shrink->cssWithSave($file, $dest);
-            $minifiedCss[] = $dest;
-            $bar->advance(1, 'CSS: ' . \basename($file));
-        }
 
-        foreach ($jsFiles as $file) {
-            $base = \basename($file, '.js');
-            $outName = str_ends_with($base, '.min') ? $base . '.js' : $base . '.min.js';
-            $dest = $targetJsDir . \DIRECTORY_SEPARATOR . $outName;
-            if (!file_exists($dest)) {
-                \file_put_contents($dest, '');
+            foreach ($files as $file) {
+                $dest = self::minifiedPath($file, $sourceDir, $targetDir, $type);
+                $shrink->join($type, [$file], $dest);
+                $minified[$type][] = $dest;
+                $bar->advance(1, strtoupper($type) . ': ' . \basename($file));
             }
-            $shrink->jsWithSave($file, $dest);
-            $minifiedJs[] = $dest;
-            $bar->advance(1, 'JS: ' . \basename($file));
         }
+        ['css' => $minifiedCss, 'js' => $minifiedJs] = $minified;
 
         $bar->finish('Minified ' . $totalFiles . ' file(s)');
         $this->success(sprintf('Minified %d CSS and %d JS file(s).', count($minifiedCss), count($minifiedJs)));
@@ -1403,6 +1405,18 @@ BASH,
         $summary = ['css' => $minifiedCss, 'js' => $minifiedJs];
         $this->lastReturnValue = $summary;
         return 0;
+    }
+
+    /**
+     * Keeps the folder of the source file, because files of the same name in two folders are different files.
+     */
+    private static function minifiedPath(string $file, string $sourceDir, string $targetDir, string $extension): string
+    {
+        $relative = ltrim(substr($file, strlen(rtrim($sourceDir, '/\\'))), '/\\');
+        $withoutExtension = substr($relative, 0, -strlen($extension) - 1);
+        $suffix = str_ends_with($withoutExtension, '.min') ? '.' : '.min.';
+
+        return $targetDir . \DIRECTORY_SEPARATOR . $withoutExtension . $suffix . $extension;
     }
 
     /**

@@ -9,6 +9,7 @@ use Atom\Uuid\Uuid;
 return new class implements SchemaMigration {
     public function up(SchemaBuilder $schema): void
     {
+        // Columns left out take the ids of `allowed_values` that are their defaults in `at0001_create_servers`.
         $schema->insertMissing(
             'servers',
             [[
@@ -18,19 +19,14 @@ return new class implements SchemaMigration {
                 'os_name' => \mb_substr($schema->context->osName, 0, 100),
                 'os_version' => \mb_substr($schema->context->osVersion, 0, 25),
                 'ip_address' => \inet_pton($schema->context->serverAddress),
-                'location_id' => 13,
-                'provider_id' => 120,
+                'location_id' => 0,
                 'is_active' => 1,
-                'environment_id' => 0,
-                'main_service_type_id' => 120,
-                'server_role_id' => 0,
-                'type_id' => 1,
                 'user_id' => 1,
                 'last_online_at' => $schema->context->now,
                 'updated_at' => $schema->context->now,
                 'added_at' => $schema->context->now,
             ]],
-            uniqueKeys: [['id'], ['user_id']],
+            uniqueKeys: [['id']],
             types: ['server_uuid' => 'binary', 'ip_address' => 'binary'],
             idColumn: 'id',
         );

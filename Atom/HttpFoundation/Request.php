@@ -22,6 +22,17 @@ class Request
     /** @var list<string> Addresses and CIDR ranges of the reverse proxies whose `X-Forwarded-*` headers are believed */
     private static array $trustedProxies = [];
 
+    /** Whether `Authorization: Bearer` tokens may be used; set from `APP_SECURITY_ALLOW_BEARER` when Atom starts */
+    private static bool $bearerAllowed = false;
+
+    /** @var list<string> Apache moves the header to a `REDIRECT_` variable after an internal redirect (CGI, FastCGI) */
+    private const array AUTHORIZATION_KEYS = [
+        'HTTP_AUTHORIZATION',
+        'AUTHORIZATION',
+        'REDIRECT_HTTP_AUTHORIZATION',
+        'REDIRECT_REDIRECT_HTTP_AUTHORIZATION',
+    ];
+
     /** @var array<string, mixed> */
     private array $routeParams = [];
 
@@ -59,6 +70,19 @@ class Request
     }
 
     /**
+     * Allows or blocks Bearer tokens in the whole application. They are blocked until this method allows them.
+     */
+    public static function allowBearer(bool $allowed): void
+    {
+        self::$bearerAllowed = $allowed;
+    }
+
+    public static function isBearerAllowed(): bool
+    {
+        return self::$bearerAllowed;
+    }
+
+    /**
      * Creates an isolated stateless Request instance from explicit arrays (ideal for OpenSwoole / Swoole HTTP Server).
      *
      * @param array<string, mixed> $query
@@ -66,6 +90,7 @@ class Request
      * @param array<string, mixed> $server
      * @param array<string, mixed> $cookies
      * @param array<string, mixed> $files
+     * @param list<string>|null    $rawFields Fields left exactly as sent; null keeps the default list (passwords and tokens)
      */
     public static function create(
         array $query = [],
@@ -74,8 +99,11 @@ class Request
         array $cookies = [],
         ?string $rawBody = null,
         array $files = [],
+        ?array $rawFields = null,
     ): self {
-        return new self($query, $post, $server, $cookies, $rawBody, files: $files);
+        return $rawFields === null
+            ? new self($query, $post, $server, $cookies, $rawBody, files: $files)
+            : new self($query, $post, $server, $cookies, $rawBody, $rawFields, $files);
     }
 
     /**
@@ -362,10 +390,29 @@ class Request
     }
 
     /**
+     * Tells whether any header carries a Bearer credential, also next to another one (`Basic abc, Bearer def`).
+     */
+    public function hasBearerHeader(): bool
+    {
+        return \array_any(
+            $this->server ?? $_SERVER,
+            static fn(mixed $value, int|string $key): bool => \is_string($value)
+                && (\str_starts_with((string) $key, 'HTTP_') || \in_array($key, self::AUTHORIZATION_KEYS, true))
+                && \preg_match('/(?:^|,)\s*Bearer(?:[\s,]|$)/i', $value) === 1,
+        );
+    }
+
+    /**
      * Extracts a `Bearer <token>` credential from the `Authorization` header.
+     *
+     * Returns null when Bearer tokens are blocked, which is the default (`APP_SECURITY_ALLOW_BEARER`).
      */
     public function getBearerToken(): ?string
     {
+        if (!self::$bearerAllowed) {
+            return null;
+        }
+
         $auth = $this->getHeader('Authorization');
         if ($auth === null || \stripos($auth, 'Bearer ') !== 0) {
             return null;
@@ -536,13 +583,15 @@ class Request
     /**
      * Returns cleaned request payload (GET query, POST form, or decoded JSON body) without corrupting passwords/types.
      *
+     * @param list<string> $rawFields Fields of this call that are left exactly as sent, e.g. the text of an edited file
      * @return array<string, mixed>
      */
-    public function getBody(): array
+    public function getBody(array $rawFields = []): array
     {
+        $rawFields = [...$this->rawFields, ...$rawFields];
         if ($this->isGet()) {
             $source = $this->query ?? $_GET;
-            return InputFilter::cleanArray($source, false, $this->rawFields);
+            return InputFilter::cleanArray($source, false, $rawFields);
         }
 
         if ($this->isJson()) {
@@ -550,25 +599,25 @@ class Request
             if ($raw !== '') {
                 $decoded = \json_decode($raw, true);
                 if (\is_array($decoded)) {
-                    return InputFilter::cleanArray($decoded, false, $this->rawFields);
+                    return InputFilter::cleanArray($decoded, false, $rawFields);
                 }
             }
         }
 
         if ($this->isPost()) {
             $source = $this->post ?? $_POST;
-            return InputFilter::cleanArray($source, false, $this->rawFields);
+            return InputFilter::cleanArray($source, false, $rawFields);
         }
 
         if ($this->isPut() || $this->isPatch() || $this->isDelete()) {
             if ($this->post !== null && $this->post !== []) {
-                return InputFilter::cleanArray($this->post, false, $this->rawFields);
+                return InputFilter::cleanArray($this->post, false, $rawFields);
             }
             $raw = $this->getRawBody();
             if ($raw !== '') {
                 $parsed = [];
                 \parse_str($raw, $parsed);
-                return InputFilter::cleanArray($parsed, false, $this->rawFields);
+                return InputFilter::cleanArray($parsed, false, $rawFields);
             }
         }
 
@@ -749,10 +798,7 @@ class Request
         }
 
         $server = $this->server ?? $_SERVER;
-        $candidates = [
-            'HTTP_' . $normalized,
-            $normalized,
-        ];
+        $candidates = $normalized === 'AUTHORIZATION' ? self::AUTHORIZATION_KEYS : ['HTTP_' . $normalized, $normalized];
 
         foreach ($candidates as $key) {
             if (isset($server[$key]) && \is_scalar($server[$key])) {
@@ -793,6 +839,11 @@ class Request
                     |> \str_replace(' ', '-', ?);
                 $headers[$headerName] = (string) $value;
             }
+        }
+
+        $authorization = $this->getHeader('Authorization');
+        if ($authorization !== null) {
+            $headers['Authorization'] = $authorization;
         }
 
         return $headers;

@@ -17,7 +17,7 @@ final class HeaderTest extends TestCase
         // Reset the static property before each test to ensure isolation
         $reflection = new \ReflectionClass(Header::class);
         $staticProperty = $reflection->getProperty('headerCallbackRegistered');
-        $staticProperty->setValue(false);
+        $staticProperty->setValue(null, false);
     }
 
     /**

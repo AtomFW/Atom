@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Tests\Atom\FileSytem;
+namespace Tests\Atom\FileSystem;
 
 use PHPUnit\Framework\TestCase;
-use Atom\FileSytem\WebResourcesPath;
+use Atom\FileSystem\WebResourcesPath;
 
 /**
  * Test suite for the WebResourcesPath component.
@@ -75,7 +75,7 @@ class WebResourcesPathTest extends TestCase
         $paths = $path->all();
         $ds = '/';
 
-        // Should use assets path when configShring['on'] is true
+        // Should use assets path when configShrink['on'] is true
         $this->assertEquals('/test/path' . $ds . 'storage' . $ds . 'assets' . $ds, $paths['assets']);
         $this->assertEquals('/test/path' . $ds . 'storage' . $ds . 'assets' . $ds . 'css' . $ds, $paths['css']);
         $this->assertEquals('/test/path' . $ds . 'storage' . $ds . 'assets' . $ds . 'js' . $ds, $paths['js']);
@@ -97,7 +97,7 @@ class WebResourcesPathTest extends TestCase
 
         $paths = $path->all();
 
-        // Should use single file paths when configShring['singleFile'] is true
+        // Should use single file paths when configShrink['singleFile'] is true
         $this->assertStringEndsWith('style.min.css', $paths['css']);
         $this->assertStringEndsWith('app.min.js', $paths['js']);
     }

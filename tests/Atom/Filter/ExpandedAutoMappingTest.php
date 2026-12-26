@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Tests\Atom\Filter;
 
 use Atom\Uuid\Ulid;
+use Atom\Atom;
 use Atom\DataBase\AutoMapped;
+use Atom\DateTime\DateTime;
 use Atom\Filter\TypeCaster;
 use Atom\Model;
 use DateTimeImmutable;
@@ -57,10 +59,40 @@ final class ExpandedAutoMappingTest extends TestCase
         self::assertContains('set', $types);
     }
 
+    /**
+     * An opening hour or a birthday is not a moment, so the time zone of the application must not move it.
+     */
+    public function testTimeAndDateAloneSurviveSavingAndReading(): void
+    {
+        $previous = isset(Atom::$app) ? Atom::$app : null;
+        $app = new \ReflectionClass(Atom::class)->newInstanceWithoutConstructor();
+        $app->datetime = new DateTime();
+        DateTime::setMacro();
+        Atom::$app = $app;
+
+        try {
+            self::assertSame('08:00', TypeCaster::castToDatabase('08:00', 'time'));
+            self::assertSame('08:15:30', TypeCaster::castToDatabase('2026-07-01 08:15:30', 'time'));
+            self::assertSame('08:15:30.25', TypeCaster::castToDatabase(new \DateTimeImmutable('2026-07-01 08:15:30.25'), 'time'));
+            self::assertStringStartsWith('23:30', (string) TypeCaster::castFromDatabase('23:30:00', 'time'));
+            self::assertSame('-838:59:59', TypeCaster::castFromDatabase('-838:59:59', 'time'));
+            self::assertSame(
+                new \DateTimeImmutable('2026-07-01')->format(\defined('ATOM_DATE') ? \ATOM_DATE : 'Y-m-d'),
+                TypeCaster::castFromDatabase('2026-07-01', 'date'),
+            );
+        } finally {
+            if ($previous !== null) {
+                Atom::$app = $previous;
+            }
+        }
+    }
+
     public function testStringAndNetworkNormalizations(): void
     {
         self::assertSame('user@example.com', TypeCaster::castFromForm('  User@Example.COM ', 'email'));
         self::assertSame('hello-atom-8-6', TypeCaster::castFromForm('  Hello, Atom 8.6!! ', 'slug'));
+        self::assertSame('zazolc-gesla-jazn', TypeCaster::castFromForm('Zażółć gęślą jaźń', 'slug'));
+        self::assertSame('strasse-cafe', TypeCaster::castFromForm('Straße Café', 'slug'));
         self::assertSame('+48123456789', TypeCaster::castFromForm('+48 (123) 456-789', 'phone'));
         self::assertSame('00:1a:2b:3c:4d:5e', TypeCaster::castFromForm('00-1A-2B-3C-4D-5E', 'mac'));
         self::assertSame('#ffaa00', TypeCaster::castFromForm('#FA0', 'hex_color'));

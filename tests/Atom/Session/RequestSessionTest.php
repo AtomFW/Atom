@@ -60,6 +60,8 @@ final class RequestSessionTest extends TestCase
 
         $cookie = $this->cookieOf($loginAnswer);
         self::assertMatchesRegularExpression('/^[a-zA-Z0-9]{48}$/', $cookie);
+        self::assertSame($cookie, $anna->getId());
+        self::assertSame('', $this->visit($store, null)->getId());
 
         $stranger = $this->visit($store, null);
         self::assertNull($stranger->get('user'));

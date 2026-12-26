@@ -240,4 +240,14 @@ class CacheWrapperTest extends TestCase
         $this->cacheWrapper->reset();
         $this->assertNull(CacheWrapper::getAdapter());
     }
+
+    public function testAddStoresOnlyANewKey(): void
+    {
+        self::assertTrue($this->cacheWrapper->add('nonce', 'first', 60));
+        self::assertFalse($this->cacheWrapper->add('nonce', 'second', 60));
+        self::assertSame('first', $this->cacheWrapper->get('nonce'));
+
+        $this->cacheWrapper->delete('nonce');
+        self::assertTrue($this->cacheWrapper->add('nonce', 'third'));
+    }
 }

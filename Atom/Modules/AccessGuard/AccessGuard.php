@@ -14,6 +14,7 @@ use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Terminal\Terminal;
+use Doctrine\DBAL\Exception\TableNotFoundException;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Override;
 use SensitiveParameter;
@@ -34,6 +35,9 @@ use Time\Duration;
 final class AccessGuard implements AtomModuleInterface
 {
     public const string VERSION = '1.0.0';
+
+    private const int MAX_DATABASE_RANGES = 10_000;
+    private const string RULES_CHANGED_KEY = 'ag_db_changed';
 
     private bool $enabled = true;
     private bool $enforceInCli = false;
@@ -116,9 +120,12 @@ final class AccessGuard implements AtomModuleInterface
                     ? $cacheConfig['driver']
                     : []);
             if ($redisCfg !== []) {
-                $candidate = new RespRedisAdapter($redisCfg);
+                // Applications sharing one Redis server must not share their bans.
+                $candidate = new RespRedisAdapter([...$redisCfg, 'prefix' => (string) ($cacheConfig['prefix'] ?? 'atom_')]);
                 if ($candidate->isAvailable()) {
                     $redis = $candidate;
+                } else {
+                    self::warn('Redis does not answer, so bans given now work only on this server.');
                 }
             }
         }
@@ -245,6 +252,12 @@ final class AccessGuard implements AtomModuleInterface
             $this->db = $app->db;
         }
 
+        // The kernel has already created a guard with its connections; this one replaces it.
+        if (isset($app->accessGuard) && $app->accessGuard !== $this) {
+            $this->redis ??= $app->accessGuard->redis;
+            $this->memoryCache = $app->accessGuard->memoryCache;
+        }
+
         $app->accessGuard = $this;
     }
 
@@ -281,6 +294,7 @@ final class AccessGuard implements AtomModuleInterface
             static fn(string $rule): bool => $rule !== $clean,
         ));
         $this->removeDynamicBan('ip', \strtolower($clean));
+        $this->withdrawRulesFromDb(['ip', 'cidr'], $clean);
 
         return $this;
     }
@@ -308,6 +322,7 @@ final class AccessGuard implements AtomModuleInterface
         $clean = \strtolower(\trim($fingerprint));
         unset($this->blockedFingerprints[$clean]);
         $this->removeDynamicBan('fp', $clean);
+        $this->withdrawRulesFromDb(['fingerprint'], $clean);
 
         return $this;
     }
@@ -612,7 +627,7 @@ final class AccessGuard implements AtomModuleInterface
         }
 
         $uaHash = $userAgent !== '' ? \hash('sha256', \strtolower($userAgent)) : '';
-        $probeKey = 'ag_db_chk:' . \hash('xxh3', "{$ip}|{$fingerprint}|{$country}|{$uaHash}");
+        $probeKey = $this->databaseCacheKey('chk:' . \hash('xxh3', "{$ip}|{$fingerprint}|{$country}|{$uaHash}"));
         $cached = $this->memoryCache->get($probeKey);
 
         if (\is_array($cached)) {
@@ -630,33 +645,37 @@ final class AccessGuard implements AtomModuleInterface
         }
 
         $nowSql = \gmdate('Y-m-d H:i:s');
+        $ranges = $ip !== '' ? $this->databaseRanges($this->db, $nowSql) : [];
 
         // 1. Check `{{prefix}}access_guard_rules` (`ag0001` module table)
         try {
             $candidates = \array_values(\array_filter([$ip, $fingerprint, $country, $uaHash]));
-            if ($candidates !== []) {
-                $rows = $this->db->fetchRows('access_guard_rules', [
-                    'is_active' => 1,
-                    'rule_value' => $candidates,
-                ], ['rule_type', 'rule_value', 'action', 'reason', 'expires_at'], limit: 10);
+            $rows = $candidates === [] ? [] : $this->db->fetchRows('access_guard_rules', [
+                'is_active' => 1,
+                'rule_value' => $candidates,
+            ], ['rule_type', 'rule_value', 'action', 'reason', 'expires_at'], limit: 10);
 
-                foreach ($rows as $row) {
-                    $exp = $row['expires_at'] ?? null;
-                    if (\is_string($exp) && $exp !== '' && $exp < $nowSql) {
-                        continue;
-                    }
-                    if (\strtolower((string) ($row['action'] ?? 'block')) === 'allow') {
-                        $this->memoryCache->set($probeKey, ['blocked' => false], $this->dbCacheTtlSeconds);
-                        return null;
-                    }
-                    $reason = 'db_' . (string) ($row['rule_type'] ?? 'ban');
-                    $ruleVal = (string) ($row['rule_value'] ?? '');
-                    $this->memoryCache->set($probeKey, ['blocked' => true, 'reason' => $reason, 'rule' => $ruleVal], $this->dbCacheTtlSeconds);
-                    return BlockVerdict::deny($reason, $ruleVal, $ip, $country, $fingerprint, $this->responseStatusCode);
+            // A rule for this visitor comes before a rule for the whole network.
+            foreach ([...$rows, ...$ranges] as $row) {
+                $exp = $row['expires_at'] ?? null;
+                if (\is_string($exp) && $exp !== '' && $exp < $nowSql) {
+                    continue;
                 }
+
+                $ruleVal = (string) ($row['rule_value'] ?? '');
+                if (($row['rule_type'] ?? '') === 'cidr' && !ClientFingerprint::ipMatchesRule($ip, $ruleVal)) {
+                    continue;
+                }
+                if (\strtolower((string) ($row['action'] ?? 'block')) === 'allow') {
+                    $this->memoryCache->set($probeKey, ['blocked' => false], $this->dbCacheTtlSeconds);
+                    return null;
+                }
+                $reason = 'db_' . (string) ($row['rule_type'] ?? 'ban');
+                $this->memoryCache->set($probeKey, ['blocked' => true, 'reason' => $reason, 'rule' => $ruleVal], $this->dbCacheTtlSeconds);
+                return BlockVerdict::deny($reason, $ruleVal, $ip, $country, $fingerprint, $this->responseStatusCode);
             }
-        } catch (Throwable) {
-            // Table may not be migrated yet; degrade gracefully
+        } catch (Throwable $e) {
+            self::warnAboutDatabase($e);
         }
 
         // 2. Check core `{{prefix}}connections_banned` (`at0004` core migration)
@@ -671,12 +690,113 @@ final class AccessGuard implements AtomModuleInterface
                 $this->memoryCache->set($probeKey, ['blocked' => true, 'reason' => 'connections_banned', 'rule' => $matchedId], $this->dbCacheTtlSeconds);
                 return BlockVerdict::deny('connections_banned', $matchedId, $ip, $country, $fingerprint, $this->responseStatusCode);
             }
-        } catch (Throwable) {
-            // Core table may not exist in lightweight test DBs; degrade gracefully
+        } catch (Throwable $e) {
+            self::warnAboutDatabase($e);
         }
 
         $this->memoryCache->set($probeKey, ['blocked' => false], $this->dbCacheTtlSeconds);
         return null;
+    }
+
+    /**
+     * Networks cannot be found by the address of a visitor, so all of them are read and kept in memory for a while.
+     * Exceptions (`allow`) come first.
+     *
+     * @return list<array<string, mixed>> rows of `access_guard_rules`; bans of `connections_banned` in the same form
+     */
+    private function databaseRanges(Database $db, string $nowSql): array
+    {
+        $cacheKey = $this->databaseCacheKey('ranges');
+        $cached = $this->memoryCache->get($cacheKey);
+        if (\is_array($cached)) {
+            return \array_values($cached);
+        }
+
+        $ranges = [];
+        try {
+            $ranges = $db->fetchRows(
+                'access_guard_rules',
+                ['is_active' => 1, 'rule_type' => 'cidr'],
+                ['rule_type', 'rule_value', 'action', 'expires_at'],
+                limit: self::MAX_DATABASE_RANGES,
+            );
+        } catch (Throwable $e) {
+            self::warnAboutDatabase($e);
+        }
+
+        try {
+            // 4 = ip_range in `allowed_values`
+            $banned = $db->fetchRows('connections_banned', ['entity_type_id' => 4], ['entity_value', 'expires_at'], limit: self::MAX_DATABASE_RANGES);
+            foreach ($banned as $ban) {
+                $ranges[] = ['rule_type' => 'cidr', 'rule_value' => $ban['entity_value'], 'action' => 'block', 'expires_at' => $ban['expires_at']];
+            }
+        } catch (Throwable $e) {
+            self::warnAboutDatabase($e);
+        }
+
+        $ranges = \array_values(\array_filter($ranges, static function (array $range) use ($nowSql): bool {
+            $expiresAt = $range['expires_at'] ?? null;
+
+            return !\is_string($expiresAt) || $expiresAt === '' || $expiresAt >= $nowSql;
+        }));
+        \usort($ranges, static fn(array $a, array $b): int => ($b['action'] === 'allow') <=> ($a['action'] === 'allow'));
+        $this->memoryCache->set($cacheKey, $ranges, $this->dbCacheTtlSeconds);
+
+        return $ranges;
+    }
+
+    /**
+     * Verdicts remembered before the last change of the rules get another key, so they are not used any more.
+     */
+    private function databaseCacheKey(string $name): string
+    {
+        $changes = $this->memoryCache->get(self::RULES_CHANGED_KEY);
+
+        return 'ag_db:' . (\is_string($changes) ? $changes : '0') . ':' . $name;
+    }
+
+    private function forgetDatabaseVerdicts(): void
+    {
+        $this->memoryCache->set(self::RULES_CHANGED_KEY, \bin2hex(\random_bytes(6)), 2 * $this->dbCacheTtlSeconds);
+    }
+
+    /**
+     * @param list<string> $ruleTypes
+     */
+    private function withdrawRulesFromDb(array $ruleTypes, string $ruleValue): void
+    {
+        if ($this->db === null || $ruleValue === '') {
+            return;
+        }
+
+        try {
+            $this->db->updateRows(
+                'access_guard_rules',
+                ['is_active' => 0],
+                ['is_active' => 1, 'action' => 'block', 'rule_type' => $ruleTypes, 'rule_value' => $ruleValue],
+            );
+        } catch (Throwable $e) {
+            self::warnAboutDatabase($e);
+        }
+
+        $this->forgetDatabaseVerdicts();
+    }
+
+    /**
+     * A missing table is normal, because the module works without its migrations. Anything else means that bans are not read.
+     */
+    private static function warnAboutDatabase(Throwable $e): void
+    {
+        if (!$e instanceof TableNotFoundException) {
+            self::warn('The rules in the database could not be used: ' . $e->getMessage());
+        }
+    }
+
+    private static function warn(string $message): void
+    {
+        if (isset(Atom::$app->log)) {
+            Atom::$app->log->warning('AccessGuard: ' . $message);
+        }
     }
 
     /**
@@ -729,9 +849,11 @@ final class AccessGuard implements AtomModuleInterface
                 'expires_at' => $expiresAt,
                 'created_at' => \gmdate('Y-m-d H:i:s'),
             ]);
-        } catch (Throwable) {
-            // Non-fatal if table is not migrated
+        } catch (Throwable $e) {
+            self::warnAboutDatabase($e);
         }
+
+        $this->forgetDatabaseVerdicts();
     }
 
     /**

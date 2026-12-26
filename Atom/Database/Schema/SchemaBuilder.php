@@ -300,6 +300,25 @@ final class SchemaBuilder
     }
 
     /**
+     * @param array<string, mixed> $data
+     * @param array<string, mixed> $criteria see `Database::updateRows()`
+     */
+    public function updateRows(string $table, array $data, array $criteria): int
+    {
+        return $this->database !== null && $this->hasTable($table)
+            ? $this->database->updateRows($table, $data, $criteria)
+            : 0;
+    }
+
+    /**
+     * @param array<string, mixed> $criteria
+     */
+    public function hasRow(string $table, array $criteria): bool
+    {
+        return $this->database !== null && $this->hasTable($table) && $this->database->exists($table, $criteria);
+    }
+
+    /**
      * @param array<string, mixed> $row
      * @param list<list<string>> $uniqueKeys
      * @param array<string, string|Type> $types

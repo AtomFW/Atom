@@ -79,6 +79,11 @@ final class ConnectionInformation
             return;
         }
 
+        if (!\class_exists(Browscap::class)) {
+            $logger->warning('ConnectionInformation: the package browscap/browscap-php is not installed, so its data is left out.');
+            return;
+        }
+
         self::$browscap = new Browscap($cache, $logger);
         self::$browscapAvailable = true;
         self::$browscapClass = Browscap::class;
@@ -89,8 +94,13 @@ final class ConnectionInformation
      */
     private function parse(): array
     {
-        $wbParser = new WhichBrowserParser($this->userAgent);
-        $wb = $this->normalizeWhichBrowser($wbParser);
+        if (\class_exists(WhichBrowserParser::class)) {
+            $wb = $this->normalizeWhichBrowser(new WhichBrowserParser($this->userAgent));
+        } else {
+            // Without it the browser stays unknown, but the page still works.
+            $this->logger->warning('ConnectionInformation: the package whichbrowser/parser is not installed. Run composer install.');
+            $wb = [];
+        }
         $combined = $wb;
 
         if ($this->extends && self::$browscap !== null) {

@@ -261,6 +261,22 @@ final class Shrink
         $this->logger->info('Save shrink complete');
     }
 
+    /**
+     * Minifies the files into one, in the given order.
+     *
+     * @param 'css'|'js' $type
+     * @param list<string> $paths
+     */
+    public function join(string $type, array $paths, string $targetPath): void
+    {
+        $minifier = $type === 'css' ? new Minify\CSS() : new Minify\JS();
+        foreach ($paths as $path) {
+            $minifier->add($this->readAsset($path));
+        }
+
+        $this->writeAsset($targetPath, $minifier->minify());
+    }
+
     private function readAsset(string $path): string
     {
         \set_error_handler(static fn(): bool => true);

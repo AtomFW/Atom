@@ -258,7 +258,7 @@ final class OpenSwooleServer
         if ($atomResponse->hasStream()) {
             $stream = $atomResponse->consumeStream();
             $streamedChunks = '';
-            if ($stream !== null) {
+            if ($stream !== null && !$atomRequest->isHead()) {
                 foreach ($stream as $chunk) {
                     $frame = (string) $chunk;
                     if (\method_exists($rawResponse, 'write')) {
@@ -309,6 +309,8 @@ final class OpenSwooleServer
         if ($this->enableCoroutine) {
             self::enableCoroutineRuntimeHooks($this->preferOpenSwoole);
         }
+
+        $this->app->rateLimiter->enforceForServer();
 
         $pidDir = \dirname($this->pidFile);
         if (!\is_dir($pidDir)) {

@@ -12,6 +12,9 @@ use Atom\Component\Task\QueueManager;
 use Atom\Cron\CronTaskRecord;
 use Atom\Cron\Store\DatabaseCronStore;
 use Atom\DataBase\Database;
+use Atom\DataBase\DbModel;
+use Atom\DataBase\Schema\SchemaBuilder;
+use Atom\DataBase\Schema\TableDefinition;
 use Atom\DateTime\DateTime;
 use Atom\HttpFoundation\Request;
 use Atom\Log\LogEvent;
@@ -43,6 +46,8 @@ final class CoreStorageTest extends TestCase
     {
         $this->previousApp = Atom::$app ?? null;
         $this->previousServer = $_SERVER;
+        // An application left by another test class may work without a database.
+        Atom::$app = new \ReflectionClass(Atom::class)->newInstanceWithoutConstructor();
     }
 
     protected function tearDown(): void
@@ -108,6 +113,47 @@ final class CoreStorageTest extends TestCase
 
         $queue->remove($first);
         self::assertNull($queue->getMessage($first));
+    }
+
+    #[DataProvider('databases')]
+    public function testOneMessageIsGivenToOneWorker(string $driver): void
+    {
+        $db = self::openDatabase($driver);
+        $first = new DoctrineDriver($db, 'reserved');
+        $second = new DoctrineDriver($db, 'reserved');
+        $id = $first->saveMessage(['class' => 'App\\A', 'body' => ['n' => 1], 'available_at' => 5]);
+
+        $message = $first->reserve($id, 60_000);
+        self::assertNotNull($message);
+        self::assertNull($second->reserve($id, 60_000));
+
+        $first->release([...$message, 'attempts' => 1, 'available_at' => 7]);
+        self::assertSame(1, $second->reserve($id, 1)['attempts'] ?? null);
+        \usleep(5_000);
+        self::assertNotNull($first->reserve($id, 60_000), 'A message of a stopped worker comes back');
+
+        $first->remove($id);
+        self::assertNull($second->reserve($id, 60_000));
+    }
+
+    #[DataProvider('databases')]
+    public function testMisspelledRolesOfOlderInstallationsAreCorrected(string $driver): void
+    {
+        $db = self::migratedDatabase($driver);
+        $role = ['table_name' => 'users', 'column_name' => 'role_id'];
+        $db->updateRows('allowed_values', ['value_key' => 'ovner', 'value_label' => 'ovner'], [...$role, 'value_key' => 'owner']);
+        $db->updateRows('allowed_values', ['value_key' => 'datap_rotection_officer'], [...$role, 'value_key' => 'data_protection_officer']);
+
+        $migration = require \dirname(__DIR__, 3) . '/Atom/DataBase/migrations/at0017_fix_role_names.schema.php';
+        $migration->up(SchemaBuilder::forDatabase($db));
+        $migration->up(SchemaBuilder::forDatabase($db));
+
+        self::assertSame('owner', $db->fetchRow('allowed_values', [...$role, 'value_key' => 'owner'])['value_label'] ?? null);
+        self::assertSame(
+            'Data Protection Officer',
+            $db->fetchRow('allowed_values', [...$role, 'value_key' => 'data_protection_officer'])['value_label'] ?? null,
+        );
+        self::assertFalse($db->exists('allowed_values', [...$role, 'value_key' => 'ovner']));
     }
 
     public function testQueueManagerTakesTheConnectionOfTheApplication(): void
@@ -272,6 +318,101 @@ final class CoreStorageTest extends TestCase
     }
 
     #[DataProvider('databases')]
+    public function testNetworksBannedInTheDatabaseAndWithdrawnBans(string $driver): void
+    {
+        $db = self::migratedDatabase($driver);
+        $db->insertRow('connections_banned', [
+            'entity_type_id' => 4, 'entity_value' => '198.18.0.0/16', 'source' => 'test', 'server_id' => 1,
+        ]);
+        $rule = static fn(string $type, string $value, string $action): int|string => $db->insertRow('access_guard_rules', [
+            'rule_type' => $type, 'rule_value' => $value, 'action' => $action, 'reason' => 'test', 'is_active' => 1,
+            'created_at' => '2026-12-26 00:00:00',
+        ]);
+        $rule('cidr', '2001:db8:5::/48', 'block');
+        $rule('cidr', '198.18.7.0/24', 'allow');
+
+        $guard = new AccessGuard(
+            ['on' => true, 'enforceInCli' => true, 'checkDatabaseBans' => true],
+            memoryCache: new MemoryCacheManager(),
+            db: $db,
+        );
+        $reason = static fn(string $ip): string => $guard->inspect(Request::fromRequest(
+            'GET',
+            '/',
+            headers: ['User-Agent' => 'Mozilla/5.0'],
+            serverParams: ['REMOTE_ADDR' => $ip],
+        ))->reason;
+        $allowed = $reason('192.0.2.77');
+
+        self::assertSame('db_cidr', $reason('198.18.3.4'));
+        self::assertSame('db_cidr', $reason('2001:db8:5::9'));
+        self::assertSame($allowed, $reason('198.18.7.4'));
+
+        $guard->banIp('192.0.2.77', persistToDb: true);
+        self::assertSame('blocked_ip', $reason('192.0.2.77'));
+        self::assertSame(1, $db->countRows('access_guard_rules', ['rule_value' => '192.0.2.77', 'is_active' => 1]));
+        $guard->unbanIp('192.0.2.77');
+        self::assertSame($allowed, $reason('192.0.2.77'));
+
+        $guard->banIp('203.0.112.0/24', persistToDb: true);
+        self::assertSame('blocked_ip', $reason('203.0.112.4'));
+        $guard->unbanIp('203.0.112.0/24');
+        self::assertSame($allowed, $reason('203.0.112.4'));
+    }
+
+    #[DataProvider('databases')]
+    public function testOneUserMayOwnManyServersAndGiveManyBans(string $driver): void
+    {
+        $db = self::migratedDatabase($driver);
+        $ban = static fn(string $ip): int|string => $db->insertRow('connections_banned', [
+            'entity_type_id' => 1, 'entity_value' => $ip, 'source' => 'test', 'server_id' => 1, 'user_id' => 1,
+        ]);
+        $ban('203.0.113.201');
+        $ban('203.0.113.202');
+        self::assertSame(2, $db->countRows('connections_banned', ['user_id' => 1]));
+
+        // The first server of an older installation had ids of other things.
+        $wrong = [
+            'location_id' => 13, 'provider_id' => 120, 'environment_id' => 0, 'main_service_type_id' => 120,
+            'server_role_id' => 0, 'type_id' => 1,
+        ];
+        $db->updateRows('servers', $wrong, ['id' => 1]);
+        $migration = require \dirname(__DIR__, 3) . '/Atom/DataBase/migrations/at0018_servers_and_bans_of_one_user.schema.php';
+        $migration->up(SchemaBuilder::forDatabase($db));
+        $migration->up(SchemaBuilder::forDatabase($db));
+
+        $server = $db->fetchRow('servers', ['id' => 1]) ?? [];
+        self::assertSame([0, 123, 16, 114, 19, 94], \array_map(static fn(string $name): int => (int) $server[$name], \array_keys($wrong)));
+    }
+
+    #[DataProvider('databases')]
+    public function testNewModelKnowsItsNumberAndSortsByTheNameOfTheProperty(string $driver): void
+    {
+        $db = self::openDatabase($driver);
+        SchemaBuilder::forDatabase($db)->createTable('notes', static function (TableDefinition $table): void {
+            $table->id();
+            $table->string('note_title', 50);
+        });
+        $app = new \ReflectionClass(Atom::class)->newInstanceWithoutConstructor();
+        $app->db = $db;
+        $app->datetime = new DateTime();
+        Atom::$app = $app;
+
+        foreach (['b', 'c', 'a'] as $title) {
+            $note = new StoredNote();
+            $note->noteTitle = $title;
+            self::assertTrue($note->save());
+            self::assertSame($title, $db->fetchRow('notes', ['id' => $note->id])['note_title'] ?? null);
+        }
+
+        self::assertSame(['a', 'b', 'c'], \array_column(StoredNote::findAll(orderBy: 'noteTitle'), 'noteTitle'));
+
+        $statement = StoredNote::prepare('SELECT COUNT(*) FROM {{prefix}}notes');
+        $statement->execute();
+        self::assertSame(3, (int) $statement->fetchColumn());
+    }
+
+    #[DataProvider('databases')]
     public function testUserModelIsSavedFoundAndChanged(string $driver): void
     {
         $db = self::migratedDatabase($driver);
@@ -287,6 +428,7 @@ final class CoreStorageTest extends TestCase
         $user->lastName = 'Żak';
         $user->password = 'correct horse';
         self::assertTrue($user->save());
+        self::assertGreaterThan(0, $user->id);
 
         $found = User::findOne(['username' => 'zażółć_user']);
         self::assertInstanceOf(User::class, $found);
@@ -299,6 +441,19 @@ final class CoreStorageTest extends TestCase
         $all = User::findAll(['id' => $found->id]);
         self::assertSame(['Jan', $found->userUuid], [$all[0]->firstName, $all[0]->userUuid]);
 
+        $all[0]->firstName = "D'Arc";
+        $all[0]->lastName = 'Not saved';
+        self::assertSame(1, $all[0]->saveChanges('firstName'));
+        $changed = User::findOne(['id' => $found->id]);
+        self::assertInstanceOf(User::class, $changed);
+        self::assertSame(["D'Arc", 'Żak'], [$changed->firstName, $changed->lastName]);
+        $changed->lastName = 'Łuk';
+        self::assertSame(1, $changed->saveChanges());
+        $changed = User::findOne(['id' => $found->id]);
+        self::assertInstanceOf(User::class, $changed);
+        self::assertSame(["D'Arc", 'Łuk', $found->userUuid], [$changed->firstName, $changed->lastName, $changed->userUuid]);
+        self::assertTrue(\password_verify('correct horse', $changed->password), 'The password is not hashed again');
+
         // The registration form must see that this name is taken.
         $again = new User();
         $again->username = 'zażółć_user';
@@ -307,5 +462,26 @@ final class CoreStorageTest extends TestCase
 
         self::assertSame(1, User::deleteWhere(['id' => $found->id]));
         self::assertFalse(User::findOne(['id' => $found->id]));
+    }
+}
+
+final class StoredNote extends DbModel
+{
+    public ?int $id = null;
+    public string $noteTitle = '';
+
+    public static function tableName(): string
+    {
+        return 'notes';
+    }
+
+    public static function attributes(): array
+    {
+        return ['id', 'noteTitle'];
+    }
+
+    public function rules(): array
+    {
+        return [];
     }
 }

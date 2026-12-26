@@ -365,16 +365,12 @@ final class LogStream implements AtomModuleInterface
                             continue;
                         }
 
-                        $matchedSeverity = null;
-                        foreach (\array_keys($counts) as $sev) {
-                            if (\str_contains($line, "[{$sev}]") || \str_contains($line, "\"level\":\"{$sev}\"")) {
-                                $matchedSeverity = $sev;
-                                break;
-                            }
-                        }
+                        // The level stands before the message, so a level written in the message is not counted.
+                        \preg_match('/(?:\[|"level":")(' . \implode('|', T4LOG::LEVEL_NAMES) . ')[\]"]/', $line, $found);
+                        $severity = $found[1] ?? '';
 
-                        if ($matchedSeverity !== null) {
-                            $counts[$matchedSeverity]++;
+                        if (isset($counts[$severity])) {
+                            $counts[$severity]++;
                             if (\count($recent) >= $cap) {
                                 \array_shift($recent);
                             }

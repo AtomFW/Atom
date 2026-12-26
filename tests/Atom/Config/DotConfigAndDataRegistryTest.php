@@ -108,28 +108,28 @@ final class DotConfigAndDataRegistryTest extends TestCase
     public function testDataRegistryDeclaresUnicodeDotKeysAndExposesDirectNestedArray(): void
     {
         $registry = new DataRegistry();
-        $registry->set('jakaśAplikacjia.core.version', '4.2.0');
-        $registry->set('jakaśAplikacjia.core.features', ['cluster', 'oauth', 'mcp']);
-        $registry['jakaśAplikacjia.author.name'] = 'DevTeam';
+        $registry->set('jakaśAplikacja.core.version', '4.2.0');
+        $registry->set('jakaśAplikacja.core.features', ['cluster', 'oauth', 'mcp']);
+        $registry['jakaśAplikacja.author.name'] = 'DevTeam';
 
-        self::assertTrue($registry->has('jakaśAplikacjia.core.version'));
-        self::assertSame('4.2.0', $registry->get('jakaśAplikacjia.core.version'));
-        self::assertSame('4.2.0', $registry['jakaśAplikacjia.core.version']);
+        self::assertTrue($registry->has('jakaśAplikacja.core.version'));
+        self::assertSame('4.2.0', $registry->get('jakaśAplikacja.core.version'));
+        self::assertSame('4.2.0', $registry['jakaśAplikacja.core.version']);
 
-        // Direct native PHP array access (`$arr['jakaśAplikacjia']['core']['version']`)
+        // Direct native PHP array access (`$arr['jakaśAplikacja']['core']['version']`)
         $rawArray = $registry->toArray();
-        self::assertSame('4.2.0', $rawArray['jakaśAplikacjia']['core']['version']);
-        self::assertSame(['cluster', 'oauth', 'mcp'], $rawArray['jakaśAplikacjia']['core']['features']);
-        self::assertSame('DevTeam', $registry['jakaśAplikacjia']['author']['name']);
+        self::assertSame('4.2.0', $rawArray['jakaśAplikacja']['core']['version']);
+        self::assertSame(['cluster', 'oauth', 'mcp'], $rawArray['jakaśAplikacja']['core']['features']);
+        self::assertSame('DevTeam', $registry['jakaśAplikacja']['author']['name']);
 
         // Global helper `atom_data()`
         atom_data('sklepOnline.koszyk.waluta', 'PLN', $registry);
         self::assertSame('PLN', atom_data('sklepOnline.koszyk.waluta', registry: $registry));
         self::assertSame('PLN', $registry->toArray()['sklepOnline']['koszyk']['waluta']);
 
-        $registry->remove('jakaśAplikacjia.author.name');
-        self::assertFalse($registry->has('jakaśAplikacjia.author.name'));
-        self::assertTrue($registry->has('jakaśAplikacjia.core.version'));
+        $registry->remove('jakaśAplikacja.author.name');
+        self::assertFalse($registry->has('jakaśAplikacja.author.name'));
+        self::assertTrue($registry->has('jakaśAplikacja.core.version'));
     }
 
     public function testViewAutomaticallyReplacesDotKeysInHtmlWithXssProtection(): void
@@ -146,16 +146,16 @@ final class DotConfigAndDataRegistryTest extends TestCase
 
         \file_put_contents(
             $this->tempDir . '/resources/Views/Layouts/main.php',
-            '<!doctype html><html><head><meta name="ver" content="{{jakaśAplikacjia.core.version}}"></head><body>{{content}}<footer>Atom {{atom.core.version}}</footer></body></html>',
+            '<!doctype html><html><head><meta name="ver" content="{{jakaśAplikacja.core.version}}"></head><body>{{content}}<footer>Atom {{atom.core.version}}</footer></body></html>',
         );
 
         \file_put_contents(
             $this->tempDir . '/resources/Views/dashboard.php',
-            '<h1>{{jakaśAplikacjia.ui.title}}</h1><div class="safe">{{unsafe.script}}</div><div class="raw">{!! trusted.badge !!}</div><span>{{unresolved.clientToken}}</span>',
+            '<h1>{{jakaśAplikacja.ui.title}}</h1><div class="safe">{{unsafe.script}}</div><div class="raw">{!! trusted.badge !!}</div><span>{{unresolved.clientToken}}</span>',
         );
 
-        atom_data('jakaśAplikacjia.core.version', '9.1.5');
-        atom_data('jakaśAplikacjia.ui.title', 'Panel Klastra Atom');
+        atom_data('jakaśAplikacja.core.version', '9.1.5');
+        atom_data('jakaśAplikacja.ui.title', 'Panel Klastra Atom');
         $app->view->assign('unsafe.script', '<script>alert(1)</script>');
         $app->view->assign('trusted.badge', '<strong>Verified</strong>');
 

@@ -80,6 +80,8 @@ return [
         /**
          * Dedicated API key for AI agent authentication (`Authorization: Bearer <key>`).
          *
+         * The Bearer form needs `APP_SECURITY_ALLOW_BEARER=true`; without it send only the key (`Authorization: <key>`).
+         *
          * @var string
          */
         'apiKey' => (string) env('MCP_API_KEY', ''),
@@ -93,6 +95,8 @@ return [
 
         /**
          * Allow valid `OAuth` module Bearer tokens with `mcp` scope to authenticate agents.
+         *
+         * Works only with `APP_SECURITY_ALLOW_BEARER=true`.
          *
          * @var bool
          */

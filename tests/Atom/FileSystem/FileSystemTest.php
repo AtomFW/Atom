@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Tests\Atom\FileSytem;
+namespace Tests\Atom\FileSystem;
 
 use PHPUnit\Framework\TestCase;
-use Atom\FileSytem\FileSystem;
+use Atom\FileSystem\FileSystem;
 use Atom\Exception\IO\Generative\FileNotFoundGenerativeException;
 use Atom\Exception\IO\Generative\IOGenerativeException;
 use Atom\Exception\IO\Generative\InvalidArgumentGenerativeException;

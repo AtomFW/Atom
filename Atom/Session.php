@@ -50,4 +50,19 @@ final class Session
     {
         $this->delegate->remove($key);
     }
+
+    public function peek(string $key): mixed
+    {
+        return $this->delegate->peek($key);
+    }
+
+    public function getId(): string
+    {
+        return $this->delegate->getId();
+    }
+
+    public function destroy(): void
+    {
+        $this->delegate->destroy();
+    }
 }

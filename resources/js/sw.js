@@ -41,7 +41,7 @@ self.addEventListener('notificationclick', event => {
 
 // Installation - this is where we usually cache files
 self.addEventListener('install', (event) => {
-  console.log('Service Worker: Instaled...');
+  console.log('Service Worker: Installed');
 });
 
 // Activation

@@ -156,6 +156,38 @@ return [
     'noDB' => (bool) env('APP_NO_DB', false),
 
     /**
+     * The table `servers`, in which Atom looks for the server it runs on (by its address).
+     *
+     * A server that is not there stops the application with a critical entry in the log. It is added instead when the
+     * cluster is on (`cluster.on`, with the keys of the cluster set) or `autoRegister` is true.
+     *
+     * @var array<string, mixed>
+     */
+    'servers' => [
+        /**
+         * False means that Atom never asks this table: it describes the server itself and keeps that in its cache.
+         *
+         * @var bool
+         */
+        'table' => (bool) env('APP_SERVERS_TABLE', true),
+
+        /**
+         * Whether a server missing in the table adds itself also without a cluster.
+         *
+         * @var bool
+         */
+        'autoRegister' => (bool) env('APP_SERVERS_AUTO_REGISTER', false),
+
+        /**
+         * Id of this server when `table` is false. Saved connections and events point to it, so a row with this id
+         * must exist; the migrations of Atom create the row 1.
+         *
+         * @var int
+         */
+        'id' => (int) env('APP_SERVER_ID', 1),
+    ],
+
+    /**
      * Whether to use get_browser() for browser detection.
      * If get_browser is disabled in php.ini return null
      *
@@ -286,7 +318,7 @@ return [
          */
         'singleFile' => env('APP_SHRINK_SINGLE_FILE', false),
         /**
-         * if true scanner will auto map resources to minfy
+         * if true scanner will auto map resources to minify
          *
          * Defaults to true.
          *
@@ -370,7 +402,7 @@ return [
         'iconPng' => env('APP_HEAD_ICON_PNG', "img/favicon.png"),
         'iconWebp' => env('APP_HEAD_ICON_WEBP', "img/favicon.webp"),
         'iconSvg' => env('APP_HEAD_ICON_SVG', "svg/favicon.svg"),
-        'iconWith' => env('APP_HEAD_ICON_WITH', "480"),
+        'iconWidth' => env('APP_HEAD_ICON_WIDTH', "480"),
         'iconHeight' => env('APP_HEAD_ICON_HEIGHT', "480"),
     ],
 
@@ -570,6 +602,16 @@ return [
         'permissionsPolicy' => env('APP_SECURITY_PERMISSIONS_POLICY', 'camera=(), microphone=(), geolocation=()'),
 
         /**
+         * Accept requests with an `Authorization: Bearer <token>` header.
+         *
+         * While it is false, such requests get 403. Signing in with OAuth tokens and Bearer keys of ATPI and of the MCP
+         * server need true. The `X-API-Key` header and Basic credentials do not depend on this setting.
+         *
+         * @var bool
+         */
+        'allowBearer' => \filter_var(env('APP_SECURITY_ALLOW_BEARER', false), \FILTER_VALIDATE_BOOL),
+
+        /**
          * CSRF protection settings for state-changing requests.
          *
          * @var array
@@ -578,7 +620,7 @@ return [
             /**
              * Refuse POST, PUT, PATCH and DELETE requests sent by pages of other sites (CSRF).
              *
-             * Requests of programs that use a Bearer token, an API key or no session cookie are not affected.
+             * Requests of programs that use an allowed Bearer token, an API key or no session cookie are not affected.
              *
              * @var bool
              */

@@ -172,7 +172,7 @@ class Database extends Connection
     public function __get(string $name): mixed
     {
         return match ($name) {
-            'builder', 'bulider', 'build', 'sql', 'query' => $this->qb(),
+            'builder', 'build', 'sql', 'query' => $this->qb(),
             'connect' => $this->smartConnection ?? $this,
             default => null,
         };
@@ -1422,7 +1422,7 @@ class Database extends Connection
      * @param array<int|string, mixed> $attributesTypes
      * @return array<int|string, mixed>
      */
-    public static function prioritizeTheMoppingArrayOfTypes(array $attributesTypes, bool $getEnd = false): array
+    public static function prioritizeTheMappingArrayOfTypes(array $attributesTypes, bool $getEnd = false): array
     {
         if (!$getEnd) {
             return array_map(

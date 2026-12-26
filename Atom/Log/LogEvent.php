@@ -214,8 +214,9 @@ final readonly class LogEvent
             'metadata' => self::redactArray($metadata),
         ];
 
+        // Ids of `allowed_values` for `system_events.severity_id`; 38 is `security`.
         match ($severityId) {
-            35 => $this->log->warning($description, $context),
+            35, 38 => $this->log->warning($description, $context),
             36 => $this->log->error($description, $context),
             37 => $this->log->critical($description, $context),
             default => $this->log->info($description, $context),

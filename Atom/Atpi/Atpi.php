@@ -406,7 +406,7 @@ final class Atpi
     public function resource(
         string $resourcePath,
         string $controllerClass,
-        string $idPattern = '\\w+',
+        string $idPattern = '[\\w-]+',
         ResponseFormat|string|null $format = null,
     ): self {
         $base = '/' . \trim($resourcePath, '/');
@@ -564,10 +564,23 @@ final class Atpi
             return \is_string($value) ? $value : '';
         }
 
-        if ($response->getHttpStatus()?->isEmptyBody() === true || $request->isHead()) {
+        if ($response->getHttpStatus()?->isEmptyBody() === true) {
             return '';
         }
 
+        // HEAD gets the status and headers of the answer, only without its content.
+        $body = $this->renderValue($value, $request, $response, $durationMs, $format);
+
+        return $request->isHead() ? '' : $body;
+    }
+
+    private function renderValue(
+        mixed $value,
+        Request $request,
+        Response $response,
+        ?float $durationMs,
+        ResponseFormat|string|null $format,
+    ): string {
         $activeFormat = $format !== null
             ? $this->resolveFormat($format)
             : ($response->getEnforcedFormat()->isDataFormat() ? $response->getEnforcedFormat() : $this->defaultFormat);
@@ -957,11 +970,16 @@ final class Atpi
             HttpStatus::Forbidden => AtpiErrorCode::Forbidden,
             HttpStatus::NotFound => AtpiErrorCode::NotFound,
             HttpStatus::MethodNotAllowed => AtpiErrorCode::MethodNotAllowed,
+            HttpStatus::NotAcceptable => AtpiErrorCode::NotAcceptable,
             HttpStatus::Conflict => AtpiErrorCode::Conflict,
+            HttpStatus::PayloadTooLarge => AtpiErrorCode::PayloadTooLarge,
+            HttpStatus::UnsupportedMediaType => AtpiErrorCode::UnsupportedMediaType,
             HttpStatus::UnprocessableEntity => AtpiErrorCode::ValidationFailed,
             HttpStatus::TooManyRequests => AtpiErrorCode::RateLimited,
+            HttpStatus::BadGateway => AtpiErrorCode::BadGateway,
             HttpStatus::ServiceUnavailable => AtpiErrorCode::ServiceUnavailable,
-            default => AtpiErrorCode::InternalError,
+            HttpStatus::GatewayTimeout => AtpiErrorCode::GatewayTimeout,
+            default => $httpStatus->isClientError() ? AtpiErrorCode::BadRequest : AtpiErrorCode::InternalError,
         };
 
         $safeMessage = ($debug || $httpStatus->isClientError())

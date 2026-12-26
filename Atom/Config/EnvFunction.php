@@ -54,7 +54,7 @@ if (!\function_exists('atom_config')) {
 
 if (!\function_exists('atom_data')) {
     /**
-     * Developer-friendly dot-notation application data registry helper (`'jakaśAplikacjia.core.version'`).
+     * Developer-friendly dot-notation application data registry helper (`'jakaśAplikacja.core.version'`).
      *
      * - `atom_data()` returns the active `DataRegistry` instance.
      * - `atom_data('app.core.version')` reads the value for that dot-path.

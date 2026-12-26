@@ -50,6 +50,7 @@ final readonly class DatabaseDump
         }
 
         $isFlushed = false;
+        $hasSnapshot = $this->startSnapshot();
         try {
             $tables = $this->tables();
             $keepsDefinitions = $this->keepsDefinitions();
@@ -83,6 +84,9 @@ final readonly class DatabaseDump
             $isFlushed = \fflush($out);
         } finally {
             $isClosed = \fclose($out);
+            if ($hasSnapshot) {
+                $this->database->getPdo()->exec('COMMIT');
+            }
         }
 
         if (!$isFlushed || !$isClosed) {
@@ -90,6 +94,33 @@ final readonly class DatabaseDump
         }
 
         return $tables;
+    }
+
+    /**
+     * All tables are read as they were at one moment, so a record added during the backup does not end up in the file
+     * without the record it points to.
+     */
+    private function startSnapshot(): bool
+    {
+        $statements = match (true) {
+            $this->platform instanceof AbstractMySQLPlatform => [
+                'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ',
+                'START TRANSACTION WITH CONSISTENT SNAPSHOT',
+            ],
+            $this->platform instanceof PostgreSQLPlatform => ['BEGIN ISOLATION LEVEL REPEATABLE READ'],
+            $this->platform instanceof SQLitePlatform => ['BEGIN'],
+            default => [],
+        };
+        $pdo = $this->database->getPdo();
+        if ($statements === [] || $pdo->inTransaction()) {
+            return false;
+        }
+
+        foreach ($statements as $sql) {
+            $pdo->exec($sql);
+        }
+
+        return true;
     }
 
     /**
@@ -220,7 +251,7 @@ final readonly class DatabaseDump
 
         $rows = [];
         $hasRows = false;
-        foreach ($this->database->stream("SELECT {$select} FROM {$this->quote($table)}") as $row) {
+        foreach ($this->rowsOf("SELECT {$select} FROM {$this->quote($table)}") as $row) {
             if (!$hasRows) {
                 $hasRows = true;
                 self::put($out, \implode('', \array_map(self::statement(...), $around['before'])));
@@ -243,6 +274,26 @@ final readonly class DatabaseDump
         }
         if ($hasRows) {
             self::put($out, \implode('', \array_map(self::statement(...), $around['after'])));
+        }
+    }
+
+    /**
+     * @return \Generator<int, array<string, mixed>>
+     */
+    private function rowsOf(string $sql): \Generator
+    {
+        if (!$this->platform instanceof AbstractMySQLPlatform) {
+            yield from $this->database->stream($sql);
+            return;
+        }
+
+        // Otherwise PHP takes a whole table from MySQL into memory before it gives the first row.
+        $pdo = $this->database->getPdo();
+        $pdo->setAttribute(\Pdo\Mysql::ATTR_USE_BUFFERED_QUERY, false);
+        try {
+            yield from $this->database->stream($sql);
+        } finally {
+            $pdo->setAttribute(\Pdo\Mysql::ATTR_USE_BUFFERED_QUERY, true);
         }
     }
 

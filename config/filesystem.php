@@ -30,7 +30,7 @@ return [
      */
     'choices' => [
         'local' => [
-            // only used in domain private network (login only / use on public page alerdy has blocked) 
+            // only used in domain private network (login only / use on public page is already blocked) 
             'private' => [
                 'driver' => 'private',
                 'root' => env('FILESYSTEM_LOCAL_ROOT', 'storage/private'),

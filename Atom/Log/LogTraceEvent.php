@@ -23,14 +23,12 @@ final readonly class LogTraceEvent
         public ?GlobalErrorEvent $error = null,
     ) {}
 
+    /**
+     * Only the level decides: `$error` also describes warnings, deprecations and refused addresses.
+     */
     public function isError(): bool
     {
-        return $this->error !== null || \in_array($this->priority, [
-            T4LOG::PRIORITY_EMERG,
-            T4LOG::PRIORITY_ALERT,
-            T4LOG::PRIORITY_CRIT,
-            T4LOG::PRIORITY_ERR,
-        ], true);
+        return $this->priority <= T4LOG::PRIORITY_ERR;
     }
 
     /**

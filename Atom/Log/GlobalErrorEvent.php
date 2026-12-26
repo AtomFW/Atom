@@ -33,6 +33,8 @@ final readonly class GlobalErrorEvent
     ];
 
     /**
+     * @param int $priority Own level of Atom (`T4LOG::PRIORITY_*`)
+     * @param int $severity Severity of PHP (`\E_*`), 0 for exceptions
      * @param list<string> $frames Bounded scalar stack trace summary (`file:line class::function`)
      * @param array<string, mixed> $context Sanitized & size-bounded metadata
      */
@@ -188,6 +190,7 @@ final readonly class GlobalErrorEvent
     {
         return [
             'kind' => $this->kind,
+            'level' => T4LOG::LEVEL_NAMES[$this->priority] ?? T4LOG::LEVEL_NAMES[T4LOG::PRIORITY_NORMAL],
             'priority' => $this->priority,
             'severity' => $this->severity,
             'exception_class' => $this->exceptionClass,

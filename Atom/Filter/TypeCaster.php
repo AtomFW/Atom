@@ -19,7 +19,9 @@ use ReflectionNamedType;
 use ReflectionProperty;
 use ReflectionUnionType;
 use SortDirection;
+use Symfony\Component\String\Slugger\AsciiSlugger;
 use Time\Duration;
+use Transliterator;
 
 use function array_key_exists;
 use function bin2hex;
@@ -551,7 +553,8 @@ final class TypeCaster
             'uri', \Uri\Rfc3986\Uri::class, 'url', \Uri\WhatWg\Url::class => is_object($value) && method_exists($value, 'toString')
                 ? $value->toString()
                 : trim((string) $value),
-            'datetime', 'date', 'time', 'datetime_immutable', DateTimeImmutable::class => self::formatSqlDateTime($value),
+            'time' => self::formatSqlTime($value),
+            'datetime', 'date', 'datetime_immutable', DateTimeImmutable::class => self::formatSqlDateTime($value),
             'date_immutable' => $value instanceof DateTimeInterface
                 ? $value->format('Y-m-d')
                 : (($dt = self::toDateTimeImmutable($value, true)) !== null ? $dt->format('Y-m-d') : (string) $value),
@@ -824,7 +827,12 @@ final class TypeCaster
             return '';
         }
 
-        $ascii = \mb_strtolower(trim((string) $value));
+        // „Zażółć” becomes „zazolc”; removing the letters outside of ASCII would leave „za”.
+        $text = trim((string) $value);
+        $ascii = \class_exists(Transliterator::class)
+            ? (Transliterator::create('Any-Latin; Latin-ASCII')?->transliterate($text) ?: $text)
+            : new AsciiSlugger()->slug($text)->toString();
+        $ascii = \mb_strtolower($ascii);
         $slug = \preg_replace('/[^a-z0-9]+/u', '-', $ascii) ?? $ascii;
 
         return trim($slug, '-');
@@ -1248,6 +1256,21 @@ final class TypeCaster
             return (string) $value;
         }
 
+        // A time or a date alone does not point to a moment, so there is nothing to move to another time zone.
+        if (\is_string($value) && $mode === 'time' && self::isTimeOfDay($value)) {
+            return \DateTimeImmutable::createFromFormat('!H:i:s', \substr($value . ':00', 0, 8))
+                ->format(\defined('ATOM_TIME') ? (string) \ATOM_TIME : 'H:i:s');
+        }
+        if (\is_string($value) && $mode === 'date' && \preg_match('/^\d{4}-\d{2}-\d{2}$/D', $value) === 1) {
+            return Atom::$app->datetime::parse($value)
+                ->locale(\defined('ATOM_LOCALE') ? (string) \ATOM_LOCALE : 'en')
+                ->format(\defined('ATOM_DATE') ? (string) \ATOM_DATE : 'Y-m-d');
+        }
+        // MySQL also keeps lengths of time in such a column: negative or longer than a day.
+        if (\is_string($value) && $mode === 'time' && \preg_match('/^-?\d{1,3}:\d{2}(:\d{2})?/', $value) === 1) {
+            return $value;
+        }
+
         return match ($mode) {
             'datetime' => Atom::$app->datetime->atom($value),
             'date' => Atom::$app->datetime->atomDate($value),
@@ -1259,6 +1282,22 @@ final class TypeCaster
             ),
             default => (string) $value,
         };
+    }
+
+    private static function isTimeOfDay(string $value): bool
+    {
+        return \preg_match('/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?$/D', $value) === 1;
+    }
+
+    private static function formatSqlTime(mixed $value): string
+    {
+        if (\is_string($value) && \preg_match('/^-?\d{1,3}:\d{2}(:\d{2}(\.\d+)?)?$/D', $value) === 1) {
+            return $value;
+        }
+
+        $time = \substr(self::formatSqlDateTime($value), 11);
+
+        return str_contains($time, '.') ? \rtrim(\rtrim($time, '0'), '.') : $time;
     }
 
     private static function formatSqlDateTime(mixed $value): string

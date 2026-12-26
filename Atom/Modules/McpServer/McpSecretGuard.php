@@ -31,7 +31,7 @@ final readonly class McpSecretGuard
 
     /** @var list<string> */
     private const array BLOCKED_NAMESPACES = [
-        'Atom\\Config\\', 'Atom\\FileSytem\\', 'Atom\\Terminal\\', 'Atom\\Updater\\', 'Atom\\Modules\\McpServer\\',
+        'Atom\\Config\\', 'Atom\\FileSystem\\', 'Atom\\Terminal\\', 'Atom\\Updater\\', 'Atom\\Modules\\McpServer\\',
     ];
 
     /** @var list<string> Classes that resolve `{{config:...}}` placeholders. */

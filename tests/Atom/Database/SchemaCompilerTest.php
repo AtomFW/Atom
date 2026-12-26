@@ -113,7 +113,7 @@ final class SchemaCompilerTest extends TestCase
     public function testEveryBuiltInMigrationCanBeWrittenForEveryDatabase(AbstractPlatform $platform): void
     {
         $files = self::migrationFiles();
-        self::assertCount(31, $files);
+        self::assertCount(33, $files);
 
         foreach ($files as $file) {
             $migration = SchemaMigrationLoader::load($file);
@@ -121,7 +121,7 @@ final class SchemaCompilerTest extends TestCase
             $down = self::preview($platform, $migration->down(...));
 
             self::assertStringNotContainsString('{{', $up . $down, $file);
-            if (!$platform instanceof SQLitePlatform && !\str_contains($file, '_insert_')) {
+            if (!$platform instanceof SQLitePlatform && !\preg_match('/_(?:insert|fix)_/', $file)) { // The others change only rows
                 self::assertNotSame('', $up, $file);
                 self::assertNotSame('', $down, $file);
             }

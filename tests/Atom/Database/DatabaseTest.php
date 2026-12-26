@@ -278,7 +278,7 @@ class DatabaseTest extends TestCase
     /**
      * Test prioritize the mopping array of types returns first elements.
      */
-    public function test_prioritizeTheMoppingArrayOfTypes_returns_first_elements()
+    public function test_prioritizeTheMappingArrayOfTypes_returns_first_elements()
     {
         $attributesTypes = [
             ['string', 'VARCHAR(255)'],
@@ -286,7 +286,7 @@ class DatabaseTest extends TestCase
             'boolean'
         ];
         
-        $result = Database::prioritizeTheMoppingArrayOfTypes($attributesTypes, false);
+        $result = Database::prioritizeTheMappingArrayOfTypes($attributesTypes, false);
         $this->assertEquals(['string', 'integer', 'boolean'], $result);
     }
 

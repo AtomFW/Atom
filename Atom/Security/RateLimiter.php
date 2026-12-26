@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Security;
 
+use Atom\Atom;
 use Atom\Cache\Contract\RedisAdapterInterface;
 use Atom\Cache\MemoryCacheManager;
 use Atom\Cache\RamCacheDriver;
@@ -63,7 +64,7 @@ final class RateLimiter
         bool $enforceInCli = false,
         int $maxBodyBytes = 10_485_760,
         string $prefix = 'atom:rl:',
-        private readonly ?SharedCounter $sharedCounter = null,
+        private ?SharedCounter $sharedCounter = null,
     ) {
         $this->enabled = $enabled;
         $this->redis = $redis;
@@ -105,7 +106,8 @@ final class RateLimiter
         $maxAttempts = \clamp((int) ($rlCfg['maxAttempts'] ?? 120), 1, 1_000_000);
         $decaySeconds = \clamp((int) ($rlCfg['decaySeconds'] ?? 60), 1, 86_400);
         $maxBodyBytes = \max(0, (int) ($security['maxBodyBytes'] ?? 10_485_760));
-        $trustProxy = \trim((string) ($security['trustedProxies'] ?? '')) !== '';
+        $trustedProxies = $security['trustedProxies'] ?? '';
+        $trustProxy = \is_array($trustedProxies) ? $trustedProxies !== [] : \trim((string) $trustedProxies) !== '';
         $enforceInCli = (bool) ($rlCfg['enforceInCli'] ?? false);
 
         $rawExempt = $rlCfg['exemptIps'] ?? '';
@@ -125,16 +127,16 @@ final class RateLimiter
                     'password' => $redisChoices['password'] ?? null,
                     'database' => (int) ($redisChoices['database'] ?? 0),
                     'prefix' => (string) ($cacheConfig['prefix'] ?? 'atom_rl_'),
-                    'timeoutMs' => (int) \round(((float) ($redisChoices['timeout'] ?? 0.4)) * 1000),
+                    'timeout' => $redisChoices['timeout'] ?? null,
+                    'readTimeout' => $redisChoices['readTimeout'] ?? null,
                 ]);
                 if ($candidate->isAvailable()) {
                     $redis = $candidate;
+                } elseif (isset(Atom::$app->log)) {
+                    Atom::$app->log->warning('RateLimiter: Redis does not answer, so every server counts requests on its own.');
                 }
             }
         }
-
-        $memoryDriver = $memoryCache?->getDriver();
-        $isMemoryShared = $memoryDriver !== null && $memoryDriver !== RamCacheDriver::Memory;
 
         $limiter = new self(
             enabled: $enabled,
@@ -146,10 +148,10 @@ final class RateLimiter
             trustProxy: $trustProxy,
             enforceInCli: $enforceInCli,
             maxBodyBytes: $maxBodyBytes,
-            sharedCounter: $enabled && $redis === null && !$isMemoryShared && \PHP_SAPI !== 'cli'
-                ? SharedCounter::inRuntime('rate-limit')
-                : null,
         );
+        if (\PHP_SAPI !== 'cli') {
+            $limiter->shareCounters();
+        }
 
         // Pre-register dedicated policies if configured under `security.rateLimiter.policies`
         if (\is_array($rlCfg['policies'] ?? null)) {
@@ -170,6 +172,26 @@ final class RateLimiter
     public function isEnabled(): bool
     {
         return $this->enabled;
+    }
+
+    /**
+     * Counts requests of a server started from the command line (OpenSwoole), where the limiter otherwise does nothing.
+     * Has to be called before the server starts its workers.
+     */
+    public function enforceForServer(): void
+    {
+        $this->enforceInCli = true;
+        $this->shareCounters();
+    }
+
+    /**
+     * Counters kept in the memory of one process would let a visitor start again in every other process.
+     */
+    private function shareCounters(): void
+    {
+        if ($this->enabled && $this->redis === null && $this->memoryCache->getDriver() === RamCacheDriver::Memory) {
+            $this->sharedCounter ??= SharedCounter::inRuntime('rate-limit');
+        }
     }
 
     /**

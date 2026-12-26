@@ -119,7 +119,7 @@ final class ErrorDebugger implements AtomModuleInterface
     {
         return $terminal->withCommand(
             'debug:preview',
-            function (array $args): int {
+            function (array $args, Terminal $terminal): int {
                 $message = $args[0] ?? 'Sample Atom debug diagnostic exception';
                 $sample = new RuntimeException($message, 500);
                 $info = $this->renderer->inspect($sample, null, [

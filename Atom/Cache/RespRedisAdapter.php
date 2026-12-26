@@ -47,8 +47,9 @@ final class RespRedisAdapter implements RedisAdapterInterface
             : null;
         $this->database = \clamp((int) ($config['database'] ?? 0), 0, 64);
         $this->prefix = (string) ($config['prefix'] ?? 'atom:');
-        $connectMs = \clamp((int) ($config['timeoutMs'] ?? 400), 25, 30_000);
-        $readMs = \clamp((int) ($config['readTimeoutMs'] ?? $connectMs), 25, 30_000);
+        // `config/cache.php` gives these times in seconds, the other files in milliseconds.
+        $connectMs = \clamp((int) ($config['timeoutMs'] ?? 1000 * (float) ($config['timeout'] ?? 0.4)), 25, 30_000);
+        $readMs = \clamp((int) ($config['readTimeoutMs'] ?? (isset($config['readTimeout']) ? 1000 * (float) $config['readTimeout'] : $connectMs)), 25, 30_000);
         $this->connectTimeout = Duration::fromMilliseconds($connectMs);
         $this->ioTimeout = Duration::fromMilliseconds($readMs);
     }

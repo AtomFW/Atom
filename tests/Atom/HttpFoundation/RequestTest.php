@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\Atom\HttpFundation;
+namespace Tests\Atom\HttpFoundation;
 
 use Atom\HttpFoundation\Request;
 use PHPUnit\Framework\TestCase;

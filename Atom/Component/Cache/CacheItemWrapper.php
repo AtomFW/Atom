@@ -12,7 +12,7 @@ use Time\Duration;
 /**
  * PSR-6 CacheItemInterface decorator adding PHP 8.6 \Time\Duration expiration support.
  */
-final readonly class CacheItemWraper implements CacheItemInterface
+final readonly class CacheItemWrapper implements CacheItemInterface
 {
     public function __construct(
         private CacheItemInterface $inner,

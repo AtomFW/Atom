@@ -243,13 +243,14 @@ final class MigrationsTest extends TestCase
         self::assertDirectoryExists($coreDir);
         $discovered = $migrations->discoverMigrationsInDirectory($coreDir);
 
-        self::assertCount(16, $discovered);
+        self::assertCount(18, $discovered);
         self::assertArrayHasKey('at0001_create_servers', $discovered);
         self::assertArrayHasKey('at0002_create_allowed_values', $discovered);
         self::assertArrayHasKey('at0003_create_connections', $discovered);
         self::assertArrayHasKey('at0005_create_system_events', $discovered);
         self::assertArrayHasKey('at0015_constraint_system_events', $discovered);
         self::assertArrayHasKey('at0016_create_cron_tasks', $discovered);
+        self::assertArrayHasKey('at0017_fix_role_names', $discovered);
         self::assertArrayNotHasKey('ua0001_create_users', $discovered);
     }
 
@@ -314,7 +315,7 @@ final class MigrationsTest extends TestCase
         $migrations->config['prefix'] = 'storage_';
 
         $applied = $migrations->applyCoreMigrations();
-        self::assertCount(16, $applied);
+        self::assertCount(18, $applied);
         self::assertContains('at0011_insert_servers', $applied);
         self::assertContains('at0012_insert_allowed_values', $applied);
 
@@ -327,8 +328,8 @@ final class MigrationsTest extends TestCase
         // Second execution is a no-op
         self::assertSame([], $migrations->applyCoreMigrations());
 
-        $rolledBack = $migrations->rollbackMigrations(steps: 16);
-        self::assertCount(16, $rolledBack);
+        $rolledBack = $migrations->rollbackMigrations(steps: 18);
+        self::assertCount(18, $rolledBack);
     }
 
     public function testCollisionFreeMigrationOnPrePopulatedProductionSchemaPreservesExistingRowsAndRetiresLegacyAliases(): void
@@ -392,7 +393,7 @@ final class MigrationsTest extends TestCase
 
         // 2. Execute full core migrations against the pre-populated production database: MUST NOT throw 1062 Duplicate entry!
         $applied = $migrations->applyCoreMigrations();
-        self::assertCount(16, $applied);
+        self::assertCount(18, $applied);
 
         // 3. Verify existing production server row id = 1 was preserved intact without overwrite or duplication
         $serverRow = $this->pdo->query('SELECT "hostname", "provider_id", "metadata" FROM "storage_servers" WHERE "id" = 1')->fetch(PDO::FETCH_ASSOC);
@@ -414,7 +415,7 @@ final class MigrationsTest extends TestCase
         self::assertSame(2, $legacyWithdrawnCount);
 
         $activeApplied = $migrations->listAppliedMigrations();
-        self::assertCount(16, $activeApplied);
+        self::assertCount(18, $activeApplied);
         self::assertNotContains('a0001_create_servers', $activeApplied);
         self::assertNotContains('0011_insert_servers', $activeApplied);
     }

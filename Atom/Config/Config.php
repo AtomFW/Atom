@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Atom\Config;
 
+use Atom\Atom;
 use Atom\Exception\IO\Generative\FileNotFoundGenerativeException;
+use InvalidArgumentException;
 use RuntimeException;
 
 /**
@@ -66,12 +68,30 @@ final class Config extends EnvironmentVariables
     }
 
     /**
-     * A cache written by an older Atom version lacks the files added since; it is then built again.
+     * Adds files of the application from the `config/` folder. They are read, cached and available through
+     * `config('name.key')` like the files of Atom. Call it before `new Atom()`.
+     *
+     * @param string ...$fileNames Names without the `.php` extension
+     */
+    public static function register(string ...$fileNames): void
+    {
+        foreach ($fileNames as $fileName) {
+            if (\preg_match('/^[A-Za-z][\w-]*$/D', $fileName) !== 1) {
+                throw new InvalidArgumentException("'{$fileName}' is not a name of a configuration file.");
+            }
+            if (!\in_array($fileName, static::$configFileName, true)) {
+                static::$configFileName[] = $fileName;
+            }
+        }
+    }
+
+    /**
+     * A cache written before some file was added lacks it; the cache is then built again.
      */
     private static function isConfigCacheOutdated(string $appPath): bool
     {
         return \array_any(
-            static::$optionalConfigFileName,
+            static::$configFileName,
             static fn(string $fileName): bool => !\is_file($appPath . self::PATH_CACHED_CONFIG . $fileName . '.php'),
         );
     }
@@ -116,7 +136,6 @@ final class Config extends EnvironmentVariables
         }
 
         parent::load($environmentPathAbsolute);
-        parent::ensureRequiredEnvironmentVariables();
 
         foreach (self::getConfigFileNames() as $fileName) {
             $configFile = $normalizedAppPath . \DIRECTORY_SEPARATOR . 'config' . \DIRECTORY_SEPARATOR . $fileName . '.php';
@@ -129,12 +148,16 @@ final class Config extends EnvironmentVariables
             }
 
             $configData = require $configFile;
-            if (\is_array($configData)) {
-                static::$from[$fileName] = $configData;
-                continue;
+            if (!\is_array($configData)) {
+                throw new FileNotFoundGenerativeException('Invalid config data for file: %s', $fileName);
             }
 
-            throw new FileNotFoundGenerativeException('Invalid config data for file: %s', $fileName);
+            // The first file read; it may switch the database off without any variable in the environment.
+            if ($fileName === 'app' && !Atom::resolveFlag($configData['noDB'] ?? false) && !Atom::resolveMicroserviceMode($configData)) {
+                parent::ensureRequiredEnvironmentVariables();
+            }
+
+            static::$from[$fileName] = $configData;
         }
 
         $isDebug = (bool) (static::$from['app']['debug'] ?? true);

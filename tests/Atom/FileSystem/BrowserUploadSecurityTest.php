@@ -6,7 +6,7 @@ namespace Tests\Atom\FileSystem;
 
 require_once __DIR__ . '/UploadMocks.php';
 
-use Atom\FileSytem\BrowserUploadManager;
+use Atom\FileSystem\BrowserUploadManager;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 

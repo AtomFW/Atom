@@ -38,6 +38,16 @@ final class SessionTest extends TestCase
         $this->session->set('test', 'value');
     }
 
+    public function testDestroyRemovesEverything(): void
+    {
+        $this->session->set('user', 5);
+        self::assertSame(5, $this->session->peek('user'));
+
+        $this->session->destroy();
+        self::assertNull($this->session->peek('user'));
+        self::assertSame('', $this->session->getId());
+    }
+
     /**
      * Test set and get session value.
      */

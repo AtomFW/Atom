@@ -51,7 +51,7 @@ class ConfigTest extends TestCase
         // Reset static property Config::$from using reflection to prevent test interference
         $reflection = new \ReflectionClass(Config::class);
         $property = $reflection->getProperty('from');
-        $property->setValue([]);
+        $property->setValue(null, []);
     }
 
     private function cleanupDirectory($dir)

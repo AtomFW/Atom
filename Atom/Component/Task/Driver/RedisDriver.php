@@ -16,6 +16,9 @@ final class RedisDriver implements MessageDriverInterface
     private ?Redis $redis = null;
     private ?Closure $factory = null;
 
+    /** @var array<string, string> Tokens of the messages reserved by this worker */
+    private array $locks = [];
+
     /**
      * @param Redis|Closure(): Redis $redisOrFactory
      */
@@ -51,6 +54,11 @@ final class RedisDriver implements MessageDriverInterface
     private function msgKey(string $id): string
     {
         return "queue:{$this->queueName}:msg:{$id}";
+    }
+
+    private function lockKey(string $id): string
+    {
+        return "queue:{$this->queueName}:lock:{$id}";
     }
 
     /**
@@ -99,7 +107,54 @@ final class RedisDriver implements MessageDriverInterface
         $client = $this->client();
         $client->del($this->msgKey($key));
         $client->lRem($this->listKey(), $key, 0);
+        $this->unlock($key);
         return true;
+    }
+
+    #[\Override]
+    public function reserve(string $key, int $leaseMs): ?array
+    {
+        $token = \bin2hex(\random_bytes(16));
+        if ($this->client()->set($this->lockKey($key), $token, ['nx', 'px' => \max(1, $leaseMs)]) !== true) {
+            return null;
+        }
+        $this->locks[$key] = $token;
+
+        // Read again, because the previous owner of the lock could finish or postpone the message.
+        $envelope = $this->getMessage($key);
+        if ($envelope === null || (int) ($envelope['available_at'] ?? 0) > (int) (\microtime(true) * 1000)) {
+            $this->unlock($key);
+
+            return null;
+        }
+
+        return $envelope;
+    }
+
+    #[\Override]
+    public function release(array $envelope): void
+    {
+        $id = (string) ($envelope['id'] ?? '');
+        $raw = \json_encode($envelope, \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_UNICODE);
+
+        $this->client()->set($this->msgKey($id), $raw);
+        $this->unlock($id);
+    }
+
+    /**
+     * Removes only the lock of this worker. After a long task the message may already belong to another one.
+     */
+    private function unlock(string $id): void
+    {
+        $token = $this->locks[$id] ?? null;
+        unset($this->locks[$id]);
+        if ($token !== null) {
+            $this->client()->eval(
+                "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0",
+                [$this->lockKey($id), $token],
+                1,
+            );
+        }
     }
 
     #[\Override]

@@ -15,11 +15,11 @@ use Override;
 use Traversable;
 
 /**
- * Bounded, Swoole-safe dot-notation application data registry (`'jakaśAplikacjia.core.version'`).
+ * Bounded, Swoole-safe dot-notation application data registry (`'jakaśAplikacja.core.version'`).
  *
  * Allows application developers to declare arbitrary UTF-8 dot-separated keys, assign any data,
  * read values via dot-paths OR directly from the underlying nested PHP array (`toArray()` / `$bag['ns']['key']`),
- * and automatically expose registered keys to HTML views (`{{jakaśAplikacjia.core.version}}`).
+ * and automatically expose registered keys to HTML views (`{{jakaśAplikacja.core.version}}`).
  *
  * @implements ArrayAccess<string, mixed>
  * @implements IteratorAggregate<string, mixed>
@@ -48,7 +48,7 @@ final class DataRegistry implements ArrayAccess, Countable, IteratorAggregate
     }
 
     /**
-     * Assigns any value to a dot-separated path (e.g. `'jakaśAplikacjia.core.version'`) and stores it
+     * Assigns any value to a dot-separated path (e.g. `'jakaśAplikacja.core.version'`) and stores it
      * inside the nested associative array structure.
      */
     public function set(string $path, mixed $value): self
@@ -95,7 +95,7 @@ final class DataRegistry implements ArrayAccess, Countable, IteratorAggregate
     }
 
     /**
-     * Retrieves a value by dot-notation (`'jakaśAplikacjia.core.version'`) or top-level branch (`'jakaśAplikacjia'`).
+     * Retrieves a value by dot-notation (`'jakaśAplikacja.core.version'`) or top-level branch (`'jakaśAplikacja'`).
      * Automatically evaluates lazy stateless closures when stored.
      */
     public function get(string $path, mixed $default = null): mixed
@@ -155,7 +155,7 @@ final class DataRegistry implements ArrayAccess, Countable, IteratorAggregate
 
     /**
      * Returns the full nested PHP associative array so developers can read values directly
-     * via `$data->toArray()['jakaśAplikacjia']['core']['version']`.
+     * via `$data->toArray()['jakaśAplikacja']['core']['version']`.
      *
      * @return array<string, mixed>
      */

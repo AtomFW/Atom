@@ -93,6 +93,13 @@ final class RequestSession
         }
     }
 
+    public function getId(): string
+    {
+        $this->load();
+
+        return $this->id ?? '';
+    }
+
     public function destroy(): void
     {
         $this->load();

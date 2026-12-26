@@ -37,6 +37,43 @@ final class TerminalTest extends TestCase
         }
     }
 
+    public function testMinifyKeepsFilesOfTheSameNameApart(): void
+    {
+        foreach (['css/global/main.css' => 'body { margin: 0; }', 'css/admin/main.css' => 'nav { margin: 1px; }', 'js/app/main.js' => 'let a = 1;'] as $file => $content) {
+            \mkdir(\dirname("{$this->tempDir}/resources/{$file}"), 0777, true);
+            \file_put_contents("{$this->tempDir}/resources/{$file}", $content);
+        }
+        $assets = $this->tempDir . '/storage/assets';
+
+        self::assertSame(0, new Terminal(projectRoot: $this->tempDir, colorsEnabled: false)->run(['atom.php', 'minify']));
+        self::assertSame('body{margin:0}', \file_get_contents($assets . '/css/global/main.min.css'));
+        self::assertSame('nav{margin:1px}', \file_get_contents($assets . '/css/admin/main.min.css'));
+        self::assertSame('let a=1', \file_get_contents($assets . '/js/app/main.min.js'));
+
+        self::assertSame(0, new Terminal(projectRoot: $this->tempDir, colorsEnabled: false)->run(['atom.php', 'minify', '--single']));
+        $single = (string) \file_get_contents($assets . '/css/global/main.min.css');
+        self::assertStringContainsString('body{margin:0}', $single);
+        self::assertStringContainsString('nav{margin:1px}', $single);
+        self::assertSame('let a=1', \file_get_contents($assets . '/js/global/main.min.js'));
+    }
+
+    public function testServeStartsTheApplicationWithItsRoutes(): void
+    {
+        \mkdir($this->tempDir . '/public');
+        \file_put_contents($this->tempDir . '/public/index.php', '<?php throw new \DomainException("entry file");');
+        $options = new \ReflectionClass(\Atom\Atom::class)->getProperty('serverOptions');
+
+        try {
+            new Terminal(projectRoot: $this->tempDir, colorsEnabled: false)->run(['atom.php', 'serve', '--port=9555']);
+            self::fail('The entry file of the application was not used.');
+        } catch (\DomainException $e) {
+            self::assertSame('entry file', $e->getMessage());
+            self::assertSame(['port' => 9555], $options->getValue());
+        } finally {
+            $options->setValue(null, null);
+        }
+    }
+
     public function testBannerContainsLogoVersionTsrStatusAndAuthor(): void
     {
         $terminal = new Terminal(colorsEnabled: false);
@@ -170,7 +207,7 @@ final class TerminalTest extends TestCase
 
         /** @var array{applied: list<string>, core: list<string>, modules: list<string>, app: list<string>} $payload */
         $payload = \json_decode($jsonOut, true);
-        self::assertCount(16, $payload['core']);
+        self::assertCount(18, $payload['core']);
         self::assertCount(15, $payload['modules']);
         self::assertContains('at0011_insert_servers', $payload['core']);
         self::assertContains('UserAuth:ua0003_insert_users', $payload['modules']);

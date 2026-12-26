@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Atom\FileSytem;
+namespace Atom\FileSystem;
 
 use Atom\Exception\IO\Generative\FileNotFoundGenerativeException;
 use Atom\Exception\IO\Generative\InvalidArgumentGenerativeException;

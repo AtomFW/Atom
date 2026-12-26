@@ -6,7 +6,14 @@ namespace Tests\Atom\Kernel;
 
 use Atom\Atom;
 use Atom\Config\Config;
+use Atom\Cron\CronScheduler;
+use Atom\Cron\CronTaskRecord;
+use Atom\Cron\Store\FileCronStore;
 use Atom\DataBase\DbModel;
+use Atom\Exception\HttpResponseException;
+use Atom\HttpFoundation\Request;
+use Atom\HttpFoundation\Response;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -59,6 +66,7 @@ final class StatelessAndOptionsTest extends TestCase
         $fromProp = $ref->getProperty('from');
         $fromProp->setValue(null, []);
 
+        Request::allowBearer(false);
         unset($_ENV['APP_MICROSERVICE'], $_ENV['APP_NO_DB'], $_ENV['DB_NO_DB']);
 
         if (\is_dir($this->sandboxRoot)) {
@@ -275,6 +283,9 @@ final class StatelessAndOptionsTest extends TestCase
             "APP_NO_DB=true\n",
         );
 
+        // The setting alone is enough: the environment does not have to repeat it or name a database.
+        \file_put_contents($this->sandboxRoot . '/.env', "APP_NAME=Atom\n");
+        unset($_ENV['APP_NO_DB']);
         $app = new Atom($this->sandboxRoot);
 
         self::assertFalse($app->isMicroserviceMode());
@@ -290,6 +301,26 @@ final class StatelessAndOptionsTest extends TestCase
         $app->getDatabase();
     }
 
+    public function testApplicationReadsItsOwnConfigFile(): void
+    {
+        $this->writeSandboxConfigs(['noDB' => true], "APP_NO_DB=true\n");
+        \file_put_contents($this->sandboxRoot . '/config/shop.php', "<?php\nreturn ['currency' => ['code' => 'PLN']];\n");
+        $names = new ReflectionClass(Config::class)->getProperty('configFileName');
+        $before = $names->getValue();
+
+        try {
+            Config::register('shop', 'shop');
+            new Atom($this->sandboxRoot);
+            self::assertSame('PLN', config('shop.currency.code'));
+            self::assertCount(\count($before) + 1, $names->getValue());
+
+            $this->expectException(\InvalidArgumentException::class);
+            Config::register('../.env');
+        } finally {
+            $names->setValue(null, $before);
+        }
+    }
+
     public function testDefaultConfigDisablesAutoMinifyAndAutoMigrateByDefault(): void
     {
         $appConfig = require \dirname(__DIR__, 3) . '/config/app.php';
@@ -303,5 +334,85 @@ final class StatelessAndOptionsTest extends TestCase
         self::assertFalse(Atom::shouldAutoMigrate($appConfig, $dbConfig));
         self::assertTrue(Atom::shouldAutoMigrate(['autoMigrate' => ['on' => true]], []));
         self::assertTrue(Atom::shouldAutoMigrate([], ['migrations' => ['autoMigrate' => true]]));
+    }
+
+    public function testBearerTokensNeedTheFlag(): void
+    {
+        foreach ([403 => false, 200 => true] as $status => $isAllowed) {
+            $this->writeSandboxConfigs(['noDB' => true, 'security' => ['allowBearer' => $isAllowed]]);
+            $app = new Atom($this->sandboxRoot);
+            $app->router->get('/bearer', static fn(Request $request): string => 'token: ' . $request->getBearerToken());
+
+            foreach (['HTTP_AUTHORIZATION', 'REDIRECT_HTTP_AUTHORIZATION', 'HTTP_X_CUSTOM'] as $header) {
+                $request = Request::create(server: ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/bearer', $header => 'Bearer abc']);
+                $output = $app->handle($request, Response::createIsolated());
+                self::assertSame($status, $app->response->getStatusCode(), $header . ' ' . $output);
+                self::assertSame($status === 200, \str_starts_with($output, 'token: '));
+                self::assertStringNotContainsString('Bearer abc', $output);
+            }
+
+            $request = Request::create(server: ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/bearer', 'HTTP_X_API_KEY' => 'abc']);
+            self::assertSame('token: ', $app->handle($request, Response::createIsolated()));
+            self::assertSame(200, $app->response->getStatusCode());
+        }
+    }
+
+    public function testActionCanEndWithAReadyResponse(): void
+    {
+        $this->writeSandboxConfigs(['noDB' => true]);
+        $app = new Atom($this->sandboxRoot);
+        $app->router->get('/json', static fn() => throw HttpResponseException::json(['error' => 'ż'], 422));
+        $app->router->get('/move', static fn() => throw HttpResponseException::redirect("/login\r\nX: 1"));
+
+        $request = static fn(string $path): Request => Request::create(server: ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => $path]);
+
+        self::assertSame('{"error":"ż"}', $app->handle($request('/json'), Response::createIsolated()));
+        self::assertSame(422, $app->response->getStatusCode());
+        self::assertStringStartsWith('application/json', $app->response->getHeaders()['Content-Type'] ?? '');
+
+        self::assertSame('', $app->handle($request('/move'), Response::createIsolated()));
+        self::assertSame([302, '/loginX: 1'], [$app->response->getStatusCode(), $app->response->getHeaders()['Location'] ?? null]);
+        self::assertStringNotContainsString('ready response', $this->readLogs());
+    }
+
+    /**
+     * Only a new process has no `Atom::$app` yet, just like `cron.php`.
+     */
+    #[RunInSeparateProcess]
+    public function testCronGivesTheApplicationToTasks(): void
+    {
+        $this->writeSandboxConfigs(['noDB' => true]);
+        $file = $this->sandboxRoot . '/runtime/cron.json';
+        \file_put_contents(
+            $this->sandboxRoot . '/config/cron.php',
+            '<?php return ' . \var_export(['on' => true, 'default' => 'file', 'handlerNamespaces' => 'Tests', 'choices' => [
+                'file' => ['driver' => 'file', 'path' => $file],
+            ]], true) . ';',
+        );
+        $store = new FileCronStore($file);
+        $store->upsertTask(new CronTaskRecord('off', self::class . '::cronTask', 60, enabled: false));
+        CronScheduler::runFromEnvironment($this->sandboxRoot, 1_800_000_000);
+        self::assertFalse(isset(Atom::$app), 'Without a task the application is not started');
+
+        $store->upsertTask(new CronTaskRecord('report', self::class . '::cronTask', 60));
+        $report = CronScheduler::runFromEnvironment($this->sandboxRoot, 1_800_000_600);
+
+        self::assertSame([], $report->failedTasks);
+        self::assertSame(['report'], $report->executedTasks);
+        self::assertStringContainsString('Written by a cron task', $this->readLogs());
+    }
+
+    public static function cronTask(): void
+    {
+        Atom::$app->log->info('Written by a cron task');
+        Atom::$app->getCache()->get('any');
+    }
+
+    private function readLogs(): string
+    {
+        return \implode('', \array_map(
+            static fn(string $file): string => (string) \file_get_contents($file),
+            \glob($this->sandboxRoot . '/runtime/log/*.log') ?: [],
+        ));
     }
 }

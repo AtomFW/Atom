@@ -105,6 +105,14 @@ final class CacheWrapper implements CacheItemPoolInterface, CacheInterface
         }
     }
 
+    /**
+     * Tells whether the last `init…()` call of this object found its storage.
+     */
+    public function isReady(): bool
+    {
+        return $this->instancePool !== null;
+    }
+
     private function ensureAdapter(): CacheItemPoolInterface
     {
         $pool = $this->instancePool ?? self::$pool;
@@ -270,6 +278,47 @@ final class CacheWrapper implements CacheItemPoolInterface, CacheInterface
         $item->set($value);
         $this->applyExpiration($item, $ttl);
         return $this->save($item);
+    }
+
+    /**
+     * Stores the value only when the key does not exist yet, and tells whether it was stored.
+     *
+     * Of many processes on one server only one gets true, so it can guard one-time codes and simple locks. Servers that
+     * share a cache need `RedisAdapterInterface::setNx()` instead.
+     */
+    public function add(string $key, mixed $value, null|int|DateInterval|Duration $ttl = null): bool
+    {
+        $lock = self::lockFor($key);
+
+        try {
+            return !$this->hasItem($key) && $this->set($key, $value, $ttl);
+        } finally {
+            \flock($lock, \LOCK_UN);
+            \fclose($lock);
+        }
+    }
+
+    /**
+     * @return resource
+     */
+    private static function lockFor(string $key): mixed
+    {
+        $file = \sys_get_temp_dir() . \DIRECTORY_SEPARATOR
+            . 'atom-cache-' . \hash('xxh3', __DIR__) . '-' . (\crc32($key) % 32) . '.lock';
+
+        \set_error_handler(static fn(): bool => true);
+        try {
+            // A file created by another system user can be locked without the right to write to it.
+            $lock = \fopen($file, 'c') ?: \fopen($file, 'r');
+        } finally {
+            \restore_error_handler();
+        }
+
+        if ($lock === false || !\flock($lock, \LOCK_EX)) {
+            throw new \RuntimeException('The lock file of the cache is not writable: ' . $file);
+        }
+
+        return $lock;
     }
 
     /**

@@ -742,7 +742,7 @@ final class Migrations
 
     public function prepare(string $sql): PDOStatement
     {
-        return $this->database->getPdo()->prepare($sql);
+        return $this->database->getPdo()->prepare($this->database->interpolatePrefix($sql));
     }
 
     public function adaptMigration(string $sql): string

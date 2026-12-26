@@ -64,6 +64,16 @@ final class ErrorDebuggerTest extends TestCase
         self::assertStringNotContainsString($secret, $html);
     }
 
+    public function testPercentSignsInTheAddressAreShownAsTheyAre(): void
+    {
+        $debugger = new ErrorDebugger(['debug' => true]);
+        $debugger->recordEvent('Route Matched', 'GET /search/%20%2F%3F%s%d', ['path' => '100%s']);
+
+        $html = $debugger->renderThrowable(new RuntimeException('Broken %s', 500), null);
+
+        self::assertStringContainsString('GET /search/%20%2F%3F%s%d', $html);
+    }
+
     private function triggerNestedFailure(
         string $email,
         #[SensitiveParameter] string $password,

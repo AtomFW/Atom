@@ -48,7 +48,7 @@ final readonly class EnvAccessPolicy
     private const array PROTECTED_WORDS = [
         // Network addresses and storage locations
         'HOST', 'HOSTS', 'HOSTNAME', 'PORT', 'URL', 'URI', 'DOMAIN', 'DOMAINS', 'ENDPOINT', 'ADDRESS', 'IP', 'IPS',
-        'PROXY', 'PROXIES', 'SERVER', 'SOCKET', 'BUCKET', 'REGION', 'DB', 'DATABASE', 'CLUSTER', 'REPLICATION',
+        'PROXY', 'PROXIES', 'SERVER', 'SERVERS', 'SOCKET', 'BUCKET', 'REGION', 'DB', 'DATABASE', 'CLUSTER', 'REPLICATION',
         // Security switches
         'SECURITY', 'SECURE', 'AUTH', 'OAUTH', 'CSRF', 'CORS', 'CSP', 'HSTS', 'SSL', 'TLS', 'HTTPS', 'DKIM', 'HASH',
         'ENCRYPT', 'ENCRYPTED', 'ENCRYPTION', 'CRYPTO', 'VERIFY', 'VALIDATE', 'STRICT', 'ENFORCE', 'REQUIRE', 'REQUIRED',

@@ -80,11 +80,8 @@ final class Session
             return;
         }
 
-        $cfg = isset($this->config['driver']) && \is_array($this->config['driver'])
-            ? [...$this->config, ...$this->config['driver']]
-            : $this->config;
-
-        $sessionName = (string) ($cfg['sessionName'] ?? 'ATOM_SESSION');
+        $cfg = $this->settings();
+        $sessionName = self::cookieName($cfg);
         if ($sessionName !== '' && \session_status() !== \PHP_SESSION_ACTIVE) {
             \session_name($sessionName);
         }
@@ -101,6 +98,24 @@ final class Session
                 $this->useMemoryFallback = true;
             }
         }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function settings(): array
+    {
+        return isset($this->config['driver']) && \is_array($this->config['driver'])
+            ? [...$this->config, ...$this->config['driver']]
+            : $this->config;
+    }
+
+    /**
+     * @param array<string, mixed> $cfg
+     */
+    private static function cookieName(array $cfg): string
+    {
+        return (string) ($cfg['sessionName'] ?? 'ATOM_SESSION');
     }
 
     /**
@@ -204,6 +219,34 @@ final class Session
         return $this->readRaw($key);
     }
 
+    /**
+     * Reads like `get()`, but does not create a session for a visitor who has none yet, so no cookie is sent to them.
+     */
+    public function peek(string $key): mixed
+    {
+        $isNative = $this->requestSession === null && !$this->useMemoryFallback && \PHP_SAPI !== 'cli';
+        if ($isNative && \session_status() !== \PHP_SESSION_ACTIVE) {
+            $name = self::cookieName($this->settings());
+            if (!isset($_COOKIE[$name !== '' ? $name : \session_name()])) {
+                return null;
+            }
+        }
+
+        return $this->get($key);
+    }
+
+    /**
+     * Identifier of the session, or an empty string when the visitor has none. Treat it like a password.
+     */
+    public function getId(): string
+    {
+        if ($this->requestSession !== null) {
+            return $this->requestSession->getId();
+        }
+
+        return $this->useMemoryFallback ? '' : (string) \session_id();
+    }
+
     public function remove(string $key): void
     {
         if ($this->requestSession !== null) {
@@ -220,23 +263,32 @@ final class Session
         unset($_SESSION[$key]);
     }
 
-    protected function sessionDestroy(): void
+    /**
+     * Removes the whole session of the visitor together with its cookie, for example after signing out.
+     */
+    public function destroy(): void
     {
+        $this->shownFlash = [];
         if ($this->requestSession !== null) {
             $this->requestSession->destroy();
             return;
         }
 
+        $this->ensureSessionStarted();
         if ($this->useMemoryFallback) {
             $this->memoryStore = [];
             return;
         }
 
-        if (\session_status() === \PHP_SESSION_ACTIVE) {
-            \session_unset();
-            \session_destroy();
-            \session_write_close();
+        $name = (string) \session_name();
+        $cookie = \session_get_cookie_params();
+        \session_unset();
+        \session_destroy();
+        if (!\headers_sent()) {
+            unset($cookie['lifetime']);
+            \setcookie($name, '', [...$cookie, 'expires' => 1]);
         }
+        unset($_COOKIE[$name]);
     }
 
     private function readRaw(string $key): mixed

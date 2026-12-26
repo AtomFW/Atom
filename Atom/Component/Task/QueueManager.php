@@ -29,6 +29,9 @@ final class QueueManager
     /** @var array<string, list<callable>> */
     private array $handlers = [];
 
+    /** @var array<string, array<int|string, float>> Time of the next run of every scheduler entry, by driver */
+    private array $nextRuns = [];
+
     private Serializer $serializer;
 
     /** @var (Closure(\Throwable): void)|null */
@@ -184,60 +187,31 @@ final class QueueManager
     }
 
     /**
-     * @param array{sleep_ms?: int, limit?: int} $opts
+     * Runs waiting messages. With `limit` it stops after that many messages or when nothing is ready any more.
+     *
+     * Several workers can share one queue. `lease_ms` (5 minutes by default) must be longer than the longest task,
+     * because later another worker may take the message.
+     *
+     * @param array{sleep_ms?: int, limit?: int, lease_ms?: int} $opts
      */
     public function runWorker(string $driver = 'default', array $opts = []): void
     {
         $sleepMs = \clamp((int) ($opts['sleep_ms'] ?? 200), 0, 60_000);
+        $leaseMs = \clamp((int) ($opts['lease_ms'] ?? 300_000), 1_000, 86_400_000);
         $limit = isset($opts['limit']) ? (int) $opts['limit'] : null;
         $processed = 0;
         $driverObj = $this->getDriver($driver);
 
         while (true) {
-            $inspectedInCycle = 0;
+            $processedBefore = $processed;
 
             foreach ($driverObj->listKeys() as $id) {
-                $inspectedInCycle++;
-                $env = $driverObj->getMessage($id);
+                $env = $this->takeMessage($driverObj, $id, $leaseMs);
                 if ($env === null) {
                     continue;
                 }
 
-                $nowMs = (int) (\microtime(true) * 1000);
-                if (($env['available_at'] ?? 0) > $nowMs) {
-                    if ($limit !== null && $processed + $inspectedInCycle >= $limit) {
-                        return;
-                    }
-                    continue;
-                }
-
-                $class = (string) $env['class'];
-                $body = $env['body'] ?? [];
-                $task = $this->serializer->denormalize($body, $class);
-
-                try {
-                    foreach ($this->handlers[$class] ?? [] as $handler) {
-                        $handler($task);
-                    }
-                    $driverObj->remove($id);
-                } catch (\Throwable $e) {
-                    $env['attempts'] = (int) ($env['attempts'] ?? 0) + 1;
-                    $rp = $this->config->retryPolicy;
-                    if ($env['attempts'] > $rp['max_retries']) {
-                        $driverObj->remove($id);
-                        if ($this->onFailure !== null) {
-                            ($this->onFailure)(
-                                new \RuntimeException("Message {$id} failed permanently: " . $e->getMessage(), 0, $e),
-                            );
-                        }
-                    } else {
-                        $delayMs = (int) ($rp['delay_ms'] * ($rp['multiplier'] ** ($env['attempts'] - 1)));
-                        $env['available_at'] = $nowMs + $delayMs;
-                        $driverObj->remove($id);
-                        $env['id'] = null;
-                        $driverObj->saveMessage($env, 'append');
-                    }
-                }
+                $this->processMessage($driverObj, $id, $env);
 
                 $processed++;
                 if ($limit !== null && $processed >= $limit) {
@@ -247,7 +221,7 @@ final class QueueManager
 
             $this->processScheduler($driver);
 
-            if ($limit !== null && $inspectedInCycle === 0) {
+            if ($limit !== null && $processed === $processedBefore) {
                 return;
             }
 
@@ -257,24 +231,101 @@ final class QueueManager
         }
     }
 
-    public function processScheduler(string $driver = 'default'): void
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function takeMessage(MessageDriverInterface $driver, string $id, int $leaseMs): ?array
     {
-        if ($this->config->scheduler === []) {
+        $env = $driver->getMessage($id);
+        if ($env === null || (int) ($env['available_at'] ?? 0) > (int) (\microtime(true) * 1000)) {
+            return null;
+        }
+
+        return $driver->reserve($id, $leaseMs);
+    }
+
+    /**
+     * @param array<string, mixed> $env
+     */
+    private function processMessage(MessageDriverInterface $driver, string $id, array $env): void
+    {
+        try {
+            $class = (string) ($env['class'] ?? '');
+            $handlers = $this->handlers[$class] ?? [];
+            if ($handlers === []) {
+                throw new \RuntimeException("No handler is registered for the task {$class}.");
+            }
+
+            $task = $this->serializer->denormalize($env['body'] ?? [], $class);
+            foreach ($handlers as $handler) {
+                $handler($task);
+            }
+        } catch (\Throwable $e) {
+            $this->retryOrDrop($driver, $id, $env, $e);
+
             return;
         }
 
-        foreach ($this->config->scheduler as $entry) {
-            $msgClass = $entry['message_class'];
-            $expr = $entry['expression'];
-            $args = $entry['options']['constructor_args'] ?? [];
-            $message = new $msgClass(...$args);
-            $recurringClass = \sprintf('%s\\%s', 'Symfony\\Component\\Scheduler', 'RecurringMessage');
-            if (\class_exists($recurringClass) && \is_callable([$recurringClass, 'every'])) {
-                ($recurringClass . '::every')($expr, $message);
+        $driver->remove($id);
+    }
+
+    /**
+     * @param array<string, mixed> $env
+     */
+    private function retryOrDrop(MessageDriverInterface $driver, string $id, array $env, \Throwable $e): void
+    {
+        $env['attempts'] = (int) ($env['attempts'] ?? 0) + 1;
+        $rp = $this->config->retryPolicy;
+
+        if ($env['attempts'] > $rp['max_retries']) {
+            $driver->remove($id);
+            if ($this->onFailure !== null) {
+                ($this->onFailure)(new \RuntimeException("Message {$id} failed permanently: " . $e->getMessage(), 0, $e));
             }
+
+            return;
+        }
+
+        $delayMs = (int) \min(86_400_000, $rp['delay_ms'] * ($rp['multiplier'] ** ($env['attempts'] - 1)));
+        $env['available_at'] = (int) (\microtime(true) * 1000) + $delayMs;
+        $driver->release($env);
+    }
+
+    /**
+     * Adds the messages of the scheduler to the queue: at the start of the worker and then every `expression`
+     * (for example `10 seconds`).
+     */
+    public function processScheduler(string $driver = 'default'): void
+    {
+        $now = \microtime(true);
+
+        foreach ($this->config->scheduler as $name => $entry) {
+            if (($this->nextRuns[$driver][$name] ?? 0.0) > $now) {
+                continue;
+            }
+
+            $this->nextRuns[$driver][$name] = $now + self::intervalSeconds((string) $entry['expression']);
+            $msgClass = $entry['message_class'];
+            $message = new $msgClass(...($entry['options']['constructor_args'] ?? []));
             if ($message instanceof TaskInterface) {
                 $this->dispatch($message, $driver);
             }
         }
+    }
+
+    private static function intervalSeconds(string $expression): int
+    {
+        $start = new \DateTimeImmutable('@0');
+        try {
+            $seconds = $start->add(\DateInterval::createFromDateString(\trim($expression)))->getTimestamp();
+        } catch (\Exception $e) {
+            throw new \InvalidArgumentException("Invalid interval of the scheduler: '{$expression}'.", 0, $e);
+        }
+
+        if ($seconds < 1) {
+            throw new \InvalidArgumentException("The interval of the scheduler must be at least one second: '{$expression}'.");
+        }
+
+        return $seconds;
     }
 }

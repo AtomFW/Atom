@@ -33,7 +33,7 @@ class HeadGenerateTest extends TestCase
             'colorScheme' => ColorScheme::LIGHT,
             'autoGenerateOG' => false,
             'autoGenerateApple' => false,
-            'iconWith' => '1200',
+            'iconWidth' => '1200',
             'iconHeight' => '630'
         ];
         $data = (object) [
@@ -74,7 +74,7 @@ class HeadGenerateTest extends TestCase
             'colorScheme' => ColorScheme::LIGHT,
             'autoGenerateOG' => false,
             'autoGenerateApple' => false,
-            'iconWith' => '1200',
+            'iconWidth' => '1200',
             'iconHeight' => '630'
         ];
         $data = (object) [
@@ -117,7 +117,7 @@ class HeadGenerateTest extends TestCase
             'colorScheme' => ColorScheme::LIGHT,
             'autoGenerateOG' => true,
             'autoGenerateApple' => false,
-            'iconWith' => '1200',
+            'iconWidth' => '1200',
             'iconHeight' => '630'
         ];
         $data = (object) [
@@ -158,7 +158,7 @@ class HeadGenerateTest extends TestCase
             'colorScheme' => ColorScheme::LIGHT,
             'autoGenerateOG' => false,
             'autoGenerateApple' => true,
-            'iconWith' => '1200',
+            'iconWidth' => '1200',
             'iconHeight' => '630'
         ];
         $data = (object) [
@@ -199,7 +199,7 @@ class HeadGenerateTest extends TestCase
             'colorScheme' => ColorScheme::LIGHT,
             'autoGenerateOG' => false,
             'autoGenerateApple' => false,
-            'iconWith' => '1200',
+            'iconWidth' => '1200',
             'iconHeight' => '630'
         ];
         $data = (object) [
@@ -229,6 +229,6 @@ class HeadGenerateTest extends TestCase
         $result = HeadGenerate::autoCompleted();
         
         $this->assertIsString($result);
-        $this->assertEquals("not compleated", $result);
+        $this->assertEquals("not completed", $result);
     }
 }

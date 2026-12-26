@@ -323,6 +323,8 @@ final class McpServer implements AtomModuleInterface
 
     /**
      * Verifies agent IP allowlist and Bearer API key / OAuth token on HTTP requests.
+     *
+     * While Bearer tokens are blocked (`APP_SECURITY_ALLOW_BEARER`), only the API key without the word `Bearer` works.
      */
     public function isClientAuthorized(Request $request): bool
     {
@@ -337,12 +339,11 @@ final class McpServer implements AtomModuleInterface
             return true;
         }
 
-        $header = $request->getHeader($this->authHeader) ?? '';
-        $token = \stripos(\trim($header), 'Bearer ') === 0
-            ? \trim(\substr(\trim($header), 7))
-            : \trim($header);
+        $header = \trim($request->getHeader($this->authHeader) ?? '');
+        $isBearer = \stripos($header, 'Bearer ') === 0;
+        $token = $isBearer ? \trim(\substr($header, 7)) : $header;
 
-        if ($token === '') {
+        if ($token === '' || ($isBearer && !Request::isBearerAllowed())) {
             return false;
         }
 
@@ -350,7 +351,7 @@ final class McpServer implements AtomModuleInterface
             return true;
         }
 
-        if ($this->allowOAuthBearer) {
+        if ($this->allowOAuthBearer && Request::isBearerAllowed()) {
             $oauth = $this->resolveOAuth();
             if ($oauth !== null && $oauth->verifyAccessToken($token, ['mcp']) !== null) {
                 return true;

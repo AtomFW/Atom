@@ -4,7 +4,7 @@
          bootstrap="vendor/autoload.php"
             colors="true">
     <testsuites>
-        <testsuite name="Atop Test Suite">
+        <testsuite name="Atom Test Suite">
             <directory>tests/Atom</directory>
         </testsuite>
         <testsuite name="App Test Suite">

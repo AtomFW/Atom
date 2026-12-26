@@ -14,8 +14,8 @@ use Time\Duration;
 use UnitEnum;
 
 /**
- * Stateless HTML template placeholder interpolator replacing `{{jakaśAplikacjia.core.version}}`
- * (UTF-8 escaped by default) and `{!! jakaśAplikacjia.core.html !!}` (explicit raw output)
+ * Stateless HTML template placeholder interpolator replacing `{{jakaśAplikacja.core.version}}`
+ * (UTF-8 escaped by default) and `{!! jakaśAplikacja.core.html !!}` (explicit raw output)
  * from view parameters, `DataRegistry`, and `DotConfig`.
  *
  * `{{config:dot.key}}` never shows secrets, user names or database settings, no matter who wrote the placeholder.

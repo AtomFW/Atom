@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom;
 
+use Atom\Exception\MethodNotAllowedException;
 use Atom\Exception\NotFoundException;
 use Atom\HttpFoundation\Exception\ResponseFormatViolationException;
 use Atom\HttpFoundation\Request;
@@ -225,6 +226,10 @@ class Router
             return $found;
         }
 
+        if ($method === 'head') {
+            return $this->findAtpiMetaForMethod('get', $rawUrl);
+        }
+
         if ($method === 'options') {
             foreach (\array_keys($this->routeAtpiMeta) as $registeredMethod) {
                 if ($registeredMethod === 'options') {
@@ -243,41 +248,74 @@ class Router
     public function getCallback(?Request $request = null): callable|array|string|false
     {
         $req = $request ?? $this->request;
-        $method = $req->getMethod();
-        $url = \trim($req->getUrl(), '/');
-        $routes = $this->getRouteMap($method);
+        $method = \strtolower($req->getMethod());
+        // Without a route of its own HEAD is answered by the GET route; the kernel leaves the content out.
+        $match = $this->matchRoute($method, $req->getUrl())
+            ?? ($method === 'head' ? $this->matchRoute('get', $req->getUrl()) : null);
+        if ($match === null) {
+            return false;
+        }
 
+        if ($match['params'] !== []) {
+            $req->setRouteParams($match['params']);
+        }
+
+        return $match['callback'];
+    }
+
+    /**
+     * @return array{callback: callable|array{0: class-string<Controller>|Controller, 1: string}|string, params: array<string, string>}|null
+     */
+    private function matchRoute(string $method, string $requestUrl): ?array
+    {
+        $routes = $this->routeMap[$method] ?? [];
+        if (isset($routes[$requestUrl])) {
+            return ['callback' => $routes[$requestUrl], 'params' => []];
+        }
+
+        $url = \trim($requestUrl, '/');
         foreach ($routes as $route => $callback) {
             $trimmedRoute = \trim($route, '/');
             if ($trimmedRoute === '') {
                 if ($url === '') {
-                    return $callback;
+                    return ['callback' => $callback, 'params' => []];
                 }
                 continue;
             }
 
-            $routeNames = [];
-            if (\preg_match_all('/\{(\w+)(:[^}]+)?}/', $trimmedRoute, $matches)) {
-                $routeNames = $matches[1];
+            if (\preg_match(self::compileRouteRegex($trimmedRoute), $url, $values) !== 1) {
+                continue;
             }
 
-            $routeRegex = self::compileRouteRegex($trimmedRoute);
+            $names = \preg_match_all('/\{(\w+)(:[^}]+)?}/', $trimmedRoute, $matches) > 0 ? $matches[1] : [];
+            $values = \array_slice($values, 1);
 
-            if (\preg_match_all($routeRegex, $url, $valueMatches)) {
-                $values = [];
-                $matchCount = \count($valueMatches);
-                for ($i = 1; $i < $matchCount; $i++) {
-                    $values[] = $valueMatches[$i][0];
-                }
-                if (\count($routeNames) === \count($values)) {
-                    $routeParams = \array_combine($routeNames, $values);
-                    $req->setRouteParams($routeParams);
-                }
-                return $callback;
+            return [
+                'callback' => $callback,
+                'params' => \count($names) === \count($values) ? \array_combine($names, $values) : [],
+            ];
+        }
+
+        return null;
+    }
+
+    /**
+     * @return list<string> Methods that have a route for this address
+     */
+    private function allowedMethods(string $url): array
+    {
+        $allowed = [];
+        foreach (\array_keys($this->routeMap) as $method) {
+            if ($this->matchRoute($method, $url) !== null) {
+                $allowed[] = \strtoupper($method);
             }
         }
 
-        return false;
+        if (\in_array('GET', $allowed, true) && !\in_array('HEAD', $allowed, true)) {
+            $allowed[] = 'HEAD';
+        }
+
+        return $allowed;
     }
 
     public function resolve(?Request $request = null, ?Response $response = null): mixed
@@ -320,18 +358,16 @@ class Router
             ? $probe->startSpan('router.match', 'core', __FILE__, __LINE__, ['method' => $method, 'url' => $url])
             : '';
 
-        $matchedPattern = $url;
-        $callback = $this->routeMap[$method][$url] ?? false;
+        $callback = $this->getCallback($req);
         if ($callback === false) {
-            $callback = $this->getCallback($req);
-            if ($callback === false) {
-                if ($probe !== null && $routeSpan !== '') {
-                    $probe->endSpan($routeSpan, ['matched' => false]);
-                }
-                throw new NotFoundException();
+            if ($probe !== null && $routeSpan !== '') {
+                $probe->endSpan($routeSpan, ['matched' => false]);
             }
-            $matchedPattern = 'dynamic:' . $url;
+
+            $allowedMethods = $this->allowedMethods($url);
+            throw $allowedMethods === [] ? new NotFoundException() : new MethodNotAllowedException($allowedMethods);
         }
+        $matchedPattern = isset($this->routeMap[$method][$url]) ? $url : 'dynamic:' . $url;
 
         if ($probe !== null && $routeSpan !== '') {
             $probe->endSpan($routeSpan, ['matched' => true, 'pattern' => $matchedPattern]);
@@ -598,8 +634,8 @@ class Router
     {
         return '@^' . \preg_replace_callback(
             '/\{\w+(:([^}]+))?}/',
-            static fn(array $m): string => isset($m[2]) ? "({$m[2]})" : '(\w+)',
+            static fn(array $m): string => isset($m[2]) ? "({$m[2]})" : '([\w-]+)',
             $trimmedRoute,
-        ) . '$@';
+        ) . '$@D';
     }
 }

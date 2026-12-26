@@ -38,7 +38,7 @@
             });
         }
 
-        // send subscription to serwer
+        // send subscription to the server
         await this.sendSubscription(subscription);
 
         return subscription;
@@ -118,10 +118,10 @@ window.PushClient
             if (response.ok) {
                 const result = await response.json();
                 console.log('Success:', result);
-                alert('Date send successfully!');
+                alert('Data sent successfully!');
             } else {
                 console.error('Server error:', response.status);
-                alert('Something went wrong in serwer side.');
+                alert('Something went wrong on the server side.');
             }
         } catch (error) {
             console.error('Connection error:', error);

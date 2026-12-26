@@ -7,7 +7,7 @@ namespace Atom\Modules;
 use Atom\Atom;
 use Atom\Exception\IO\Generative\FileNotFoundGenerativeException;
 use Atom\Factory\ClassFactory;
-use Atom\FileSytem\FileSystem;
+use Atom\FileSystem\FileSystem;
 use Atom\Log\T4LOG;
 use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Modules\Exception\MissingRequiredModuleException;

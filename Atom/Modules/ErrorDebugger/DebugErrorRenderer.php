@@ -234,14 +234,15 @@ final readonly class DebugErrorRenderer
                 . '<div class="tree-marker">%d</div>'
                 . '<div class="tree-body">'
                 . '<div class="tree-title"><span class="tree-tag">%s</span> %s</div>'
-                . ($nodeDetail !== '' ? '<div class="tree-detail">' . $nodeDetail . '</div>' : '')
-                . ($nodeMeta !== '' ? '<div class="tree-meta"><code>' . $nodeMeta . '</code></div>' : '')
+                . '%s%s'
                 . '</div>'
                 . '</li>',
                 $nodeType,
                 $stepIdx + 1,
                 $nodeType,
                 $nodeTitle,
+                $nodeDetail !== '' ? '<div class="tree-detail">' . $nodeDetail . '</div>' : '',
+                $nodeMeta !== '' ? '<div class="tree-meta"><code>' . $nodeMeta . '</code></div>' : '',
             );
         }
 

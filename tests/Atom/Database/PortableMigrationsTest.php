@@ -41,7 +41,7 @@ final class PortableMigrationsTest extends TestCase
         $modules = new ModuleMigrationRunner($db, $db->tablePrefix);
 
         $core = $db->getMigrations()->applyCoreMigrations();
-        self::assertCount(16, $core);
+        self::assertCount(18, $core);
         self::assertCount(15, $modules->migrateUp());
         $structure = self::structure($db);
         self::assertSame(123, $db->countRows('allowed_values'));
@@ -56,13 +56,13 @@ final class PortableMigrationsTest extends TestCase
         ]));
 
         self::assertCount(15, $modules->migrateDown(steps: 15));
-        self::assertCount(16, $db->getMigrations()->rollbackMigrations(steps: 16));
+        self::assertCount(18, $db->getMigrations()->rollbackMigrations(steps: 18));
         self::assertSame([], \array_values(\array_filter(
             self::ownTables($db),
             static fn(string $table): bool => !\str_ends_with($table, 'migrations'),
         )));
 
-        self::assertCount(16, $db->getMigrations()->applyCoreMigrations());
+        self::assertCount(18, $db->getMigrations()->applyCoreMigrations());
         self::assertCount(15, $modules->migrateUp());
         self::assertSame($structure, self::structure($db));
     }

@@ -10,6 +10,7 @@ use Atom\Async\OpenSwooleServer;
 use Atom\Async\QueuedAsyncEvent;
 use Atom\Async\RuntimeDetector;
 use Atom\Atpi\Atpi;
+use Atom\Atpi\Exception\AtpiException;
 use Atom\Cache\MemoryCacheManager;
 use Atom\Cache\RespRedisAdapter;
 use Atom\Component\Cache\CacheWrapper;
@@ -20,11 +21,13 @@ use Atom\DataBase\Database;
 use Atom\DateTime\DateTime;
 use Atom\Detect\BotDetector;
 use Atom\Dom\Dom;
+use Atom\Exception\HttpResponseException;
+use Atom\Exception\MethodNotAllowedException;
 use Atom\Exception\NotFoundException;
 use Atom\Exception\TooManyRequestsException;
-use Atom\FileSytem\FileSystem;
-use Atom\FileSytem\ResourcesPath;
-use Atom\FileSytem\WebResourcesPath;
+use Atom\FileSystem\FileSystem;
+use Atom\FileSystem\ResourcesPath;
+use Atom\FileSystem\WebResourcesPath;
 use Atom\Generate\Manifest\WebAppManifest;
 use Atom\Head\Head;
 use Atom\Head\HeadGenerate;
@@ -41,12 +44,14 @@ use Atom\LiveData\SseEvent;
 use Atom\Log\LogEvent;
 use Atom\Log\T4LOG;
 use Atom\Modules\AccessGuard\AccessGuard;
+use Atom\Modules\AtomCluster\AtomCluster;
 use Atom\Modules\ErrorDebugger\ErrorDebugger;
 use Atom\Modules\Modul;
 use Atom\Modules\UserAuth\Account;
 use Atom\Modules\UserAuth\UserModel;
 use Atom\Security\BrowserProtection;
 use Atom\Security\ConnectionSaving;
+use Atom\Security\BearerGuard;
 use Atom\Security\CsrfGuard;
 use Atom\Security\RateLimiter;
 use Atom\Security\SafetyDataStructureVariable;
@@ -62,9 +67,11 @@ use Atom\Support\RuntimeProbeInterface;
 use Atom\Updater\UpdateManager;
 use Atom\Uuid\UidFactory;
 use Closure;
+use Doctrine\DBAL\Exception\TableNotFoundException;
 use Exception;
 use JsonSerializable;
 use RuntimeException;
+use SensitiveParameter;
 use Throwable;
 use Time\Duration;
 use WeakReference;
@@ -228,6 +235,11 @@ class Atom
 
     private ?SessionStoreInterface $sessionStore = null;
 
+    private const string REDIS_DOWN_KEY = 'redis_does_not_answer';
+
+    /** @var array<string, mixed>|null Given by `serveOnRun()` */
+    private static ?array $serverOptions = null;
+
     public FileSystem $filesystem;
     public Router $router;
     public ?Database $db = null;
@@ -260,6 +272,7 @@ class Atom
     public HttpClient $http;
     public RateLimiter $rateLimiter;
     public CsrfGuard $csrf;
+    public BearerGuard $bearer;
     public BrowserProtection $browserProtection;
     public AccessGuard $accessGuard;
     public LiveData $liveData;
@@ -349,6 +362,8 @@ class Atom
 
         $sessionConfig = Config::isLoaded('session') ? $this->config->get('session') : [];
         $this->csrf = CsrfGuard::fromConfig($appConfig, \is_array($sessionConfig) ? $sessionConfig : [], $atpiCfg);
+        $this->bearer = BearerGuard::fromConfig($appConfig);
+        Request::allowBearer($this->bearer->isAllowed());
         $this->browserProtection = BrowserProtection::fromConfig($appConfig);
 
         $trustedProxies = $appConfig['security']['trustedProxies'] ?? '';
@@ -373,12 +388,7 @@ class Atom
 
         $canDeferPostResponse = $this->runtime->canReturnResponseAndContinue();
 
-        $this->cacheAtom = new CacheWrapper(logger: $this->log);
-        $this->cacheAtom->initFilesystemAdapter(
-            ($cacheConfig['prefix'] ?? 'atom_') . 'atom',
-            1000,
-            $cacheConfig['driver']['path'] ?? (self::$ROOT_DIR . 'runtime/cache'),
-        );
+        $this->cacheAtom = $this->createCache($cacheConfig);
 
         $httpCfg = Config::isLoaded('http') ? $this->config->get('http') : [];
         $this->http = HttpClient::fromConfig(
@@ -446,9 +456,16 @@ class Atom
                 $this->runAutomaticSqlMigrations($appConfig, $dbConfig, $serverAddr);
             }
 
-            $serverDataVar = new ServerDataVariable($this->db, $this->cacheAtom, $this->datetime);
+            $serversConfig = \is_array($appConfig['servers'] ?? null) ? $appConfig['servers'] : [];
+            $serverDataVar = new ServerDataVariable(
+                $this->db,
+                $this->cacheAtom,
+                $this->datetime,
+                localAddress: self::resolveFlag($serversConfig['table'] ?? true) ? null : $serverAddr,
+                localServerId: (int) ($serversConfig['id'] ?? 1),
+            );
             $this->serverDataVariable = $serverDataVar;
-            $this->currentServerData = $serverDataVar->get($serverAddr);
+            $this->currentServerData = $this->findCurrentServer($serverDataVar, $serverAddr, $serversConfig);
 
             if ($canDeferPostResponse) {
                 $this->afterResponse(
@@ -460,11 +477,6 @@ class Atom
             }
 
             $this->safetyDataStructureVariable = new SafetyDataStructureVariable($this->db, $this->cacheAtom, 3600);
-
-            if (\count($this->currentServerData) === 0) {
-                $this->log->critical('No server data found; verify .env and database server configuration.');
-                throw new RuntimeException('No data about the server.');
-            }
 
             $needsSyncConnectionId = !empty($appConfig['actionEventSaving']['on']);
 
@@ -495,7 +507,7 @@ class Atom
                     throw new RuntimeException('connectionSaving must be on');
                 }
 
-                $sessionUser = $this->session->get('user');
+                $sessionUser = $this->session->peek('user');
                 $this->logEvent = new LogEvent(
                     database: $this->db,
                     log: $this->log,
@@ -552,7 +564,7 @@ class Atom
             $this->session = new Session(config: $this->config->get('session'));
 
             if (!empty($appConfig['actionEventSaving']['on'])) {
-                $sessionUser = $this->session->get('user');
+                $sessionUser = $this->session->peek('user');
                 $this->logEvent = new LogEvent(
                     database: null,
                     log: $this->log,
@@ -622,7 +634,9 @@ class Atom
                     $manifestPath = $resPaths['webManifest'];
                     if ($canDeferPostResponse) {
                         $this->afterResponse(
-                            static fn(): mixed => $manifest->saveToFile($manifestPath),
+                            static function () use ($manifest, $manifestPath): void {
+                                $manifest->saveToFile($manifestPath);
+                            },
                             name: 'kernel.save_web_manifest',
                         );
                     } else {
@@ -832,6 +846,17 @@ class Atom
     }
 
     /**
+     * Makes the next `run()` start the server instead of answering one request. The command `php atom.php serve`
+     * uses it to load the application with its routes from `public/index.php`.
+     *
+     * @param array<string, mixed> $options Settings that replace those from `config/app.php`
+     */
+    public static function serveOnRun(array $options = []): void
+    {
+        self::$serverOptions = $options;
+    }
+
+    /**
      * @param (callable(object): void)|null $onStart
      */
     public function serve(?callable $onStart = null): void
@@ -898,6 +923,51 @@ class Atom
     public function closeVisitorScope(): void
     {
         $this->activeScope = null;
+    }
+
+    /**
+     * Cache of the kernel in the place chosen by `CACHE_DRIVER`. Every driver other than Redis uses files.
+     *
+     * Waiting for a Redis server that does not answer takes over a second, so after a failure files are used for
+     * a minute without asking again.
+     *
+     * @param array<string, mixed> $cacheConfig
+     */
+    private function createCache(array $cacheConfig): CacheWrapper
+    {
+        $namespace = ($cacheConfig['prefix'] ?? 'atom_') . 'atom';
+        $driver = \is_array($cacheConfig['driver'] ?? null) ? $cacheConfig['driver'] : [];
+        $path = $driver['path'] ?? (self::$ROOT_DIR . 'runtime/cache');
+        $cache = new CacheWrapper(logger: $this->log);
+        $cache->initFilesystemAdapter($namespace, 1000, $path);
+
+        if (($driver['driver'] ?? '') !== 'redis' || $cache->has(self::REDIS_DOWN_KEY)) {
+            return $cache;
+        }
+
+        $cache->initRedis(self::redisDsn($driver), $namespace, 1000);
+        if (!$cache->isReady()) {
+            $this->log->warning('Redis is not available, so the cache of the application is stored in files.');
+            $cache->initFilesystemAdapter($namespace, 1000, $path);
+            $cache->set(self::REDIS_DOWN_KEY, true, 60);
+        }
+
+        return $cache;
+    }
+
+    /**
+     * @param array<string, mixed> $driver Entry `choices.redis` of `config/cache.php`
+     */
+    private static function redisDsn(#[SensitiveParameter] array $driver): string
+    {
+        $user = (string) ($driver['username'] ?? '');
+        $password = (string) ($driver['password'] ?? '');
+        $login = $password === '' ? '' : \rawurlencode($user) . ($user !== '' ? ':' : '') . \rawurlencode($password) . '@';
+        $host = (string) ($driver['host'] ?? '127.0.0.1');
+        $host = \str_contains($host, ':') && !\str_starts_with($host, '[') ? "[{$host}]" : $host;
+
+        return \sprintf('redis://%s%s:%d/%d?', $login, $host, (int) ($driver['port'] ?? 6379), (int) ($driver['database'] ?? 0))
+            . \http_build_query(['timeout' => (float) ($driver['timeout'] ?? 1.5), 'read_timeout' => (float) ($driver['readTimeout'] ?? 1.5)]);
     }
 
     /**
@@ -1008,6 +1078,9 @@ class Atom
             if (isset($this->rateLimiter)) {
                 $this->rateLimiter->enforceRequest($this->request, $this->response, 'global');
             }
+            if (isset($this->bearer)) {
+                $this->bearer->enforce($this->request);
+            }
             if (isset($this->csrf)) {
                 $atpi = $enforceAtpi && isset($this->atpi) ? $this->atpi : null;
                 $this->csrf->enforce($this->request, $this->session, $atpi?->corsOrigin() ?? '', $atpi?->corsAllowsCredentials() ?? false);
@@ -1048,6 +1121,12 @@ class Atom
 
                 $this->response->assertPayloadConformsToFormat($finalOutput);
             }
+        } catch (HttpResponseException $e) {
+            $this->response->statusCode($e->status);
+            foreach ($e->headers as $name => $value) {
+                $this->response->setHeader($name, $value);
+            }
+            $finalOutput = $e->content;
         } catch (Throwable $e) {
             $caughtException = $e;
             $code = (int) $e->getCode();
@@ -1056,6 +1135,8 @@ class Atom
 
             if ($e instanceof TooManyRequestsException) {
                 $this->response->setHeader('Retry-After', (string) $e->retryAfterSeconds());
+            } elseif ($e instanceof MethodNotAllowedException) {
+                $this->response->setHeader('Allow', \implode(', ', $e->allowedMethods));
             }
 
             if (isset($this->log)) {
@@ -1063,7 +1144,7 @@ class Atom
                     'status' => $resolvedStatus,
                     'method' => $this->request->getMethod(),
                     'url' => $this->request->getUrl(),
-                ]);
+                ], self::refusalPriority($e, $resolvedStatus));
             }
 
             if ($probe !== null) {
@@ -1082,7 +1163,7 @@ class Atom
             $durationMs = \round((\hrtime(true) - $requestStartedNs) / 1_000_000, 3);
 
             $enforcedFmt = $this->response->getEnforcedFormat();
-            $isAtpiPrefixNotFound = $e instanceof NotFoundException
+            $isAtpiPrefixNotFound = ($e instanceof NotFoundException || $e instanceof MethodNotAllowedException)
                 && isset($this->atpi)
                 && $this->atpi->isEnabled()
                 && $this->atpi->prefix() !== ''
@@ -1170,6 +1251,23 @@ class Atom
         return $this->request->isHead() ? '' : $finalOutput;
     }
 
+    /**
+     * A wrong address or a missing permission is an answer to the visitor, not a fault of the application, so it does
+     * not fill the log with errors. An exception of another library may only look like one; it stays a warning.
+     *
+     * @return int|null Null keeps the default level of `T4LOG::captureThrowable()`
+     */
+    private static function refusalPriority(Throwable $e, int $status): ?int
+    {
+        if ($status >= 500) {
+            return null;
+        }
+
+        return \str_starts_with($e::class, 'Atom\\Exception\\') || $e instanceof AtpiException
+            ? T4LOG::PRIORITY_NOTICE
+            : T4LOG::PRIORITY_WARNING;
+    }
+
     private function findHttpsRedirect(): ?string
     {
         $address = isset($this->browserProtection) ? $this->browserProtection->httpsAddress($this->request) : null;
@@ -1191,6 +1289,13 @@ class Atom
      */
     public function run(): void
     {
+        if (self::$serverOptions !== null) {
+            $options = self::$serverOptions;
+            self::$serverOptions = null;
+            $this->createOpenSwooleServer($options !== [] ? $options : null)->start();
+            return;
+        }
+
         $appCfg = $this->config->get('app');
         $autoServe = \is_array($appCfg['stateless'] ?? null) && !empty($appCfg['stateless']['autoStartServerInCli']);
 
@@ -1203,7 +1308,7 @@ class Atom
 
         if ($this->response->hasStream()) {
             $stream = $this->response->consumeStream();
-            if ($stream !== null) {
+            if ($stream !== null && !$this->request->isHead()) {
                 foreach ($stream as $chunk) {
                     if (\connection_aborted() === 1) {
                         break;
@@ -1323,6 +1428,62 @@ class Atom
         }
 
         return false;
+    }
+
+    /**
+     * Finds the data of the server that runs this code. A server missing in the table stops the application, unless
+     * it belongs to a cluster or servers may add themselves; then it is added.
+     *
+     * @param array<string, mixed> $serversConfig Section `servers` of `config/app.php`
+     * @return array<string, mixed>
+     */
+    private function findCurrentServer(ServerDataVariable $servers, string $address, array $serversConfig): array
+    {
+        try {
+            $server = $servers->get($address);
+            if ($server !== []) {
+                return $server;
+            }
+
+            $owner = $this->serverOwner($serversConfig);
+            $server = $owner === null ? [] : $servers->register($address, $owner);
+        } catch (TableNotFoundException $e) {
+            $message = 'The database has no tables of Atom yet. Create them with: php atom.php migrate';
+            $this->log->critical($message);
+            throw new RuntimeException($message, 0, $e);
+        } catch (Throwable $e) {
+            $this->log->critical('The data of the server ' . $address . ' cannot be read or saved: ' . $e->getMessage());
+            throw $e;
+        }
+
+        if ($server === []) {
+            $this->log->critical(
+                'The server ' . $address . ' is not in the table `servers`, so the application stops. Add it to the table, set '
+                . 'APP_SERVERS_AUTO_REGISTER=true to let servers add themselves, or APP_SERVERS_TABLE=false to work without this table.',
+                ['ip' => $address, 'hostname' => (string) \gethostname()],
+            );
+            throw new RuntimeException('No data about the server.');
+        }
+
+        $this->log->notice('The server ' . $address . ' was missing in the table `servers` and has been added.', ['id' => $server['id'] ?? null]);
+
+        return $server;
+    }
+
+    /**
+     * @param array<string, mixed> $serversConfig Section `servers` of `config/app.php`
+     * @return string|null Null when a new server must not add itself
+     */
+    private function serverOwner(array $serversConfig): ?string
+    {
+        $cluster = Config::isLoaded('cluster') ? $this->config->get('cluster') : null;
+        if (\is_array($cluster) && self::resolveFlag($cluster['on'] ?? false)) {
+            AtomCluster::assertKeysConfigured($cluster);
+
+            return ($cluster['clusterId'] ?? '') . '|' . ($cluster['node']['id'] ?? '');
+        }
+
+        return self::resolveFlag($serversConfig['autoRegister'] ?? false) ? (string) \gethostname() : null;
     }
 
     private function registerShutdownLifecycle(): void

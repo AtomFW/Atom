@@ -42,8 +42,8 @@ class View
     }
 
     /**
-     * Assigns one dot-path (`'jakaśAplikacjia.core.version'`, `'1.0.0'`) or an array of dot-paths
-     * so `{{jakaśAplikacjia.core.version}}` is automatically replaced in HTML templates.
+     * Assigns one dot-path (`'jakaśAplikacja.core.version'`, `'1.0.0'`) or an array of dot-paths
+     * so `{{jakaśAplikacja.core.version}}` is automatically replaced in HTML templates.
      *
      * @param string|array<string, mixed> $keyOrMap
      */

@@ -398,13 +398,13 @@ final class Head implements Stringable
         return $this;
     }
 
-    public function appleaAdressDetection(bool $content = true): self
+    public function appleAddressDetection(bool $content = true): self
     {
         $this->apple[] = $this->metaReturn('format-detection', $content ? 'address=yes' : 'address=no');
         return $this;
     }
 
-    public function appleaDateDetection(bool $content = true): self
+    public function appleDateDetection(bool $content = true): self
     {
         $this->apple[] = $this->metaReturn('format-detection', $content ? 'date=yes' : 'date=no');
         return $this;

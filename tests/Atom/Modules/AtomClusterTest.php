@@ -94,9 +94,9 @@ final class AtomClusterTest extends TestCase
         $node1->syncState('sklep.promocja.kod', 'ATOM50');
         self::assertSame('ATOM50', $node2->getSharedState('sklep.promocja.kod'));
 
-        $node2->syncState('jakaśAplikacjia.cluster.region', 'Warszawa-DC1', $registryOnNode2);
-        self::assertSame('Warszawa-DC1', $node1->getSharedState('jakaśAplikacjia.cluster.region'));
-        self::assertSame('Warszawa-DC1', $registryOnNode2->get('jakaśAplikacjia.cluster.region'));
+        $node2->syncState('jakaśAplikacja.cluster.region', 'Warszawa-DC1', $registryOnNode2);
+        self::assertSame('Warszawa-DC1', $node1->getSharedState('jakaśAplikacja.cluster.region'));
+        self::assertSame('Warszawa-DC1', $registryOnNode2->get('jakaśAplikacja.cluster.region'));
 
         // Dispatch balanced traffic: because node-1 is overloaded, load balancer routes to node-2 via Redis!
         $node1->setPeerTrafficExecutor(static fn(NodeTelemetry $peer, array $payload): array => [

@@ -7,7 +7,7 @@ namespace Tests\Atom\FileSystem;
 use DateTimeImmutable;
 
 use PHPUnit\Framework\TestCase;
-use Atom\FileSytem\UploadFolderManager as UploadFolderManager;
+use Atom\FileSystem\UploadFolderManager as UploadFolderManager;
 
 /**
  * Test suite for the UploadFolderManager component.

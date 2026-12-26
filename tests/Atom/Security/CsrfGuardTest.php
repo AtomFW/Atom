@@ -15,8 +15,14 @@ final class CsrfGuardTest extends TestCase
 {
     private const string COOKIE = 'ATOM-SESSID';
 
+    protected function setUp(): void
+    {
+        Request::allowBearer(true);
+    }
+
     protected function tearDown(): void
     {
+        Request::allowBearer(false);
         Request::setTrustedProxies('');
     }
 

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Atom\Modules;
 
-use Atom\FileSytem\FileSystem;
+use Atom\FileSystem\FileSystem;
 use Atom\Log\T4LOG;
 use Atom\Modules\ErrorDebugger\ErrorDebugger;
 use Atom\Modules\Exception\MissingRequiredModuleException;

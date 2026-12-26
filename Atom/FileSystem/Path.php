@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Atom\FileSytem;
+namespace Atom\FileSystem;
 
 /**
  * Cross-platform path normalization and bounded canonicalization cache.

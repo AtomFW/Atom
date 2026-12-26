@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\Atom\HttpFundation;
+namespace Tests\Atom\HttpFoundation;
 
 use Atom\Atom;
 use Atom\HttpFoundation\Exception\ResponseFormatViolationException;
@@ -17,6 +17,16 @@ use SortDirection;
 
 final class ExpandedRequestResponseTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        Request::allowBearer(true);
+    }
+
+    protected function tearDown(): void
+    {
+        Request::allowBearer(false);
+    }
+
     public function testRequestAuthContentNegotiationPaginationSortingAndSseHelpers(): void
     {
         $req = Request::create(

@@ -8,7 +8,7 @@ require_once __DIR__ . '/UploadMocks.php';
 
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
-use Atom\FileSytem\BrowserUploadManager;
+use Atom\FileSystem\BrowserUploadManager;
 
 /**
  * Test suite for the BrowserUploadManager component.

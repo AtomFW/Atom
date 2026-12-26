@@ -8,6 +8,7 @@ use Atom\Atom;
 use Atom\Cache\InMemoryRedisAdapter;
 use Atom\Log\T4LOG;
 use Atom\Modules\ModuleMigrationRunner;
+use Atom\HttpFoundation\Request;
 use Atom\Modules\OAuth\OAuth;
 use Atom\Modules\OAuth\OAuthPkce;
 use Atom\Modules\UserAuth\Account;
@@ -69,6 +70,7 @@ final class OAuthTest extends TestCase
 
     protected function tearDown(): void
     {
+        Request::allowBearer(false);
         if ($this->previousApp instanceof Atom) {
             Atom::$app = $this->previousApp;
         }
@@ -166,6 +168,9 @@ final class OAuthTest extends TestCase
         // Log out session, then re-hydrate user purely from OAuth Bearer token header!
         $this->app->account->logout($this->app);
         self::assertTrue(Account::isGuest($this->app));
+
+        self::assertNull($oauth->authenticateFromHeader('Bearer ' . $tokens->accessToken, $this->app), 'Blocked by default');
+        Request::allowBearer(true);
 
         $claims = $oauth->authenticateFromHeader(
             'Bearer ' . $tokens->accessToken,

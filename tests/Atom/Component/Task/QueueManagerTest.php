@@ -7,6 +7,7 @@ namespace Tests\Atom\Component\Task;
 use Atom\Component\Task\QueueManager;
 use Atom\Component\Task\TaskInterface;
 use Atom\Component\Task\Driver\MessageDriverInterface;
+use Atom\Component\Task\Driver\RedisDriver;
 use PHPUnit\Framework\TestCase;
 
 
@@ -166,6 +167,84 @@ final class QueueManagerTest extends TestCase
         $this->assertSame(3, $attempts, 'Handler should be invoked for each attempt including the final one');
     }
 
+    public function testDelayedMessageDoesNotStopTheReadyOnes(): void
+    {
+        $handled = [];
+        $qm = new QueueManager($this->makeConfig(), [
+            DummyTask::class => function (DummyTask $t) use (&$handled) { $handled[] = $t->name; },
+        ]);
+        $fake = new InMemoryDriver();
+        $this->injectDriver($qm, 'default', $fake);
+        $fake->saveMessage(['class' => DummyTask::class, 'body' => ['name' => 'later'], 'available_at' => PHP_INT_MAX]);
+        $qm->dispatch(new DummyTask('now'));
+
+        $qm->runWorker('default', ['sleep_ms' => 0, 'limit' => 5]);
+
+        $this->assertSame(['now'], $handled);
+        $this->assertSame(1, $qm->count());
+    }
+
+    public function testMessageWithoutAHandlerOrClassIsReportedInsteadOfLost(): void
+    {
+        $failures = [];
+        $qm = new QueueManager(
+            $this->makeConfig(['retryPolicy' => ['max_retries' => 0]]),
+            ['App\\Removed' => static fn() => null],
+            static function (\Throwable $e) use (&$failures): void { $failures[] = $e->getMessage(); },
+        );
+        $fake = new InMemoryDriver();
+        $this->injectDriver($qm, 'default', $fake);
+        $qm->dispatch(new DummyTask('nobody'));
+        $fake->saveMessage(['class' => 'App\\Removed', 'body' => [], 'available_at' => 0]);
+
+        $qm->runWorker('default', ['sleep_ms' => 0, 'limit' => 2]);
+
+        $this->assertCount(2, $failures);
+        $this->assertStringContainsString('No handler is registered', $failures[0]);
+    }
+
+    public function testSchedulerKeepsTheInterval(): void
+    {
+        $qm = new QueueManager($this->makeConfig(['scheduler' => [
+            ['message_class' => DummyTask::class, 'expression' => '10 minutes'],
+        ]]));
+        $this->injectDriver($qm, 'default', new InMemoryDriver());
+
+        $qm->processScheduler();
+        $qm->processScheduler();
+        $this->assertSame(1, $qm->count());
+    }
+
+    public function testRedisGivesOneMessageToOneWorker(): void
+    {
+        $redis = new \Redis();
+        try {
+            $redis->connect('127.0.0.1', 6379, 0.3);
+            $redis->select(15);
+        } catch (\RedisException) {
+            $this->markTestSkipped('This test needs a local Redis server.');
+        }
+
+        $queue = 'atom-test-' . bin2hex(random_bytes(4));
+        $first = new RedisDriver($redis, $queue);
+        $second = new RedisDriver($redis, $queue);
+        $id = $first->saveMessage(['class' => DummyTask::class, 'body' => [], 'attempts' => 0, 'available_at' => 5]);
+
+        $message = $first->reserve($id, 60_000);
+        $this->assertNotNull($message);
+        $this->assertNull($second->reserve($id, 60_000));
+        $first->release(['attempts' => 1] + $message);
+        $this->assertSame(1, $second->reserve($id, 30)['attempts'] ?? null);
+        usleep(60_000);
+        $this->assertNotNull($first->reserve($id, 60_000), 'A message of a stopped worker comes back');
+        $second->release($message);
+        $this->assertNull($second->reserve($id, 60_000), 'A late worker does not remove the lock of another one');
+        $this->assertSame([$id], $first->listKeys());
+
+        $first->remove($id);
+        $this->assertSame([], $redis->keys("queue:{$queue}:*"));
+    }
+
     /**
      * Test transfer all moves messages between drivers with optional transform.
      */
@@ -225,6 +304,10 @@ final class InMemoryDriver implements MessageDriverInterface
         $this->order = array_values(array_filter($this->order, fn($k) => $k !== $key));
         return true;
     }
+
+    public function reserve(string $key, int $leaseMs): ?array { return $this->getMessage($key); }
+
+    public function release(array $envelope): void { $this->store[$envelope['id']] = $envelope; }
 
     public function isOnline(): bool { return true; }
 

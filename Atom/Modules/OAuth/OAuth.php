@@ -8,6 +8,7 @@ use Atom\Atom;
 use Atom\Cache\Contract\RedisAdapterInterface;
 use Atom\Cache\InMemoryRedisAdapter;
 use Atom\Cache\RespRedisAdapter;
+use Atom\HttpFoundation\Request;
 use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Modules\UserAuth\Account;
 use Atom\Modules\UserAuth\UserModel;
@@ -484,7 +485,8 @@ final class OAuth implements AtomModuleInterface
 
     /**
      * Extracts a Bearer token from an `Authorization` header, verifies it, and hydrates `$app->user`
-     * compatibly with `UserAuth` (`UserModel` / `Account`).
+     * compatibly with `UserAuth` (`UserModel` / `Account`). Returns null while Bearer tokens are blocked
+     * (`APP_SECURITY_ALLOW_BEARER`).
      *
      * @param callable(int|string): ?UserModel|null $customUserResolver
      * @return array<string, mixed>|null
@@ -496,7 +498,7 @@ final class OAuth implements AtomModuleInterface
         ?callable $customUserResolver = null,
     ): ?array {
         $trimmed = \trim($authorizationHeader);
-        if (\stripos($trimmed, 'Bearer ') !== 0) {
+        if (!Request::isBearerAllowed() || \stripos($trimmed, 'Bearer ') !== 0) {
             return null;
         }
 

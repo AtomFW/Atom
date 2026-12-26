@@ -255,7 +255,13 @@ class Response
         }
 
         if ($this->emitNativeHeaders && $numericCode >= 100 && $numericCode <= 599 && !\headers_sent()) {
-            \http_response_code($numericCode);
+            if (HttpStatus::tryFrom($numericCode) !== null) {
+                \http_response_code($numericCode);
+            } else {
+                // Apache answers 500 to a code it does not know, unless it gets the whole line with a description.
+                $protocol = (string) ($_SERVER['SERVER_PROTOCOL'] ?? 'HTTP/1.1');
+                \header("{$protocol} {$numericCode} Status {$numericCode}", true, $numericCode);
+            }
         }
     }
 

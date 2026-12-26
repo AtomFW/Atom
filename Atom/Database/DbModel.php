@@ -9,12 +9,19 @@ use Atom\Filter\TypeCaster;
 use Atom\Model;
 use Atom\Types\Point;
 use Generator;
+use LogicException;
 use PDOStatement;
+use ReflectionNamedType;
+use ReflectionProperty;
 use RuntimeException;
 use SortDirection;
 
+use function array_diff_key;
+use function array_fill_keys;
+use function array_intersect_key;
 use function array_keys;
 use function clamp;
+use function implode;
 
 /**
  * Base Active Record model for database-backed entities with automatic,
@@ -107,7 +114,7 @@ abstract class DbModel extends Model
     ): Generator {
         $db = self::requireDatabase();
         $rawTypes = static::attributesTypes();
-        $readTypes = $db::prioritizeTheMoppingArrayOfTypes($rawTypes, false);
+        $readTypes = $db::prioritizeTheMappingArrayOfTypes($rawTypes, false);
         $mappedCriteria = self::mapCriteriaColumns($db, $where);
         $mappedOrder = $orderBy !== null && $orderBy !== ''
             ? (string) ($db->propertyToColumnName([$orderBy => $orderBy])[$orderBy] ?? $orderBy)
@@ -200,12 +207,74 @@ abstract class DbModel extends Model
     public function save(): bool
     {
         $db = self::requireDatabase();
-        $tableName = static::tableName();
-        $attributes = static::attributes();
+        $row = $this->rowForDatabase($db);
+        $id = self::measured('insert', static fn(): int|string => $db->insertRow(static::tableName(), $row));
+        $this->rememberId($id);
+
+        return true;
+    }
+
+    /**
+     * Gives a new record the number that the database has just assigned to it. A key set by the application stays.
+     */
+    private function rememberId(int|string $id): void
+    {
+        $primaryKey = static::primaryKey();
+        if ((int) $id === 0 || !empty($this->{$primaryKey}) || !\property_exists($this, $primaryKey)) {
+            return;
+        }
+
+        $property = new ReflectionProperty($this, $primaryKey);
+        if ($property->isReadOnly() || $property->isStatic()) {
+            return;
+        }
+
+        $type = $property->getType();
+        $isText = $type instanceof ReflectionNamedType && $type->getName() === 'string';
+        $property->setValue($this, $isText || !\is_numeric($id) ? (string) $id : (int) $id);
+    }
+
+    /**
+     * Writes the properties of a record that is already in the database, found by its primary key.
+     *
+     * @param string ...$properties Only these properties; all of them when none is given
+     * @return int Number of changed rows; MySQL returns 0 when the values were the same
+     */
+    public function saveChanges(string ...$properties): int
+    {
+        $db = self::requireDatabase();
+        $primaryKey = static::primaryKey();
+        $id = $this->{$primaryKey} ?? null;
+        if ($id === null || $id === '') {
+            throw new LogicException(static::class . '::saveChanges() needs the primary key; use save() for a new record.');
+        }
+
+        $criteria = self::mapCriteriaColumns($db, [$primaryKey => $id]);
+        $row = $this->rowForDatabase($db);
+        if ($properties !== []) {
+            $columns = self::mapCriteriaColumns($db, array_fill_keys($properties, true));
+            $unknown = array_diff_key($columns, $row);
+            if ($unknown !== []) {
+                throw new LogicException(static::class . ' does not store: ' . implode(', ', array_keys($unknown)) . '.');
+            }
+            $row = array_intersect_key($row, $columns);
+        }
+        $row = array_diff_key($row, $criteria);
+
+        return $row === []
+            ? 0
+            : self::measured('update', static fn(): int => $db->updateRows(static::tableName(), $row, $criteria));
+    }
+
+    /**
+     * @return array<string, mixed> Values ready to be stored, by the name of the column
+     */
+    private function rowForDatabase(Database $db): array
+    {
         $rawTypes = static::attributesTypes();
 
-        $writeTypes = $db::prioritizeTheMoppingArrayOfTypes($rawTypes, true);
-        $attributesKeys = $db->resolveKeys($attributes);
+        $writeTypes = $db::prioritizeTheMappingArrayOfTypes($rawTypes, true);
+        $attributesKeys = $db->resolveKeys(static::attributes());
         $filteredKeys = $db::filterIgnoredTypes($attributesKeys, $writeTypes);
 
         // Preserve column mapping from attributes() rather than overwriting with type names
@@ -224,20 +293,29 @@ abstract class DbModel extends Model
             $row[$propertyToColumnName[$property]] = ($this->{$property} ?? null) instanceof Point ? $this->{$property} : $value;
         }
 
+        return $row;
+    }
+
+    /**
+     * @template T
+     * @param callable(): T $query
+     * @return T
+     */
+    private static function measured(string $operation, callable $query): mixed
+    {
         $probe = isset(Atom::$app) ? Atom::$app->probe : null;
+        $table = static::tableName();
         $dbSpan = $probe !== null
-            ? $probe->startSpan('db.insert:' . $tableName, 'database', __FILE__, __LINE__, ['table' => $tableName, 'model' => static::class])
+            ? $probe->startSpan("db.{$operation}:{$table}", 'database', __FILE__, __LINE__, ['table' => $table, 'model' => static::class])
             : '';
 
         try {
-            $db->insertRow($tableName, $row);
+            return $query();
         } finally {
             if ($probe !== null && $dbSpan !== '') {
                 $probe->endSpan($dbSpan);
             }
         }
-
-        return true;
     }
 
     /**
@@ -245,7 +323,9 @@ abstract class DbModel extends Model
      */
     public static function prepare(string $sql): PDOStatement
     {
-        return self::requireDatabase()->pdo->prepare($sql);
+        $db = self::requireDatabase();
+
+        return $db->getPdo()->prepare($db->interpolatePrefix($sql));
     }
 
     /**
@@ -264,7 +344,7 @@ abstract class DbModel extends Model
         $selectColumnsMap = null;
 
         if ($selectList !== []) {
-            $readTypes = $db::prioritizeTheMoppingArrayOfTypes($rawTypes, false);
+            $readTypes = $db::prioritizeTheMappingArrayOfTypes($rawTypes, false);
             $selectKeys = $db->resolveKeys($selectList);
             $selectColumnsMap = $db->propertyToColumnName($selectKeys);
             $selectExpressions = $db->mapColumnFromTypes($selectColumnsMap, $readTypes);
@@ -329,7 +409,7 @@ abstract class DbModel extends Model
         $tableName = static::tableName();
         $selectList = static::attributes();
         $rawTypes = static::attributesTypes();
-        $readTypes = $db::prioritizeTheMoppingArrayOfTypes($rawTypes, false);
+        $readTypes = $db::prioritizeTheMappingArrayOfTypes($rawTypes, false);
         $selectColumnsMap = null;
 
         if ($selectList !== []) {
@@ -351,7 +431,7 @@ abstract class DbModel extends Model
 
         if ($orderBy !== null && $orderBy !== '') {
             $qb->orderBy(
-                $db->quoteIdentifier($orderBy),
+                $db->quoteIdentifier((string) ($db->propertyToColumnName([$orderBy => $orderBy])[$orderBy] ?? $orderBy)),
                 $direction === SortDirection::Descending ? 'DESC' : 'ASC',
             );
         }

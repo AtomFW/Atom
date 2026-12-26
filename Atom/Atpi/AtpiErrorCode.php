@@ -28,7 +28,9 @@ enum AtpiErrorCode: string
     case RateLimited = 'RATE_LIMITED';
     case FormatViolation = 'FORMAT_VIOLATION';
     case InternalError = 'INTERNAL_ERROR';
+    case BadGateway = 'BAD_GATEWAY';
     case ServiceUnavailable = 'SERVICE_UNAVAILABLE';
+    case GatewayTimeout = 'GATEWAY_TIMEOUT';
 
     public function httpStatus(): HttpStatus
     {
@@ -48,7 +50,9 @@ enum AtpiErrorCode: string
             self::UnsupportedMediaType => HttpStatus::UnsupportedMediaType,
             self::RateLimited => HttpStatus::TooManyRequests,
             self::InternalError => HttpStatus::InternalServerError,
+            self::BadGateway => HttpStatus::BadGateway,
             self::ServiceUnavailable => HttpStatus::ServiceUnavailable,
+            self::GatewayTimeout => HttpStatus::GatewayTimeout,
         };
     }
 }

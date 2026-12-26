@@ -4,16 +4,67 @@ declare(strict_types=1);
 
 namespace Tests\Atom\Security;
 
+use Atom\Atom;
 use Atom\Cache\InMemoryRedisAdapter;
 use Atom\Exception\PayloadTooLargeException;
 use Atom\Exception\TooManyRequestsException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
+use Atom\Log\T4LOG;
 use Atom\Security\RateLimiter;
 use PHPUnit\Framework\TestCase;
 
 final class RateLimiterTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        Request::allowBearer(true);
+    }
+
+    protected function tearDown(): void
+    {
+        Request::allowBearer(false);
+    }
+
+    public function testMissingRedisIsWrittenToTheLog(): void
+    {
+        $previous = isset(Atom::$app) ? Atom::$app : null;
+        $log = $this->createMock(T4LOG::class);
+        $log->expects(self::once())->method('warning')->with(self::stringContains('Redis does not answer'));
+        $app = new \ReflectionClass(Atom::class)->newInstanceWithoutConstructor();
+        $app->log = $log;
+        Atom::$app = $app;
+
+        try {
+            RateLimiter::fromConfig(
+                ['security' => ['rateLimiter' => ['driver' => 'redis']]],
+                ['choices' => ['redis' => ['host' => '127.0.0.1', 'port' => 1, 'timeout' => 0.05]]],
+            );
+        } finally {
+            if ($previous !== null) {
+                Atom::$app = $previous;
+            }
+        }
+    }
+
+    public function testServerStartedFromTheCommandLineCountsRequests(): void
+    {
+        $limiter = RateLimiter::fromConfig(['security' => [
+            'trustedProxies' => ['10.0.0.1'],
+            'rateLimiter' => ['maxAttempts' => 1, 'driver' => 'memory'],
+        ]]);
+        $address = '198.51.100.' . \random_int(1, 254);
+        $request = Request::create(server: ['REQUEST_METHOD' => 'GET', 'REMOTE_ADDR' => $address]);
+
+        self::assertSame('bypass', $limiter->checkRequest($request)->bucketKey);
+
+        $limiter->enforceForServer();
+        $now = \time() + \random_int(86_400, 8_640_000);
+        self::assertTrue($limiter->checkRequest($request, nowEpoch: $now)->allowed);
+        self::assertFalse($limiter->checkRequest($request, nowEpoch: $now)->allowed);
+        $limiter->reset('ip:' . $address, nowEpoch: $now);
+    }
+
     public function testEnforcesQuotaEmitsHeadersExemptsTrustedIpsAndBlocksOversizedPayloads(): void
     {
         $limiter = new RateLimiter(

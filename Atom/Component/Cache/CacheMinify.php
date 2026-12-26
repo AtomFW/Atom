@@ -10,7 +10,7 @@ use RuntimeException;
  * Compiles and compacts all PHP configuration files from config/ into a single
  * OPcache-friendly PHP file inside runtime/cache/config/.
  */
-final readonly class CacheMinfy
+final readonly class CacheMinify
 {
     /**
      * Compiles all PHP array files in $configDir into a single minified PHP cache file.
@@ -52,9 +52,7 @@ final readonly class CacheMinfy
             }
         }
 
-        $exported = \var_export($compiled, true);
-        $compact = \preg_replace('/\s+/', ' ', $exported) ?? $exported;
-        $payload = "<?php\ndeclare(strict_types=1);\nreturn {$compact};\n";
+        $payload = self::withoutFormatting("<?php\ndeclare(strict_types=1);\nreturn " . \var_export($compiled, true) . ";\n");
 
         $tmpFile = $target . '.' . \bin2hex(\random_bytes(6)) . '.tmp';
         if (\file_put_contents($tmpFile, $payload, \LOCK_EX) === false) {
@@ -73,6 +71,19 @@ final readonly class CacheMinfy
         }
 
         return $target;
+    }
+
+    /**
+     * Shortens the spaces between the words of PHP code. Texts keep their spaces and line breaks.
+     */
+    private static function withoutFormatting(string $code): string
+    {
+        $compact = '';
+        foreach (\PhpToken::tokenize($code) as $token) {
+            $compact .= $token->is(\T_WHITESPACE) ? ' ' : $token->text;
+        }
+
+        return $compact;
     }
 
     private static function isExportable(mixed $value): bool

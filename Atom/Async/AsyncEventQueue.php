@@ -148,7 +148,7 @@ final class AsyncEventQueue
         );
 
         $deferredFuture->bindCallbacks(
-            awaiter: function (?Duration $timeout) use ($id, $stage, $deferredFuture): mixed {
+            awaiter: function (?Duration $timeout) use ($stage, $deferredFuture): mixed {
                 if (!$deferredFuture->isSettled()) {
                     if ($stage === AsyncQueueStage::BeforeResponse) {
                         $this->flushBeforeResponse($timeout);

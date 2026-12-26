@@ -311,7 +311,7 @@ class T4LOGTest extends TestCase
         // Test file name sanitization
         $input = 'test"file*name?.txt';
         $expected = 'test-file-name-.txt';
-        $result = $this->invokeProtected($t4log, 'santanizeFileName', [$input]);
+        $result = $this->invokeProtected($t4log, 'sanitizeFileName', [$input]);
         
         $this->assertEquals($expected, $result);
     }
@@ -325,7 +325,7 @@ class T4LOGTest extends TestCase
         
         // Test filtering file names
         $input = "test/file\\name:with*illegal<characters";
-        $result = $this->invokeProtected($t4log, 'filterFillName', [$input]);
+        $result = $this->invokeProtected($t4log, 'filterFileName', [$input]);
         
         $this->assertIsString($result);
     }
@@ -425,5 +425,21 @@ class T4LOGTest extends TestCase
         $stopScheme = 'Stop: {{message}}';
         $result2 = $t4log->setStopScheme($stopScheme);
         $this->assertInstanceOf(T4LOG::class, $result2);
+    }
+
+    public function testStopIsWrittenOnlyTogetherWithStart(): void
+    {
+        foreach ([false, true] as $isOn) {
+            $t4log = new T4LOG([
+                'logRootDir' => $this->logDir,
+                'logFileDevScheme' => 'lifecycle.t4log',
+                'autoLogStartStopConnection' => $isOn,
+            ]);
+            unset($t4log);
+
+            $file = $this->logDir . '/dev/lifecycle.t4log';
+            $content = \is_file($file) ? (string) \file_get_contents($file) : '';
+            self::assertSame([(int) $isOn, (int) $isOn], [\substr_count($content, '[START]'), \substr_count($content, '[STOP]')]);
+        }
     }
 }

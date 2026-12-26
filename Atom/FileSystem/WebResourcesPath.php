@@ -2,25 +2,45 @@
 
 declare(strict_types=1);
 
-namespace Atom\FileSytem;
+namespace Atom\FileSystem;
 
 use Stringable;
 
 /**
- * Generates filesystem paths to resources and compiled assets with instance isolation.
+ * Generates web URI paths to resources and compiled assets with instance isolation.
+ *
+ * @property-read string $resources
+ * @property-read string $resourcesCssDirPath
+ * @property-read string $resourcesCssRootDirPath
+ * @property-read string $resourcesJsDirPath
+ * @property-read string $resourcesJsRootDirPath
+ * @property-read string $assets
+ * @property-read string $assetsCssDirPath
+ * @property-read string $assetsCssRootMainPath
+ * @property-read string $assetsJsDirPath
+ * @property-read string $assetsJsRootMainPath
+ * @property-read string $css
+ * @property-read string $js
+ * @property-read string $font
+ * @property-read string $image
+ * @property-read string $movie
+ * @property-read string $sound
+ * @property-read string $svg
+ * @property-read string $path
+ * @property-read string $webManifest
  */
-final class ResourcesPath implements Stringable
+final class WebResourcesPath implements Stringable
 {
     private static string $pathSource = '';
-    private static string $resources = \DIRECTORY_SEPARATOR . 'resources' . \DIRECTORY_SEPARATOR;
-    private static string $assets = \DIRECTORY_SEPARATOR . 'storage' . \DIRECTORY_SEPARATOR . 'assets' . \DIRECTORY_SEPARATOR;
-    private static string $cssPath = 'css' . \DIRECTORY_SEPARATOR;
-    private static string $jsPath = 'js' . \DIRECTORY_SEPARATOR;
-    private static string $fontPath = 'font' . \DIRECTORY_SEPARATOR;
-    private static string $imagePath = 'image' . \DIRECTORY_SEPARATOR;
-    private static string $moviePath = 'movie' . \DIRECTORY_SEPARATOR;
-    private static string $soundPath = 'sound' . \DIRECTORY_SEPARATOR;
-    private static string $svgPath = 'svg' . \DIRECTORY_SEPARATOR;
+    private static string $resources = '/resources/';
+    private static string $assets = '/storage/assets/';
+    private static string $cssPath = 'css/';
+    private static string $jsPath = 'js/';
+    private static string $fontPath = 'font/';
+    private static string $imagePath = 'image/';
+    private static string $moviePath = 'movie/';
+    private static string $soundPath = 'sound/';
+    private static string $svgPath = 'svg/';
 
     private static string $resourcesCssDirPath = '';
     private static string $resourcesCssRootDirPath = '';
@@ -31,46 +51,45 @@ final class ResourcesPath implements Stringable
     private static string $assetsCssRootMainPath = '';
     private static string $assetsJsDirPath = '';
     private static string $assetsJsRootMainPath = '';
-    private static string $webManifest = 'manifest' . \DIRECTORY_SEPARATOR . 'manifest.json';
+    private static string $webManifest = 'manifest/manifest.json';
 
     /** @var array<string, string> */
     private array $resolved = [];
 
     /**
-     * @param array<string, mixed>|null $configShring
+     * @param array<string, mixed>|null $configShrink
      */
-    public function __construct(private readonly ?string $path = null, private readonly ?array $configShring = null)
+    public function __construct(private readonly ?string $path = null, private readonly ?array $configShrink = null)
     {
         if ($this->path === null) {
             return;
         }
 
-        $cfg = $this->configShring ?? [];
-        $ds = \DIRECTORY_SEPARATOR;
+        $cfg = $this->configShrink ?? [];
         $rootCssDir = (string) ($cfg['rootCssDirName'] ?? $cfg['rootCssDir'] ?? '');
         $rootJsDir = (string) ($cfg['rootJsDirName'] ?? $cfg['rootDir'] ?? '');
 
-        $baseRoot = \rtrim($this->path, '/\\');
-        self::$resources = $baseRoot . $ds . 'resources' . $ds;
-        self::$assets = $baseRoot . $ds . 'storage' . $ds . 'assets' . $ds;
-        self::$cssPath = 'css' . $ds;
-        self::$jsPath = 'js' . $ds;
-        self::$fontPath = 'font' . $ds;
-        self::$imagePath = 'image' . $ds;
-        self::$moviePath = 'movie' . $ds;
-        self::$soundPath = 'sound' . $ds;
-        self::$svgPath = 'svg' . $ds;
-        self::$webManifest = 'manifest' . $ds . 'manifest.json';
+        $baseUri = \rtrim($this->path, '/');
+        self::$resources = $baseUri . '/resources/';
+        self::$assets = $baseUri . '/storage/assets/';
+        self::$cssPath = 'css/';
+        self::$jsPath = 'js/';
+        self::$fontPath = 'font/';
+        self::$imagePath = 'image/';
+        self::$moviePath = 'movie/';
+        self::$soundPath = 'sound/';
+        self::$svgPath = 'svg/';
+        self::$webManifest = 'manifest/manifest.json';
 
         self::$resourcesCssDirPath = self::$resources . self::$cssPath;
-        self::$resourcesCssRootDirPath = self::$resourcesCssDirPath . $rootCssDir . $ds;
+        self::$resourcesCssRootDirPath = self::$resourcesCssDirPath . $rootCssDir . '/';
         self::$resourcesJsDirPath = self::$resources . self::$jsPath;
-        self::$resourcesJsRootDirPath = self::$resourcesJsDirPath . $rootJsDir . $ds;
+        self::$resourcesJsRootDirPath = self::$resourcesJsDirPath . $rootJsDir . '/';
 
         self::$assetsCssDirPath = self::$assets . self::$cssPath;
-        self::$assetsCssRootMainPath = self::$assetsCssDirPath . $rootCssDir . $ds;
+        self::$assetsCssRootMainPath = self::$assetsCssDirPath . $rootCssDir . '/';
         self::$assetsJsDirPath = self::$assets . self::$jsPath;
-        self::$assetsJsRootMainPath = self::$assetsJsDirPath . $rootJsDir . $ds;
+        self::$assetsJsRootMainPath = self::$assetsJsDirPath . $rootJsDir . '/';
 
         self::$webManifest = self::$assets . self::$webManifest;
 
@@ -152,6 +171,6 @@ final class ResourcesPath implements Stringable
             return $map[$pathName];
         }
 
-        throw new \TypeError(\sprintf('Unknown ResourcesPath property "%s".', $pathName));
+        throw new \TypeError(\sprintf('Unknown WebResourcesPath property "%s".', $pathName));
     }
 }

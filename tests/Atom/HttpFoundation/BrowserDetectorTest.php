@@ -114,7 +114,7 @@ final class BrowserDetectorTest extends TestCase
     {
         // Empty browscap -> not available
         ini_set('browscap', '');
-        // browscap setting cannot be changed via ini_set, it is protected at php level (alwys must retun true)
+        // browscap setting cannot be changed via ini_set, it is protected at php level (must always return true)
         $this->assertSame(function_exists('get_browser') && (bool)ini_get('browscap'), BrowserDetector::isGetBrowserAvailable());
 
         // Non-empty browscap -> available only if get_browser exists

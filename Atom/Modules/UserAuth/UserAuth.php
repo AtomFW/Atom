@@ -91,7 +91,7 @@ final class UserAuth implements AtomModuleInterface
             return;
         }
 
-        $userId = $app->session->get('user');
+        $userId = $app->session->peek('user');
         if ($userId === false || $userId === null || $userId === '') {
             return;
         }

@@ -43,6 +43,7 @@ final class McpServerTest extends TestCase
 
     protected function tearDown(): void
     {
+        Request::allowBearer(false);
         $ref = new ReflectionClass(Config::class);
         $fromProp = $ref->getProperty('from');
         $fromProp->setValue(null, []);
@@ -67,7 +68,7 @@ final class McpServerTest extends TestCase
     public function testMcpServerToolsResourcesRedactionPermissionsAndStdioTransport(): void
     {
         $redis = new InMemoryRedisAdapter(true);
-        $registry = new DataRegistry(['jakaśAplikacjia.core.version' => '5.0.0']);
+        $registry = new DataRegistry(['jakaśAplikacja.core.version' => '5.0.0']);
         $cluster = new AtomCluster([
             'clusterId' => 'mcp-cluster',
             'default' => 'redis',
@@ -94,6 +95,8 @@ final class McpServerTest extends TestCase
                 'allowClassInvocation' => false,
             ],
         ]))->bindServices($registry, $cluster, $oauth);
+
+        Request::allowBearer(true);
 
         // HTTP Authorization check: API key, OAuth 'mcp' Bearer token, and IP allowlist
         self::assertTrue($mcp->isClientAuthorized(Request::create(server: [
@@ -148,10 +151,10 @@ final class McpServerTest extends TestCase
             'jsonrpc' => '2.0',
             'id' => 4,
             'method' => 'tools/call',
-            'params' => ['name' => 'atom.data.set', 'arguments' => ['path' => 'jakaśAplikacjia.agent.ready', 'value' => 'tak']],
+            'params' => ['name' => 'atom.data.set', 'arguments' => ['path' => 'jakaśAplikacja.agent.ready', 'value' => 'tak']],
         ]);
         self::assertTrue($setCall['result']['structuredContent']['ok']);
-        self::assertSame('tak', $registry->get('jakaśAplikacjia.agent.ready'));
+        self::assertSame('tak', $registry->get('jakaśAplikacja.agent.ready'));
 
         $invokeCall = $mcpWritable->handleMessage([
             'jsonrpc' => '2.0',

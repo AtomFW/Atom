@@ -10,7 +10,7 @@ use Atom\Atom;
 use Atom\Component\WebPush\PushSubscriptionStore;
 use Atom\Component\WebPush\WebPushAdapter;
 use Atom\Controller;
-use Atom\FileSytem\BrowserUploadManager;
+use Atom\FileSystem\BrowserUploadManager;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\UserAuth\Middlewares\AuthMiddleware;

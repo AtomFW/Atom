@@ -7,19 +7,44 @@ namespace Atom\Security;
 use Atom\DataBase\AutoMapped;
 use Atom\DataBase\Database;
 use Atom\DateTime\DateTime;
+use Atom\Uuid\Enum\UuidNamespace;
+use Atom\Uuid\Uuid;
 use DateTimeInterface;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use InvalidArgumentException;
 use Psr\SimpleCache\CacheInterface;
 
 /**
  * Stateless repository for server metadata indexed by binary IPv4/IPv6 address with PSR-16 caching.
+ *
+ * With `$localAddress` it never asks the table: it knows only the server it runs on, describes it itself and keeps the
+ * description in the cache with the same keys as a row of the table.
  */
 final class ServerDataVariable
 {
     private const int CACHE_TTL_SECONDS = 86400;
 
+    /** Dictionary ids that are the defaults of the columns in `at0001_create_servers`. */
+    private const array DEFAULT_COLUMNS = [
+        'provider_id' => 123,
+        'environment_id' => 16,
+        'main_service_type_id' => 114,
+        'server_role_id' => 19,
+        'type_id' => 94,
+        'cpu_cores' => null,
+        'total_ram_mb' => null,
+        'total_disk_gb' => null,
+        'cpu_load' => null,
+        'used_ram_mb' => null,
+        'used_disk_gb' => null,
+        'description' => null,
+        'metadata' => null,
+    ];
+
     /**
      * @param list<string> $mutableColumns
+     * @param string|null $localAddress Address of this server when the table must not be asked, null to use the table
+     * @param int $localServerId Id given to this server when the table is not asked
      */
     public function __construct(
         private readonly Database $connection,
@@ -45,6 +70,8 @@ final class ServerDataVariable
             'last_online_at',
             'metadata',
         ],
+        private readonly ?string $localAddress = null,
+        private readonly int $localServerId = 1,
     ) {}
 
     /**
@@ -61,12 +88,35 @@ final class ServerDataVariable
             }
         }
 
-        $row = $this->fetchByIp($ip);
+        $row = $this->localAddress === null ? $this->fetchByIp($ip) : $this->describeLocal($ip);
         if ($row !== []) {
             $this->cache->set($cacheKey, $row, self::CACHE_TTL_SECONDS);
         }
 
         return $row;
+    }
+
+    /**
+     * Adds this server to the table and returns its row. Many processes may do it at the same time: the UUID made from
+     * the owner and the address lets only one of them add the row.
+     *
+     * @param string $owner Name that tells apart servers with the same address, for example the node of a cluster
+     * @return array<string, mixed> Empty when the table refused the server
+     */
+    public function register(string $ip, string $owner): array
+    {
+        if ($this->localAddress !== null) {
+            return $this->get($ip);
+        }
+
+        $row = $this->describeMachine($ip, $owner);
+        try {
+            $this->connection->insertRow($this->tableName, $row, [...$this->binaryTypes(), 'server_uuid' => 'binary']);
+        } catch (UniqueConstraintViolationException) {
+            // Another process has just added this server; its row is read below.
+        }
+
+        return $this->get($ip, true);
     }
 
     public function getValue(string $ip, string $key, mixed $default = null): mixed
@@ -80,6 +130,12 @@ final class ServerDataVariable
      */
     public function set(string $ip, array $data, bool $touchLastActive = true): array
     {
+        if ($this->localAddress !== null) {
+            $local = $this->get($ip);
+
+            return $local === [] ? [] : $this->cacheServerRow($ip, [...$local, ...$this->normalizePayload($data)]);
+        }
+
         $binaryIp = $this->ipToBinary($ip);
         $current = $this->fetchByBinaryIp($binaryIp);
         $payload = $this->normalizePayload($data);
@@ -139,6 +195,10 @@ final class ServerDataVariable
 
     public function touchLastActiveAt(string $ip): bool
     {
+        if ($this->localAddress !== null) {
+            return $this->set($ip, [$this->lastActiveAtColumn => $this->now()]) !== [];
+        }
+
         $binaryIp = $this->ipToBinary($ip);
         $affected = $this->updateRowByBinaryIp($binaryIp, [
             $this->lastActiveAtColumn => $this->now(),
@@ -150,6 +210,10 @@ final class ServerDataVariable
 
     public function touchLastUpdateAt(string $ip): bool
     {
+        if ($this->localAddress !== null) {
+            return $this->get($ip) !== [];
+        }
+
         $binaryIp = $this->ipToBinary($ip);
         $affected = $this->updateRowByBinaryIp($binaryIp, [
             $this->lastUpdateAtColumn => $this->now(),
@@ -161,6 +225,10 @@ final class ServerDataVariable
 
     public function exists(string $ip): bool
     {
+        if ($this->localAddress !== null) {
+            return $this->get($ip) !== [];
+        }
+
         return $this->connection->exists($this->tableName, [$this->ipBinaryColumn => $this->ipToBinary($ip)], $this->binaryTypes());
     }
 
@@ -205,6 +273,48 @@ final class ServerDataVariable
         }
 
         return $ip;
+    }
+
+    /**
+     * @return array<string, mixed> Empty for every address other than the address of this server
+     */
+    private function describeLocal(string $ip): array
+    {
+        if ($this->localAddress === null || $this->ipToBinary($ip) !== $this->ipToBinary($this->localAddress)) {
+            return [];
+        }
+
+        $row = [
+            'id' => $this->localServerId,
+            ...$this->describeMachine($ip, (string) \gethostname()),
+            ...self::DEFAULT_COLUMNS,
+        ];
+
+        return $this->normalizeFetchedRow($this->mapDataValues($row), $this->ipToBinary($ip));
+    }
+
+    /**
+     * Columns that have no default value in the table, read from the machine PHP runs on.
+     *
+     * @return array<string, mixed>
+     */
+    private function describeMachine(string $ip, string $owner): array
+    {
+        $now = $this->now();
+
+        return [
+            'server_uuid' => Uuid::v5(UuidNamespace::Oid, 'atom-server|' . $owner . '|' . \bin2hex($this->ipToBinary($ip)))->toBinary(),
+            'hostname' => \mb_substr((string) \gethostname() ?: 'localhost', 0, 255),
+            'os_name' => \mb_substr(\php_uname('s'), 0, 100),
+            'os_version' => \mb_substr(\php_uname('r'), 0, 25),
+            $this->ipBinaryColumn => $this->ipToBinary($ip),
+            'location_id' => 0,
+            'is_active' => 1,
+            'user_id' => 0,
+            $this->lastActiveAtColumn => $now,
+            $this->lastUpdateAtColumn => $now,
+            'added_at' => $now,
+        ];
     }
 
     /**
@@ -381,7 +491,10 @@ final class ServerDataVariable
 
     private function getCacheKey(string $ip): string
     {
-        return 'server_' . \bin2hex($this->ipToBinary($ip));
+        // Own prefix, so data made without the table is not taken for a checked row after the table is turned on again.
+        $prefix = $this->localAddress === null ? 'server_' : 'server_local_' . $this->localServerId . '_';
+
+        return $prefix . \bin2hex($this->ipToBinary($ip));
     }
 
     /**

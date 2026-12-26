@@ -90,6 +90,8 @@ return [
         /**
          * Automatically hydrate `$app->user` from incoming HTTP `Authorization: Bearer <token>` requests.
          *
+         * Works only with `APP_SECURITY_ALLOW_BEARER=true`.
+         *
          * @var bool
          */
         'hydrateBearerOnRequest' => (bool) env('OAUTH_HYDRATE_BEARER', true),

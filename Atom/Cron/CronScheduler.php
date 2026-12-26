@@ -63,6 +63,11 @@ final class CronScheduler
     private array $callableRegistry = [];
 
     /**
+     * Whether `Atom::$app` (database, log, cache) is created before the first task that runs a class.
+     */
+    private bool $startApplication = false;
+
+    /**
      * Handlers named by the code of this process, so they need no further check.
      *
      * @var array<string, true>
@@ -177,6 +182,8 @@ final class CronScheduler
         $logger = new T4LOG(['logRootDir' => $logDir, 'captureGlobalErrors' => true]);
 
         $scheduler = self::fromConfig(logger: $logger, projectRoot: $rootPath);
+        $scheduler->startApplication = true;
+
         return $scheduler->runDue($nowEpoch);
     }
 
@@ -410,6 +417,10 @@ final class CronScheduler
             }
         }
 
+        if (\array_any([...$dueAsyncTasks, ...$dueSyncTasks], $this->needsApplication(...))) {
+            $this->startApplication();
+        }
+
         $executed = [];
         $failed = [];
 
@@ -452,6 +463,31 @@ final class CronScheduler
             failedTasks: $failed,
             dueReasons: $dueReasons,
         );
+    }
+
+    private function needsApplication(CronTaskRecord $task): bool
+    {
+        return !isset($this->callableRegistry[$task->handler])
+            && !isset($this->callableRegistry[$task->name])
+            && !\str_starts_with($task->handler, 'cli:');
+    }
+
+    /**
+     * Gives the tasks the same `Atom::$app` that controllers have. A task that does not use it still runs when the
+     * application cannot start.
+     */
+    private function startApplication(): void
+    {
+        if (!$this->startApplication || isset(Atom::$app) || $this->projectRoot === null) {
+            return;
+        }
+
+        $this->startApplication = false;
+        try {
+            new Atom($this->projectRoot);
+        } catch (Throwable $e) {
+            $this->logger?->captureThrowable($e, 'cron_scheduler', ['stage' => 'application_start']);
+        }
     }
 
     /**

@@ -1,6 +1,6 @@
 {
     "name": "timonix/atom",
-    "description": "Atom is simple, izi use mini php dev framework",
+    "description": "Atom is a simple, easy to use mini PHP framework",
     "type": "project",
     "license": "MIT",
     "authors": [

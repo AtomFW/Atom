@@ -75,7 +75,8 @@ These protections work without any configuration. The variables in brackets chan
 
 | Protection | Behaviour |
 |---|---|
-| Forms (CSRF) | `POST`, `PUT`, `PATCH` and `DELETE` requests from pages of other sites get 403. `Form::begin()` adds the token; in hand-written forms use `Form::csrfField()`. Requests with a Bearer token, an API key or no session cookie are not affected. Sites and paths that must be open, such as a payment return page: `APP_SECURITY_CSRF_TRUSTED_ORIGINS`, `APP_SECURITY_CSRF_EXCEPT` |
+| Bearer tokens | Requests with an `Authorization: Bearer` header get 403. OAuth tokens and Bearer keys of ATPI and MCP work only after `APP_SECURITY_ALLOW_BEARER=true`; `X-API-Key` and Basic credentials do not need it |
+| Forms (CSRF) | `POST`, `PUT`, `PATCH` and `DELETE` requests from pages of other sites get 403. `Form::begin()` adds the token; in hand-written forms use `Form::csrfField()`. Requests with an allowed Bearer token, an API key or no session cookie are not affected. Sites and paths that must be open, such as a payment return page: `APP_SECURITY_CSRF_TRUSTED_ORIGINS`, `APP_SECURITY_CSRF_EXCEPT` |
 | Model fields | A form can fill only the fields listed in `form()` or `rules()` of a database model. Set roles and statuses in code |
 | Signing in | 5 failed attempts per account and address, 20 per address, 50 per account in 15 minutes (`AUTH_LOCKOUT_*`) |
 | Request limit | 120 requests per minute per address, also with a token (`APP_RATE_LIMITER_*`) |
@@ -90,6 +91,42 @@ Behind a reverse proxy or a CDN, set `APP_TRUSTED_PROXIES`. Without it Atom sees
 the address of the visitor, so all visitors share one request limit.
 
 Limits and used signatures are kept in `runtime/state`, separately on every server. PHP must be able to write there.
+
+## Routes
+
+- `{name}` in a route matches letters, digits, `_` and `-`, so also a UUID or a name such as `new-offer`. Give a pattern to accept less: `{id:\d+}`.
+- A known address with another method gets 405 with the `Allow` header; 404 means that the address does not exist.
+- `HEAD` is answered by the `GET` route: the same status and headers, without the content.
+
+Levels in the log are own levels of Atom (`T4LOG::PRIORITY_*`: `EMERG` 0, `ALERT` 1, `CRIT` 2, `ERR` 3, `WARNING` 4, `NOTICE` 5, `INFO` 6, `DEBUG` 7, `DEV` 44), the same on every system. Do not pass `LOG_ERR` or `E_WARNING` of PHP to the logger: their numbers mean something else. `log()` also accepts names, such as `error` or `dev`; an unknown level is written as `NOTICE`.
+
+Answers 4xx are written to the log as `NOTICE` (exceptions of Atom) or `WARNING` (other exceptions), and 5xx as `ERR` or `CRIT`.
+
+## Own Configuration Files
+
+Files from `config/` are read when their names are registered before the application starts:
+
+```php
+Config::register('shop');          // config/shop.php
+$app = new Atom(dirname(__DIR__));
+config('shop.currency.code');
+```
+
+With `CACHE_DRIVER=redis`, `$app->cache()` uses Redis. When Redis does not answer, files are used and the log gets a warning.
+
+## Table `servers`
+
+At startup Atom looks for its own server in the table `servers`, by the address of the server.
+
+| Situation | What happens |
+| --- | --- |
+| The server is in the table | Its row is used. |
+| The server is missing | A `CRIT` entry in the log and the application stops. |
+| It is missing and `CLUSTER_ON=true` | Atom checks that the keys of the cluster are set, then adds the server. |
+| It is missing and `APP_SERVERS_AUTO_REGISTER=true` | Atom adds the server. |
+| `APP_SERVERS_TABLE=false` | The table is never asked. Atom describes the server itself and keeps that in its cache, with the same keys as a row. |
+
+Without the table, saved connections and events use the id from `APP_SERVER_ID` (default 1, the row created by the migrations).
 
 ## Databases
 
@@ -189,8 +226,9 @@ php atom.php
 php atom.php version
 php atom.php about
 
-# Automatically scan and minify CSS and JS assets with progress bar
+# Minify CSS and JS assets into storage/assets (the folders stay), or join them into one file
 php atom.php minify
+php atom.php minify --single
 
 # Manage modules and module migrations (up & downgrade)
 php atom.php module:list
@@ -206,7 +244,7 @@ php atom.php migrate:down
 php atom.php env:validate
 php atom.php env:validate CACHE_DRIVER
 
-# Start the Swoole / OpenSwoole HTTP worker and inspect the runtime
+# Start the Swoole / OpenSwoole HTTP worker with the routes from public/index.php, and inspect the runtime
 php atom.php serve
 php atom.php runtime:status
 

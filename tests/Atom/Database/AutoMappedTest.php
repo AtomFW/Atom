@@ -16,8 +16,7 @@ class AutoMappedTest extends TestCase
     protected function setUp(): void
     {
         // Mock the Atom application instance
-        $this->mockAtom = $this->createMock(\Atom\Atom::class);
-        \Atom\Atom::$app = $this->mockAtom;
+        \Atom\Atom::$app = $this->createStub(\Atom\Atom::class);
     }
 
 
@@ -214,7 +213,7 @@ class AutoMappedTest extends TestCase
         $datetime = new \Atom\DateTime\DateTime();
         $datetime::setMacro();
         
-        $this->mockAtom->datetime = $datetime;
+        \Atom\Atom::$app->datetime = $datetime;
             
         $result = AutoMapped::mapValueFromDB('12:00:00', 'time');
         // ATOM_TIME is a process-wide constant: whichever test boots the framework first defines its format.

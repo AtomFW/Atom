@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Log;
 
+use Atom\AllowedValue\AllowedValues;
 use Atom\DataBase\AutoMapped;
 use Atom\DataBase\Database;
 use Atom\DateTime\DateTime;
@@ -92,15 +93,18 @@ final readonly class LogEvent
     }
 
     /**
+     * The event type, severity and actor are names from the table `allowed_values` (lists `system_events.*`), for example
+     * `add('server', 'server_reload', 'info', 'admin', 'Reloaded by hand')`, or their numbers.
+     *
      * @param array<string, mixed>|null $newValues
      * @param array<string, mixed>|null $oldValues
      * @param array<string, mixed>|null $metadata
      */
     public function add(
         string $entityType,
-        int $eventTypeId,
-        int $severityId,
-        int $actorTypeId,
+        int|string $eventTypeId,
+        int|string $severityId,
+        int|string $actorTypeId,
         string $description,
         ?string $actorName = null,
         ?int $entityId = null,
@@ -141,9 +145,9 @@ final readonly class LogEvent
         try {
             $normalizeData = $this->dataStructure(
                 $entityType,
-                $eventTypeId,
-                $severityId,
-                $actorTypeId,
+                $this->idOf('event_type_id', $eventTypeId),
+                $this->idOf('severity_id', $severityId),
+                $this->idOf('actor_type_id', $actorTypeId),
                 $description,
                 $actorName,
                 $entityId,
@@ -188,9 +192,9 @@ final readonly class LogEvent
      */
     private function writeEventToLogger(
         string $entityType,
-        int $eventTypeId,
-        int $severityId,
-        int $actorTypeId,
+        int|string $eventTypeId,
+        int|string $severityId,
+        int|string $actorTypeId,
         string $description,
         ?string $actorName,
         ?int $entityId,
@@ -214,11 +218,11 @@ final readonly class LogEvent
             'metadata' => self::redactArray($metadata),
         ];
 
-        // Ids of `allowed_values` for `system_events.severity_id`; 38 is `security`.
+        // Without a database the names cannot be read, so the numbers of `at0012_insert_allowed_values` are written here.
         match ($severityId) {
-            35, 38 => $this->log->warning($description, $context),
-            36 => $this->log->error($description, $context),
-            37 => $this->log->critical($description, $context),
+            'warning', 'security', 35, 38 => $this->log->warning($description, $context),
+            'error', 36 => $this->log->error($description, $context),
+            'critical', 37 => $this->log->critical($description, $context),
             default => $this->log->info($description, $context),
         };
     }
@@ -265,9 +269,24 @@ final readonly class LogEvent
         }
     }
 
-    private function assertId(?int $number, string $eventName): void
+    /**
+     * @param string $column List `system_events.<column>`
+     */
+    private function idOf(string $column, int|string $value): int
     {
-        if ($number !== null && $number <= 0) {
+        if (\is_int($value)) {
+            return $value;
+        }
+        if ($this->cache === null) {
+            throw new InvalidArgumentException("The name \"{$value}\" cannot be used, because this log does not know the table allowed_values.");
+        }
+
+        return new AllowedValues($this->cache)->list("system_events.{$column}")->id($value);
+    }
+
+    private function assertId(int|string|null $number, string $eventName): void
+    {
+        if ($number !== null && ($number === '' || (\is_int($number) && $number <= 0))) {
             throw new InvalidArgumentException("Event ({$eventName}) ID must be greater than zero.");
         }
     }
@@ -336,9 +355,9 @@ final readonly class LogEvent
      */
     private function verifyData(
         string $entityType,
-        int $eventTypeId,
-        int $severityId,
-        int $actorTypeId,
+        int|string $eventTypeId,
+        int|string $severityId,
+        int|string $actorTypeId,
         string $description,
         ?string $actorName = null,
         ?int $entityId = null,

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Atom\DataBase;
 
+use Atom\AllowedValue\AllowedList;
+use Atom\AllowedValue\AllowedValueException;
 use Atom\Atom;
 use Atom\Filter\TypeCaster;
 use Atom\Model;
@@ -135,7 +137,12 @@ abstract class DbModel extends Model
      */
     public static function insertBatch(array $rows, int $chunkSize = 500): int
     {
-        return self::requireDatabase()->insertBatch(static::tableName(), $rows, $chunkSize);
+        $db = self::requireDatabase();
+        foreach ($rows as $row) {
+            self::assertAllowed($row);
+        }
+
+        return $db->insertBatch(static::tableName(), $rows, $chunkSize);
     }
 
     /**
@@ -147,11 +154,10 @@ abstract class DbModel extends Model
     public static function updateWhere(array $data, array $where): int
     {
         $db = self::requireDatabase();
-        return $db->updateRows(
-            static::tableName(),
-            self::mapCriteriaColumns($db, $data),
-            self::mapCriteriaColumns($db, $where),
-        );
+        $row = self::mapCriteriaColumns($db, $data);
+        self::assertAllowed($row);
+
+        return $db->updateRows(static::tableName(), $row, self::mapCriteriaColumns($db, $where));
     }
 
     /**
@@ -202,12 +208,54 @@ abstract class DbModel extends Model
     }
 
     /**
+     * Names the lists from the table `allowed_values` for columns that do not have their own one, for example
+     * `['approver_status_id' => 'users.status_id']`. The list `orders.status_id` is found without it.
+     *
+     * @return array<string, string> Property or column => list
+     */
+    public static function allowedLists(): array
+    {
+        return [];
+    }
+
+    /**
+     * Values given by name to a new record whose property is null, for example `['statusId' => 'active']`.
+     *
+     * @return array<string, string> Property => name of the value
+     */
+    public static function allowedDefaults(): array
+    {
+        return [];
+    }
+
+    #[\Override]
+    public function allowedList(string $attribute): ?AllowedList
+    {
+        if (!isset(Atom::$app) || Atom::$app->allowedValues === null || Atom::$app->db === null) {
+            return null;
+        }
+        $db = Atom::$app->db;
+        $attributes = $db->resolveKeys(static::attributes());
+        $column = $db->propertyToColumnName([$attribute => $attributes[$attribute] ?? $attribute])[$attribute] ?? $attribute;
+
+        return self::listsOfColumns()[$column] ?? null;
+    }
+
+    /**
      * Inserts the current model instance into the database using non-destructive type extraction.
+     *
+     * @throws AllowedValueException When a value is not on the list of its column
      */
     public function save(): bool
     {
         $db = self::requireDatabase();
+        foreach (static::allowedDefaults() as $property => $name) {
+            $this->{$property} ??= ($this->allowedList($property)
+                ?? throw new LogicException(static::class . "::allowedDefaults() names \"{$property}\", which has no list in the table allowed_values."))
+                ->id($name);
+        }
         $row = $this->rowForDatabase($db);
+        self::assertAllowed($row);
         $id = self::measured('insert', static fn(): int|string => $db->insertRow(static::tableName(), $row));
         $this->rememberId($id);
 
@@ -260,10 +308,57 @@ abstract class DbModel extends Model
             $row = array_intersect_key($row, $columns);
         }
         $row = array_diff_key($row, $criteria);
+        self::assertAllowed($row, $criteria);
 
         return $row === []
             ? 0
             : self::measured('update', static fn(): int => $db->updateRows(static::tableName(), $row, $criteria));
+    }
+
+    /**
+     * Refuses a value that is not on the list of its column. Null is left to the database.
+     *
+     * @param array<string, mixed> $row Column => value
+     * @param array<string, mixed>|null $criteria Finds the changed record, which may keep a value that was switched off
+     */
+    private static function assertAllowed(array $row, ?array $criteria = null): void
+    {
+        if (!isset(Atom::$app) || Atom::$app->allowedValues?->checksModels !== true) {
+            return;
+        }
+
+        foreach (array_intersect_key(self::listsOfColumns(), $row) as $column => $list) {
+            $value = $row[$column];
+            if ($value === null) {
+                continue;
+            }
+            $found = \is_int($value) || \is_string($value) ? $list->find($value) : null;
+            if ($found?->isActive === true) {
+                continue;
+            }
+            $isKept = $found !== null && $criteria !== null
+                && (string) self::requireDatabase()->fetchValue(static::tableName(), $column, $criteria) === (string) $value;
+            if (!$isKept) {
+                throw $list->unknown(\is_scalar($value) ? (string) $value : \get_debug_type($value));
+            }
+        }
+    }
+
+    /**
+     * @return array<string, AllowedList> Column => list
+     */
+    private static function listsOfColumns(): array
+    {
+        $allowed = Atom::$app->allowedValues;
+        if ($allowed === null) {
+            return [];
+        }
+        $lists = $allowed->ofTable(static::tableName());
+        foreach (self::mapCriteriaColumns(self::requireDatabase(), static::allowedLists()) as $column => $name) {
+            $lists[$column] = $allowed->list($name);
+        }
+
+        return $lists;
     }
 
     /**

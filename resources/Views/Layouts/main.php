@@ -6,7 +6,7 @@ use Atom\Form\Form;
 
 ?>
 <!doctype html>
-<html lang="pl">
+<html lang="<?php echo InputFilter::escapeHtml(Atom::$app->translator?->locale() ?? 'pl') ?>">
 
 <head>
     <!-- Required meta tags -->
@@ -18,6 +18,7 @@ use Atom\Form\Form;
     <script src="https://code.jquery.com/jquery-3.5.1.slim.min.js" integrity="sha384-DfXdz2htPH0lsSSs5nCTpuj/zy4C+OGpamoFVy38MVBnE+IbbVYUew+OrCXaRkfj" crossorigin="anonymous"></script>
     <script src="https://timonix.pl/files/js/timonix_styles_rezult.js"></script>
     <title><?php echo InputFilter::escapeHtml($this->title) ?></title>
+    <?php echo Atom::$app->translator?->headTags() ?>
 </head>
 
 <body>

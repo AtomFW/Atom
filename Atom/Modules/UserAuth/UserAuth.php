@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Atom\Modules\UserAuth;
 
 use Atom\Atom;
+use Atom\HttpFoundation\Request;
+use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Terminal\Terminal;
 use Override;
@@ -78,6 +80,10 @@ final class UserAuth implements AtomModuleInterface
             return;
         }
 
+        if (\filter_var(PasswordConfirmation::config()['route'] ?? false, \FILTER_VALIDATE_BOOL)) {
+            $app->router->post('/_atom/confirm-password', self::confirmPassword(...), ['public' => true]);
+        }
+
         $app->resolveUserWith($this->hydrateSessionUser(...));
         $this->hydrateSessionUser($app);
     }
@@ -104,6 +110,20 @@ final class UserAuth implements AtomModuleInterface
         $key = $userClass::primaryKey();
         $foundUser = $userClass::findOne([$key => $userId]);
         $app->user = $foundUser instanceof UserModel && $foundUser->isAllowedToSignIn() ? $foundUser : null;
+    }
+
+    /**
+     * Answers with `{"confirmed": true}`, or with the status 422 when the password is wrong.
+     *
+     * @return array{confirmed: bool}
+     */
+    private static function confirmPassword(Request $request, Response $response): array
+    {
+        $password = $request->input('password');
+        $isCorrect = PasswordConfirmation::forApplication(Atom::$app)->confirm(\is_string($password) ? $password : '');
+        $response->statusCode($isCorrect ? 200 : 422);
+
+        return ['confirmed' => $isCorrect];
     }
 
     /**

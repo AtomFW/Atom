@@ -234,6 +234,17 @@ final class Terminal
         return $clone;
     }
 
+    /**
+     * Database of the application for commands of modules. It also loads the configuration.
+     *
+     * @throws RuntimeException When the application works without a database
+     */
+    public function database(): Database
+    {
+        return $this->resolveCliDatabaseContext()['db']
+            ?? throw new RuntimeException('This command needs a database, but the application works without one.');
+    }
+
     public function withTablePrefix(?string $tablePrefix): self
     {
         $clone = clone $this;
@@ -473,7 +484,7 @@ final class Terminal
         }
 
         if ($cmd === 'config:show') {
-            $configs = ['app', 'async', 'atpi', 'auth', 'cache', 'cluster', 'cron', 'database', 'exchange', 'filesystem', 'http', 'inspector', 'logger', 'mail', 'mcp', 'modul', 'oauth', 'profiler', 'session', 'uid', 'updater'];
+            $configs = ['app', 'async', 'atpi', 'auth', 'cache', 'cluster', 'cron', 'database', 'exchange', 'filesystem', 'http', 'inspector', 'logger', 'mail', 'mcp', 'modul', 'oauth', 'permission', 'profiler', 'quick', 'session', 'translation', 'uid', 'updater'];
             return array_values(array_filter(
                 $configs,
                 static fn(string $c): bool => $argPrefix === '' || str_starts_with($c, $argPrefix),
@@ -991,6 +1002,8 @@ BASH,
 
         $this->bindCommand('openswoole:start', fn(array $args): int => ($this->commands['serve'])($args, $this), 'Alias for serve (OpenSwoole HTTP worker)');
         $this->bindCommand('swoole:start', fn(array $args): int => ($this->commands['serve'])($args, $this), 'Alias for serve (Swoole HTTP worker)');
+
+        $this->bindCommand('route:review', fn(array $args): int => new RouteReview($this->projectRoot)->run($this, $args), 'Find routes that need no permission (`route:review [--all]`)');
 
         $this->bindCommand('call', fn(array $args): int => $this->handleCallCommand($args), 'Invoke any Atom\* class method (`call Class::method [arg1] [arg2] [--ctor=json]`)');
         $this->bindCommand('classes', fn(array $args): int => $this->handleClassesCommand($args), 'List discoverable Atom\* classes or inspect public methods of a class');

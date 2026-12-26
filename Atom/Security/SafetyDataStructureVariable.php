@@ -6,12 +6,17 @@ namespace Atom\Security;
 
 use Atom\Component\Cache\CacheWrapper;
 use Atom\DataBase\Database;
+use Closure;
+use Doctrine\DBAL\Exception\TableNotFoundException;
 use SortDirection;
 use Time\Duration;
+use WeakMap;
 
 /**
- * High-performance lookup repository for `allowed_values` with bounded in-memory cache,
- * external PSR-16 cache support, and native PHP 8.6 `\SortDirection` & `\Time\Duration` integration.
+ * Low-level queries over the rows of `allowed_values` that are switched on. In applications use
+ * `allowed('users.status_id')` (`Atom\AllowedValue\AllowedValues`), which knows the lists and their names.
+ *
+ * Rows are remembered in the process and in the shared cache, each for up to `$cacheTtl` seconds.
  */
 final class SafetyDataStructureVariable
 {
@@ -21,14 +26,11 @@ final class SafetyDataStructureVariable
     private ?CacheWrapper $cache;
     private int $cacheTtl;
     private string $cachePrefix;
-    private string $connectionKey;
 
-    /**
-     * Bounded static store: [connectionKey][scope] => list<array<string, mixed>>
-     *
-     * @var array<string, array<string, list<array<string, mixed>>>>
-     */
-    private static array $memoryStore = [];
+    /** @var WeakMap<Database, array{rows: list<array<string, mixed>>, at: int, revision: int, scopes: array<string, list<array<string, mixed>>>}>|null */
+    private static ?WeakMap $memory = null;
+
+    private static int $lastRevision = 0;
 
     public function __construct(
         Database $database,
@@ -40,7 +42,6 @@ final class SafetyDataStructureVariable
         $this->cache = $cache;
         $this->cacheTtl = $cacheTtl instanceof Duration ? \max(0, $cacheTtl->seconds) : \max(0, $cacheTtl);
         $this->cachePrefix = $cachePrefix;
-        $this->connectionKey = 'prod';
     }
 
     /**
@@ -59,16 +60,30 @@ final class SafetyDataStructureVariable
         }
     }
 
-    public function clearCache(?string $tableNameValue = null): void
+    public function clearCache(): void
     {
-        if ($tableNameValue === null) {
-            unset(self::$memoryStore[$this->connectionKey]);
-            $this->cache?->delete($this->cacheKey('all'));
-            return;
+        if (self::$memory !== null) {
+            unset(self::$memory[$this->database]);
         }
+        $this->cache?->delete($this->cacheKey());
+    }
 
-        unset(self::$memoryStore[$this->connectionKey][$tableNameValue]);
-        $this->cache?->delete($this->cacheKey($tableNameValue));
+    /**
+     * All rows of the table, also the ones that are switched off.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function rows(): array
+    {
+        return $this->remembered()['rows'];
+    }
+
+    /**
+     * Changes whenever the rows are read again.
+     */
+    public function revision(): int
+    {
+        return $this->remembered()['revision'];
     }
 
     public function refresh(): void
@@ -410,23 +425,7 @@ final class SafetyDataStructureVariable
      */
     private function getAllRows(): array
     {
-        if (isset(self::$memoryStore[$this->connectionKey]['__all__'])) {
-            return self::$memoryStore[$this->connectionKey]['__all__'];
-        }
-
-        if ($this->cache !== null) {
-            $cached = $this->cache->get($this->cacheKey('all'));
-            if (\is_array($cached)) {
-                $this->putMemoryScope('__all__', $cached);
-                return $cached;
-            }
-        }
-
-        $rows = $this->loadAllRowsFromDatabase();
-        $this->putMemoryScope('__all__', $rows);
-        $this->cache?->set($this->cacheKey('all'), $rows, $this->cacheTtl);
-
-        return $rows;
+        return $this->scope('*', static fn(array $row): bool => (int) ($row['is_active'] ?? 1) === 1);
     }
 
     /**
@@ -434,51 +433,75 @@ final class SafetyDataStructureVariable
      */
     private function getRowsByTableNameValue(string $tableNameValue): array
     {
-        if (isset(self::$memoryStore[$this->connectionKey][$tableNameValue])) {
-            return self::$memoryStore[$this->connectionKey][$tableNameValue];
+        return $this->scope($tableNameValue, static fn(array $row): bool => (int) ($row['is_active'] ?? 1) === 1
+            && (string) ($row['table_name'] ?? '') === $tableNameValue);
+    }
+
+    /**
+     * @param Closure(array<string, mixed>): bool $belongs
+     * @return list<array<string, mixed>>
+     */
+    private function scope(string $name, Closure $belongs): array
+    {
+        $known = $this->remembered();
+        if (isset($known['scopes'][$name])) {
+            return $known['scopes'][$name];
         }
 
-        $rows = \array_values(\array_filter(
-            $this->getAllRows(),
-            static fn(array $row): bool => (string) ($row['table_name'] ?? '') === $tableNameValue
-        ));
-
-        $this->putMemoryScope($tableNameValue, $rows);
-        $this->cache?->set($this->cacheKey($tableNameValue), $rows, $this->cacheTtl);
+        $rows = \array_values(\array_filter($known['rows'], $belongs));
+        if (\count($known['scopes']) < self::MAX_MEMORY_SCOPES) {
+            $known['scopes'][$name] = $rows;
+            self::$memory[$this->database] = $known;
+        }
 
         return $rows;
     }
 
     /**
-     * @param list<array<string, mixed>> $rows
+     * @return array{rows: list<array<string, mixed>>, at: int, revision: int, scopes: array<string, list<array<string, mixed>>>}
      */
-    private function putMemoryScope(string $scope, array $rows): void
+    private function remembered(): array
     {
-        if (!isset(self::$memoryStore[$this->connectionKey])) {
-            self::$memoryStore[$this->connectionKey] = [];
+        self::$memory ??= new WeakMap();
+        $known = self::$memory[$this->database] ?? null;
+        if ($known !== null && \time() - $known['at'] <= $this->cacheTtl) {
+            return $known;
         }
 
-        if (\count(self::$memoryStore[$this->connectionKey]) >= self::MAX_MEMORY_SCOPES) {
-            $oldest = \array_key_first(self::$memoryStore[$this->connectionKey]);
-            if ($oldest !== '__all__') {
-                unset(self::$memoryStore[$this->connectionKey][$oldest]);
-            }
-        }
-
-        self::$memoryStore[$this->connectionKey][$scope] = $rows;
+        return self::$memory[$this->database] = [
+            'rows' => $this->load(),
+            'at' => \time(),
+            'revision' => ++self::$lastRevision,
+            'scopes' => [],
+        ];
     }
 
     /**
      * @return list<array<string, mixed>>
      */
-    private function loadAllRowsFromDatabase(): array
+    private function load(): array
     {
-        return $this->database->fetchRows('allowed_values', ['is_active' => 1], limit: 0);
+        $cached = $this->cacheTtl > 0 ? $this->cache?->get($this->cacheKey()) : null;
+        if (\is_array($cached)) {
+            return $cached;
+        }
+
+        try {
+            $rows = $this->database->fetchRows('allowed_values', limit: 0);
+        } catch (TableNotFoundException) {
+            // A database without the tables of the core has no lists; it is asked again when they may already be there.
+            return [];
+        }
+        if ($this->cacheTtl > 0) {
+            $this->cache?->set($this->cacheKey(), $rows, $this->cacheTtl);
+        }
+
+        return $rows;
     }
 
-    private function cacheKey(string $scope): string
+    private function cacheKey(): string
     {
-        return $this->cachePrefix . '_' . $this->connectionKey . '_' . $scope;
+        return $this->cachePrefix . '_' . $this->database->getPrefix() . 'allowed_values_rows';
     }
 
     /**

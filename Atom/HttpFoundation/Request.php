@@ -22,6 +22,8 @@ class Request
     /** @var list<string> Addresses and CIDR ranges of the reverse proxies whose `X-Forwarded-*` headers are believed */
     private static array $trustedProxies = [];
 
+    private ?string $sentPath = null;
+
     /** Whether `Authorization: Bearer` tokens may be used; set from `APP_SECURITY_ALLOW_BEARER` when Atom starts */
     private static bool $bearerAllowed = false;
 
@@ -48,7 +50,7 @@ class Request
     public function __construct(
         private readonly ?array $query = null,
         private readonly ?array $post = null,
-        private readonly ?array $server = null,
+        private ?array $server = null,
         private readonly ?array $cookies = null,
         private readonly ?string $rawBody = null,
         private readonly array $rawFields = ['password', 'passwordConfirm', 'currentPassword', 'token', 'secret'],
@@ -173,6 +175,25 @@ class Request
     public function getPath(): string
     {
         return $this->getUrl();
+    }
+
+    /**
+     * Uses another path from now on, for example without the language at its beginning. The query stays.
+     */
+    public function replacePath(string $path): void
+    {
+        $this->sentPath ??= $this->getUrl();
+        $server = $this->server ?? $_SERVER;
+        $query = \strstr((string) ($server['REQUEST_URI'] ?? ''), '?');
+        $this->server = [...$server, 'REQUEST_URI' => $path . ($query === false ? '' : $query)];
+    }
+
+    /**
+     * The path as it came, also after `replacePath()`.
+     */
+    public function getSentPath(): string
+    {
+        return $this->sentPath ?? $this->getUrl();
     }
 
     public function getQueryString(): string

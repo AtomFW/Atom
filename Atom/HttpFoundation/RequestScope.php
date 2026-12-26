@@ -36,6 +36,12 @@ final class RequestScope
     public string $headTag = '';
     public string $scheme = '';
 
+    /** Language of the visitor, recognized by the module Translation on first use. */
+    public ?string $locale = null;
+
+    /** @var list<string>|null What the key or the token of the request may be used for; null after signing in */
+    public ?array $permissionLimit = null;
+
     /** Number of the request, the same in every entry of the log and in the `X-Request-ID` header of ATPI. */
     public string $requestId = '';
 

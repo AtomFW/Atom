@@ -529,6 +529,13 @@ final class OAuth implements AtomModuleInterface
         }
 
         if ($resolvedUser instanceof UserModel) {
+            if (!$resolvedUser->isAllowedToSignIn()) {
+                return null;
+            }
+            $userAuth = \is_array($this->config['userAuth'] ?? null) ? $this->config['userAuth'] : [];
+            $scopes = \array_map(\strval(...), \array_values((array) ($claims['scopes'] ?? [])));
+            $isWhole = \in_array('*', $scopes, true) || !($userAuth['permissionsFromScopes'] ?? true);
+            $targetApp->permissionLimit = $isWhole ? ['*'] : $scopes;
             // Only for this request. A session would let the visitor stay signed in after the token expires or is revoked.
             $targetApp->user = $resolvedUser;
         }

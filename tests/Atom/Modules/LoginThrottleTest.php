@@ -9,9 +9,14 @@ use Atom\Modules\UserAuth\LoginThrottle;
 use Atom\Modules\UserAuth\UserAuth;
 use Atom\Security\SharedCounter;
 use PHPUnit\Framework\TestCase;
+use Tests\Atom\Database\TestDatabases;
+use Tests\Atom\Kernel\TestApplication;
 
 final class LoginThrottleTest extends TestCase
 {
+    use TestApplication;
+    use TestDatabases;
+
     private const array BCRYPT = ['driver' => 'bcrypt', 'bcryptCost' => 4];
 
     private string $directory;
@@ -136,10 +141,15 @@ final class LoginThrottleTest extends TestCase
 
     public function testBlockedAccountIsNotAllowedToSignIn(): void
     {
+        $this->startApplication(self::migratedDatabase('sqlite'));
         $user = new User();
-        self::assertTrue($user->isAllowedToSignIn());
+        foreach (['active', 'pending_verification'] as $status) {
+            $user->statusId = allowed('users.status_id')->id($status);
+            self::assertTrue($user->isAllowedToSignIn(), $status);
+        }
 
-        foreach ([71, 72, 73, 74] as $status) {
+        // A number that is not on the list keeps the person out too.
+        foreach ([null, 0, 999, ...allowed('users.status_id')->ids('inactive', 'suspended', 'temporary_banned', 'permanent_banned')] as $status) {
             $user->statusId = $status;
             self::assertFalse($user->isAllowedToSignIn(), "Status {$status}");
         }

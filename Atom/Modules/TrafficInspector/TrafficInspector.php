@@ -9,6 +9,7 @@ use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Modules\UserAuth\UserModel;
+use Atom\Permission\PublicRoute;
 use Atom\Security\AddressGate;
 use Atom\Support\RuntimeProbeInterface;
 use Atom\Terminal\Terminal;
@@ -153,14 +154,14 @@ final class TrafficInspector implements AtomModuleInterface, RuntimeProbeInterfa
         if ($this->exposeHttpDashboard) {
             $base = \rtrim($this->dashboardPath, '/');
 
-            $app->router->get($base, function (Request $req, Response $res): string {
+            $app->router->get($base, #[PublicRoute] function (Request $req, Response $res): string {
                 $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'text/html; charset=utf-8');
                 $traceId = (string) ($req->getQueryParams()['trace'] ?? '');
                 return $this->renderVisualInspector($traceId !== '' ? $traceId : null);
             });
 
-            $app->router->get($base . '/json', function (Request $req, Response $res): string {
+            $app->router->get($base . '/json', #[PublicRoute] function (Request $req, Response $res): string {
                 $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'application/json; charset=utf-8');
                 $traceId = (string) ($req->getQueryParams()['trace'] ?? '');

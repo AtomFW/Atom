@@ -11,6 +11,7 @@ use Atom\HttpFoundation\Response;
 use Atom\Log\LogAnonymizer;
 use Atom\Log\T4LOG;
 use Atom\Modules\Contract\AtomModuleInterface;
+use Atom\Permission\PublicRoute;
 use Atom\Security\ReplayGuard;
 use Atom\Terminal\Terminal;
 use Generator;
@@ -157,10 +158,10 @@ final class LogStream implements AtomModuleInterface
         }
 
         // Register strictly read-only GET & HEAD routes
-        $app->router->get($this->endpointPath, function (Request $req, Response $res): string {
+        $app->router->get($this->endpointPath, #[PublicRoute] function (Request $req, Response $res): string {
             return $this->handleReadRequest($req, $res);
         });
-        $app->router->head($this->endpointPath, function (Request $req, Response $res): string {
+        $app->router->head($this->endpointPath, #[PublicRoute] function (Request $req, Response $res): string {
             $this->handleReadRequest($req, $res);
             return '';
         });

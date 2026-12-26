@@ -235,6 +235,8 @@ class ConfigTest extends TestCase
             'updater',
             'http',
             'quick',
+            'permission',
+            'translation',
         ];
         
         $this->assertEquals($expected, $result);

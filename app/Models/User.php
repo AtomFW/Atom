@@ -11,8 +11,8 @@ use Atom\Structure\Cast;
 
 final class User extends UserModel
 {
-    /** Inactive, suspended, temporarily banned, permanently banned (`status_id` in the `allowed_values` table) */
-    private const array BLOCKED_STATUSES = [71, 72, 73, 74];
+    /** Every other status, also one added later, keeps the person out. */
+    private const array STATUSES_THAT_SIGN_IN = ['active', 'pending_verification'];
 
     public int $id = 0;
     public int $isOnline = 1;
@@ -22,9 +22,9 @@ final class User extends UserModel
     public string $lastName = '';
     public string $country = 'PL';
     public string $language = 'pl';
-    public int $accountTypeId = 14;
-    public int $roleId = 65;
-    public int $statusId = 70;
+    public ?int $accountTypeId = null;
+    public ?int $roleId = null;
+    public ?int $statusId = null;
     public int $avatarUri = 65;
     public int $registrationIpId = 1;
     public int $lastLoginIpId = 1;
@@ -80,6 +80,12 @@ final class User extends UserModel
             'lastLoginAt' => ['datetime'],
             'userUuid' => ['sql_bin_to_uuid', 'ignore'],
         ];
+    }
+
+    #[\Override]
+    public static function allowedDefaults(): array
+    {
+        return ['accountTypeId' => 'private', 'roleId' => 'user', 'statusId' => 'active'];
     }
 
     /**
@@ -161,9 +167,15 @@ final class User extends UserModel
     }
 
     #[\Override]
+    public function passwordHash(): string
+    {
+        return $this->password;
+    }
+
+    #[\Override]
     public function isAllowedToSignIn(): bool
     {
-        return !\in_array($this->statusId, self::BLOCKED_STATUSES, true);
+        return allowed('users.status_id')->is($this->statusId, ...self::STATUSES_THAT_SIGN_IN);
     }
 
     #[\Override]

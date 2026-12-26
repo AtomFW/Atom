@@ -97,6 +97,14 @@ return [
         'hydrateBearerOnRequest' => (bool) env('OAUTH_HYDRATE_BEARER', true),
 
         /**
+         * A token lets a program do only what its scopes name: `articles.view`, a group such as `articles.*`, or `*` for
+         * everything the owner may do. Never more than the owner may. When false, scopes do not narrow permissions.
+         *
+         * @var bool
+         */
+        'permissionsFromScopes' => (bool) env('OAUTH_PERMISSIONS_FROM_SCOPES', true),
+
+        /**
          * Allow automatic user account provisioning from verified external OAuth profiles.
          *
          * @var bool

@@ -9,6 +9,7 @@ use Atom\Atpi\Exception\AtpiException;
 use Atom\Atpi\Exception\AtpiValidationException;
 use Atom\Controller;
 use Atom\Exception\ForbiddenException;
+use Atom\Exception\PasswordRequiredException;
 use Atom\Exception\NotFoundException;
 use Atom\Exception\PayloadTooLargeException;
 use Atom\Exception\TooManyRequestsException;
@@ -19,6 +20,7 @@ use Atom\HttpFoundation\Response;
 use Atom\HttpFoundation\ResponseFormat;
 use Atom\LiveData\LiveData;
 use Atom\Model;
+use Atom\Permission\RouteAccess;
 use Atom\Router;
 use Atom\Security\RateLimiter;
 use Atom\Security\ReplayGuard;
@@ -78,6 +80,10 @@ final class Atpi
     private bool $rateLimitEnabled;
     private string $currentGroupPrefix = '';
     private ?ResponseFormat $currentGroupFormat = null;
+
+    /** @var list<string> */
+    private array $currentGroupPermissions = [];
+    private bool $isCurrentGroupPublic = false;
 
     public function __construct(
         private readonly Router $router,
@@ -241,87 +247,102 @@ final class Atpi
      * Registers an ATPI `GET` endpoint (prefixed with `$this->prefix` + active group prefix).
      *
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
+     * @param string|list<string> $permission Permissions needed to use it
      */
     public function get(
         string $path,
         callable|array $handler,
         ResponseFormat|string|null $format = null,
+        string|array $permission = [],
     ): self {
-        return $this->registerRoute(['get'], $path, $handler, $format);
+        return $this->registerRoute(['get'], $path, $handler, $format, $permission);
     }
 
     /**
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
+     * @param string|list<string> $permission Permissions needed to use it
      */
     public function post(
         string $path,
         callable|array $handler,
         ResponseFormat|string|null $format = null,
+        string|array $permission = [],
     ): self {
-        return $this->registerRoute(['post'], $path, $handler, $format);
+        return $this->registerRoute(['post'], $path, $handler, $format, $permission);
     }
 
     /**
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
+     * @param string|list<string> $permission Permissions needed to use it
      */
     public function put(
         string $path,
         callable|array $handler,
         ResponseFormat|string|null $format = null,
+        string|array $permission = [],
     ): self {
-        return $this->registerRoute(['put'], $path, $handler, $format);
+        return $this->registerRoute(['put'], $path, $handler, $format, $permission);
     }
 
     /**
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
+     * @param string|list<string> $permission Permissions needed to use it
      */
     public function patch(
         string $path,
         callable|array $handler,
         ResponseFormat|string|null $format = null,
+        string|array $permission = [],
     ): self {
-        return $this->registerRoute(['patch'], $path, $handler, $format);
+        return $this->registerRoute(['patch'], $path, $handler, $format, $permission);
     }
 
     /**
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
+     * @param string|list<string> $permission Permissions needed to use it
      */
     public function delete(
         string $path,
         callable|array $handler,
         ResponseFormat|string|null $format = null,
+        string|array $permission = [],
     ): self {
-        return $this->registerRoute(['delete'], $path, $handler, $format);
+        return $this->registerRoute(['delete'], $path, $handler, $format, $permission);
     }
 
     /**
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
+     * @param string|list<string> $permission Permissions needed to use it
      */
     public function head(
         string $path,
         callable|array $handler,
         ResponseFormat|string|null $format = null,
+        string|array $permission = [],
     ): self {
-        return $this->registerRoute(['head'], $path, $handler, $format);
+        return $this->registerRoute(['head'], $path, $handler, $format, $permission);
     }
 
     /**
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
+     * @param string|list<string> $permission Permissions needed to use it
      */
     public function any(
         string $path,
         callable|array $handler,
         ResponseFormat|string|null $format = null,
+        string|array $permission = [],
     ): self {
-        return $this->registerRoute(['get', 'post', 'put', 'patch', 'delete', 'head'], $path, $handler, $format);
+        return $this->registerRoute(['get', 'post', 'put', 'patch', 'delete', 'head'], $path, $handler, $format, $permission);
     }
 
     /**
      * Registers a real-time Server-Sent Events (`EventSource` / LiveData) endpoint under the ATPI router.
      *
      * @param callable(Request, Response, LiveData): (iterable<mixed>|string) $producer
+     * @param string|list<string> $permission Permissions needed to use it
      */
-    public function sse(string $path, callable $producer, int|Duration|null $retry = null): self
+    public function sse(string $path, callable $producer, int|Duration|null $retry = null, string|array $permission = []): self
     {
         $fullUrl = $this->buildRoutePath($path);
         $liveRef = $this->liveData;
@@ -350,7 +371,7 @@ final class Atpi
             }
 
             return (string) $out;
-        });
+        }, $this->routeOptions($permission, RouteAccess::ofHandler($producer)));
 
         return $this;
     }
@@ -359,26 +380,36 @@ final class Atpi
      * Groups multiple ATPI routes under a shared sub-prefix and optional format override.
      *
      * @param callable(self): void $registrar
+     * @param string|list<string> $permission Permissions needed by every route of the group
+     * @param bool $isPublic Its routes deliberately need no permission, so `route:review` does not ask about them
      */
     public function group(
         string $subPrefix,
         callable $registrar,
         ResponseFormat|string|null $format = null,
+        string|array $permission = [],
+        bool $isPublic = false,
     ): self {
         $previousPrefix = $this->currentGroupPrefix;
         $previousFormat = $this->currentGroupFormat;
+        $previousPermissions = $this->currentGroupPermissions;
+        $wasPublic = $this->isCurrentGroupPublic;
 
         $cleanSub = '/' . \trim($subPrefix, '/');
         $this->currentGroupPrefix = \rtrim($previousPrefix, '/') . ($cleanSub === '/' ? '' : $cleanSub);
         if ($format !== null) {
             $this->currentGroupFormat = $this->resolveFormat($format);
         }
+        $this->currentGroupPermissions = [...$previousPermissions, ...(array) $permission];
+        $this->isCurrentGroupPublic = $wasPublic || $isPublic;
 
         try {
             $registrar($this);
         } finally {
             $this->currentGroupPrefix = $previousPrefix;
             $this->currentGroupFormat = $previousFormat;
+            $this->currentGroupPermissions = $previousPermissions;
+            $this->isCurrentGroupPublic = $wasPublic;
         }
 
         return $this;
@@ -388,45 +419,51 @@ final class Atpi
      * Groups ATPI routes under a version segment (e.g. `/atpi/v1/...`) and optional format override.
      *
      * @param callable(self): void $registrar
+     * @param string|list<string> $permission Permissions needed by every route of the group
      */
     public function versionGroup(
         ?string $version,
         callable $registrar,
         ResponseFormat|string|null $format = null,
+        string|array $permission = [],
+        bool $isPublic = false,
     ): self {
         $ver = $version !== null && \trim($version) !== '' ? \trim($version, '/') : $this->apiVersion;
-        return $this->group('/' . $ver, $registrar, $format);
+        return $this->group('/' . $ver, $registrar, $format, $permission, $isPublic);
     }
 
     /**
      * Registers standard RESTful ATPI endpoints (`index`, `store`, `show`, `update`, `destroy`) for `$controllerClass`.
      *
      * @param class-string<Controller> $controllerClass
+     * @param string|list<string> $permission Permissions needed by every endpoint; use `#[RequirePermission]` at methods
+     *     to give each a different one
      */
     public function resource(
         string $resourcePath,
         string $controllerClass,
         string $idPattern = '[\\w-]+',
         ResponseFormat|string|null $format = null,
+        string|array $permission = [],
     ): self {
         $base = '/' . \trim($resourcePath, '/');
         $itemPath = $base . '/{id:' . $idPattern . '}';
 
         if (\method_exists($controllerClass, 'index')) {
-            $this->get($base, [$controllerClass, 'index'], $format);
+            $this->get($base, [$controllerClass, 'index'], $format, $permission);
         }
         if (\method_exists($controllerClass, 'store')) {
-            $this->post($base, [$controllerClass, 'store'], $format);
+            $this->post($base, [$controllerClass, 'store'], $format, $permission);
         }
         if (\method_exists($controllerClass, 'show')) {
-            $this->get($itemPath, [$controllerClass, 'show'], $format);
+            $this->get($itemPath, [$controllerClass, 'show'], $format, $permission);
         }
         if (\method_exists($controllerClass, 'update')) {
-            $this->put($itemPath, [$controllerClass, 'update'], $format);
-            $this->patch($itemPath, [$controllerClass, 'update'], $format);
+            $this->put($itemPath, [$controllerClass, 'update'], $format, $permission);
+            $this->patch($itemPath, [$controllerClass, 'update'], $format, $permission);
         }
         if (\method_exists($controllerClass, 'destroy')) {
-            $this->delete($itemPath, [$controllerClass, 'destroy'], $format);
+            $this->delete($itemPath, [$controllerClass, 'destroy'], $format, $permission);
         }
 
         return $this;
@@ -834,13 +871,16 @@ final class Atpi
     /**
      * @param list<string> $methods
      * @param callable|array{0: class-string<Controller>|Controller, 1: string} $handler
+     * @param string|list<string> $permission Permissions needed to use it
      */
     private function registerRoute(
         array $methods,
         string $path,
         callable|array $handler,
         ResponseFormat|string|null $format = null,
+        string|array $permission = [],
     ): self {
+        $options = $this->routeOptions($permission);
         $fullUrl = $this->buildRoutePath($path);
         $explicitOverride = ($format !== null || $this->currentGroupFormat !== null)
             ? $this->resolveFormat($format)
@@ -849,17 +889,32 @@ final class Atpi
         foreach ($methods as $method) {
             $m = \strtolower($method);
             match ($m) {
-                'get' => $this->router->get($fullUrl, $handler, atpi: true, format: $explicitOverride),
-                'post' => $this->router->post($fullUrl, $handler, atpi: true, format: $explicitOverride),
-                'put' => $this->router->put($fullUrl, $handler, atpi: true, format: $explicitOverride),
-                'patch' => $this->router->patch($fullUrl, $handler, atpi: true, format: $explicitOverride),
-                'delete' => $this->router->delete($fullUrl, $handler, atpi: true, format: $explicitOverride),
-                'head' => $this->router->head($fullUrl, $handler, atpi: true, format: $explicitOverride),
+                'get' => $this->router->get($fullUrl, $handler, $options, atpi: true, format: $explicitOverride),
+                'post' => $this->router->post($fullUrl, $handler, $options, atpi: true, format: $explicitOverride),
+                'put' => $this->router->put($fullUrl, $handler, $options, atpi: true, format: $explicitOverride),
+                'patch' => $this->router->patch($fullUrl, $handler, $options, atpi: true, format: $explicitOverride),
+                'delete' => $this->router->delete($fullUrl, $handler, $options, atpi: true, format: $explicitOverride),
+                'head' => $this->router->head($fullUrl, $handler, $options, atpi: true, format: $explicitOverride),
                 default => null,
             };
         }
 
         return $this;
+    }
+
+    /**
+     * @param string|list<string> $permission
+     * @return array{permission: list<string>, confirmPassword: bool, public: bool}
+     */
+    private function routeOptions(string|array $permission, RouteAccess $fromCode = new RouteAccess()): array
+    {
+        $permissions = \array_values([...$this->currentGroupPermissions, ...(array) $permission, ...$fromCode->permissions]);
+
+        return [
+            'permission' => $permissions,
+            'confirmPassword' => $fromCode->needsPassword,
+            'public' => ($this->isCurrentGroupPublic || $fromCode->isPublic) && $permissions === [] && !$fromCode->needsPassword,
+        ];
     }
 
     private function buildRoutePath(string $path): string
@@ -960,6 +1015,10 @@ final class Atpi
 
         if ($e instanceof NotFoundException) {
             return [AtpiErrorCode::NotFound, HttpStatus::NotFound, $e->getMessage() ?: 'Endpoint not found.', null];
+        }
+
+        if ($e instanceof PasswordRequiredException) {
+            return [AtpiErrorCode::PasswordRequired, HttpStatus::Forbidden, $e->getMessage(), null];
         }
 
         if ($e instanceof ForbiddenException) {

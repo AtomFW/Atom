@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom;
 
+use Atom\AllowedValue\AllowedValues;
 use Atom\Async\Async;
 use Atom\Async\AsyncEventQueue;
 use Atom\Async\OpenSwooleServer;
@@ -47,8 +48,11 @@ use Atom\Modules\AccessGuard\AccessGuard;
 use Atom\Modules\AtomCluster\AtomCluster;
 use Atom\Modules\ErrorDebugger\ErrorDebugger;
 use Atom\Modules\Modul;
+use Atom\Modules\Translation\FrameworkText;
+use Atom\Modules\Translation\Translator;
 use Atom\Modules\UserAuth\Account;
 use Atom\Modules\UserAuth\UserModel;
+use Atom\Permission\Permissions;
 use Atom\Quick\Quick;
 use Atom\Security\BrowserProtection;
 use Atom\Security\ConnectionSaving;
@@ -201,6 +205,26 @@ class Atom
         }
     }
 
+    /** Language of the visitor, or null when it is not recognized yet. Read it with `$translator->locale()`. */
+    public ?string $locale {
+        get => $this->scope()->locale;
+        set {
+            $this->scope()->locale = $value;
+        }
+    }
+
+    /**
+     * What the key or the token of this request may be used for; null when the person signed in.
+     *
+     * @var list<string>|null
+     */
+    public ?array $permissionLimit {
+        get => $this->scope()->permissionLimit;
+        set {
+            $this->scope()->permissionLimit = $value;
+        }
+    }
+
     public ?LogEvent $logEvent {
         get {
             $scope = $this->scope();
@@ -239,8 +263,8 @@ class Atom
 
     private const string REDIS_DOWN_KEY = 'redis_does_not_answer';
 
-    /** @var array<string, mixed>|null Given by `serveOnRun()` */
-    private static ?array $serverOptions = null;
+    /** @var (Closure(self): mixed)|null Given by `insteadOfRun()` */
+    private static ?Closure $insteadOfRun = null;
 
     public FileSystem $filesystem;
     public Router $router;
@@ -254,6 +278,9 @@ class Atom
     public BotDetector $botDetector;
     public Dom $dom;
     public ?Account $account = null;
+
+    /** Texts in the language of the visitor, in short `t()` (`config/translation.php`). */
+    public ?Translator $translator = null;
     public ?Shrink $shrink = null;
     public ResourcesPath $resourcesPath;
     public FileSystem $fileSystem;
@@ -262,6 +289,9 @@ class Atom
     public WebAppManifest $webManifest;
     public DateTime $datetime;
     public ?SafetyDataStructureVariable $safetyDataStructureVariable = null;
+
+    /** Lists of values from the table `allowed_values`, in short `allowed('users.status_id')`. */
+    public ?AllowedValues $allowedValues = null;
     public int $connectionIpId = 0;
     public ?ServerDataVariable $serverDataVariable = null;
 
@@ -275,6 +305,9 @@ class Atom
 
     /** Fills in `{{key}}` in views and other texts. */
     public Quick $quick;
+
+    /** Who may do what (`config/permission.php`). */
+    public Permissions $permissions;
     public RateLimiter $rateLimiter;
     public CsrfGuard $csrf;
     public BearerGuard $bearer;
@@ -486,7 +519,13 @@ class Atom
                 $serverDataVar->touchLastActiveAt($serverAddr);
             }
 
-            $this->safetyDataStructureVariable = new SafetyDataStructureVariable($this->db, $this->cacheAtom, 3600);
+            $allowedConfig = \is_array($dbConfig['allowedValues'] ?? null) ? $dbConfig['allowedValues'] : [];
+            $this->safetyDataStructureVariable = new SafetyDataStructureVariable(
+                $this->db,
+                $this->cacheAtom,
+                (int) ($allowedConfig['cacheSeconds'] ?? 60),
+            );
+            $this->allowedValues = AllowedValues::forApplication($this, $this->safetyDataStructureVariable, $allowedConfig);
 
             $needsSyncConnectionId = !empty($appConfig['actionEventSaving']['on']);
 
@@ -693,6 +732,9 @@ class Atom
             }
         }
 
+        $permissionCfg = Config::isLoaded('permission') ? $this->config->get('permission') : [];
+        $this->permissions = Permissions::forApplication($this, \is_array($permissionCfg) ? $permissionCfg : []);
+
         $this->data = new DataRegistry();
         $this->quick = Quick::fromConfig();
         $this->view = new View(quick: $this->quick);
@@ -860,7 +902,18 @@ class Atom
      */
     public static function serveOnRun(array $options = []): void
     {
-        self::$serverOptions = $options;
+        self::insteadOfRun(static fn(self $app) => $app->createOpenSwooleServer($options !== [] ? $options : null)->start());
+    }
+
+    /**
+     * Gives the application made by the entry file to this function, instead of answering a request. Used by commands
+     * that need the routes written in `public/index.php`.
+     *
+     * @param Closure(self): mixed $work
+     */
+    public static function insteadOfRun(Closure $work): void
+    {
+        self::$insteadOfRun = $work;
     }
 
     /**
@@ -1032,6 +1085,8 @@ class Atom
         } else {
             if ($request !== null) {
                 $this->request = $request;
+                $this->locale = null;
+                $this->permissionLimit = null;
             }
             if ($response !== null) {
                 $this->response = $response;
@@ -1227,7 +1282,7 @@ class Atom
                     }
                     if ($finalOutput === '') {
                         $safeMsg = \htmlspecialchars(
-                            $resolvedStatus < 500 ? $e->getMessage() : 'Internal Server Error',
+                            FrameworkText::ofException($resolvedStatus < 500 ? $e : new Exception('Internal Server Error')),
                             \ENT_QUOTES | \ENT_SUBSTITUTE,
                             'UTF-8',
                         );
@@ -1308,10 +1363,10 @@ class Atom
      */
     public function run(): void
     {
-        if (self::$serverOptions !== null) {
-            $options = self::$serverOptions;
-            self::$serverOptions = null;
-            $this->createOpenSwooleServer($options !== [] ? $options : null)->start();
+        if (self::$insteadOfRun !== null) {
+            $work = self::$insteadOfRun;
+            self::$insteadOfRun = null;
+            $work($this);
             return;
         }
 

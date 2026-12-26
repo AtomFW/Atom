@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Atom\Database;
 
 use App\Models\User;
+use Atom\AllowedValue\AllowedValues;
 use Atom\Atom;
 use Atom\Cache\MemoryCacheManager;
 use Atom\Component\Task\Driver\DoctrineDriver;
@@ -419,6 +420,7 @@ final class CoreStorageTest extends TestCase
         $app = new \ReflectionClass(Atom::class)->newInstanceWithoutConstructor();
         $app->db = $db;
         $app->datetime = new DateTime();
+        $app->allowedValues = new AllowedValues(new SafetyDataStructureVariable($db));
         Atom::$app = $app;
 
         $user = new User();

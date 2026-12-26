@@ -23,8 +23,8 @@ final readonly class McpSecretGuard
 {
     public const string REDACTED = '[REDACTED]';
 
-    /** Commands that work on `.env`, run any PHP method, print the configuration, restore an old `.env` or print keys. */
-    private const string BLOCKED_COMMANDS = '~^(?:env:.*|call|config:show|backup:restore|.+:key-?gen.*)$~';
+    /** Commands that work on `.env`, run any PHP method, print the configuration, restore an old `.env`, print keys or change permissions. */
+    private const string BLOCKED_COMMANDS = '~^(?:env:.*|call|config:show|backup:restore|.+:key-?gen.*|permission:(?!(?:roles|user|explain|history|verify|requests|keys)$).*|allowed:(?!(?:lists|show|history)$).*)$~';
 
     /** Option of `update:downgrade` that puts back every file of a backup, `.env` included. */
     private const string RESTORE_OPTION = '--restore-files';

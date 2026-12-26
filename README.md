@@ -26,7 +26,7 @@ composer setup
 
 3. Configure your environment variables in `.env` and review the configuration files in the `config/` directory:
 
-   - Core: `app.php`, `database.php`, `cache.php`, `session.php`, `filesystem.php`, `logger.php`, `mail.php`, `uid.php`
+   - Core: `app.php`, `database.php`, `cache.php`, `session.php`, `filesystem.php`, `logger.php`, `mail.php`, `uid.php`, `quick.php`, `permission.php`, `translation.php`
    - Runtime & API: `async.php`, `atpi.php`, `cron.php`, `updater.php`
    - Modules: `modul.php`, `auth.php`, `oauth.php`, `exchange.php`, `cluster.php`, `mcp.php`, `profiler.php`, `inspector.php`
 
@@ -77,6 +77,9 @@ These protections work without any configuration. The variables in brackets chan
 |---|---|
 | Bearer tokens | Requests with an `Authorization: Bearer` header get 403. OAuth tokens and Bearer keys of ATPI and MCP work only after `APP_SECURITY_ALLOW_BEARER=true`; `X-API-Key` and Basic credentials do not need it |
 | Forms (CSRF) | `POST`, `PUT`, `PATCH` and `DELETE` requests from pages of other sites get 403. `Form::begin()` adds the token; in hand-written forms use `Form::csrfField()`. Requests with an allowed Bearer token, an API key or no session cookie are not affected. Sites and paths that must be open, such as a payment return page: `APP_SECURITY_CSRF_TRUSTED_ORIGINS`, `APP_SECURITY_CSRF_EXCEPT` |
+| Permissions | Whatever nobody allowed is refused, and a refusal wins over every permission. See [Permissions](#permissions) |
+| Allowed values | A model does not store a role, a status or another value that is not on the list of its column (`DB_ALLOWED_VALUES_CHECK`). See [Allowed Values](#allowed-values) |
+| Accounts | Only accounts with the status `active` or `pending_verification` can sign in or use OAuth tokens and API keys |
 | Model fields | A form can fill only the fields listed in `form()` or `rules()` of a database model. Set roles and statuses in code |
 | Signing in | 5 failed attempts per account and address, 20 per address, 50 per account in 15 minutes (`AUTH_LOCKOUT_*`) |
 | Request limit | 120 requests per minute per address, also with a token (`APP_RATE_LIMITER_*`) |
@@ -97,6 +100,7 @@ Limits and used signatures are kept in `runtime/state`, separately on every serv
 - `{name}` in a route matches letters, digits, `_` and `-`, so also a UUID or a name such as `new-offer`. Give a pattern to accept less: `{id:\d+}`.
 - A known address with another method gets 405 with the `Allow` header; 404 means that the address does not exist.
 - `HEAD` is answered by the `GET` route: the same status and headers, without the content.
+- Options of a route or a group are `atpi`, `format`, `permission`, `confirmPassword` and `public`: `['permission' => 'articles.edit']`. Any other name throws an exception, so a misspelt `permission` never leaves a route open.
 
 Levels in the log are own levels of Atom (`T4LOG::PRIORITY_*`), the same on every system. A higher number is more serious: `DEV` 0, `DEBUG` 1, `INFO` 2, `NOTICE` 3, `WARNING` 4, `ERR` 5, `CRIT` 6, `ALERT` 7, `EMERG` 8.
 
@@ -211,6 +215,9 @@ Modules are switched on and off in `config/modul.php` or through `.env`. Default
 | `OAuth` | OAuth 2.0 + PKCE authorization | on |
 | `AtomExchange` | Encrypted, authenticated data exchange between Atom nodes | on |
 | `AccessGuard` | Early blocking by IP/CIDR, fingerprint, and country | on |
+| `Translation` | Texts in many languages, also for JavaScript | on |
+| `AllowedValueManager` | Safe changes of the lists in the table `allowed_values` | off |
+| `PermissionManager` | Roles and permissions in the database, with tools to manage them safely | off |
 | `AtomCluster` | Load balancing and state synchronization across Atom servers | off |
 | `McpServer` | Model Context Protocol server for authenticated AI agents | off |
 | `PerformanceProfiler` | CPU, RAM, I/O, and SQL profiling with an HTML dashboard | off |
@@ -399,6 +406,7 @@ quick()->set('products', static fn(): array => Product::findAll());     // a fun
 | `<script>show({{js:products}})</script>` | value for JavaScript with its own quotes, also in `onclick="…"` |
 | `{!! page.trustedHtml !!}` | raw HTML, only for content you trust |
 | `{{atom.version}}`, `{{config:app.name}}` | data and settings of Atom allowed in `config/quick.php` |
+| `{{t:cart.title}}`, `{{js:t:cart.title}}` | text in the language of the visitor, see [Translations](#translations) |
 | `@{{name}}` | `{{name}}` left for a JavaScript template; `{{{name}}}` is never touched |
 
 The value always becomes text: `null` is empty, a list is JSON, a date uses `app.datetimeFormat`. An object that has no
@@ -414,6 +422,311 @@ For other texts, such as an e-mail, use `quick()->render('Hello {{name}}', ['nam
 - Render partial views with `<?= $this->renderViewOnly('parts/header', $params) ?>`. Placeholders are not filled in files loaded with `include`.
 - Views with placeholders are prepared once in `runtime/cache/views`. The directory must be writable; `php atom.php cache:clear` empties it.
 - `QUICK_ON=false` turns placeholders in views off, except for `{{content}}` in a layout.
+
+## Allowed Values
+
+The table `allowed_values` keeps the values allowed in a column, such as roles, statuses and types of accounts. Use their
+names in code instead of numbers. A misspelt name throws an exception that lists the correct ones:
+
+```php
+$status = allowed('users.status_id');
+$status->id('active');                                    // the number
+$status->is($user->statusId, 'active', 'pending_verification');
+$status->label($user->statusId);                          // "Aktywne" or "Active", in the language of the visitor
+$status->options($user->statusId);                        // for a <select>
+$status->forScript();                                     // for JavaScript
+```
+
+- A model checks its columns by itself: the list `orders.status_id` is used for the column `status_id` of the table `orders`. Name another list in `allowedLists()`, and values for new records in `allowedDefaults()`: `['statusId' => 'active']`.
+- Labels in other languages are in `resources/lang/<language>/allowed.php`. Without them the label from the table is used.
+- After a change made straight in the database, other processes may use the old list for `DB_ALLOWED_VALUES_CACHE_SECONDS`.
+
+The module `AllowedValueManager` changes the lists safely (`MODULE_ALLOWED_VALUE_MANAGER=true`, then
+`php atom.php module:migrate AllowedValueManager`):
+
+```bash
+php atom.php allowed:show users.status_id
+php atom.php allowed:add users.status_id on_leave --label="On leave" --order=50
+php atom.php allowed:off users.status_id on_leave
+```
+
+In code use `$app->modul->get('AllowedValueManager')->admin()`, and over HTTP `/atpi/v1/values/...` after
+`DB_ALLOWED_VALUES_API=true`. Every change needs the permission `values.edit` and is written in the history. Names used by the
+framework cannot be deleted, and a value cannot be deleted while a row uses it; switch it off instead. Lists named in
+`DB_ALLOWED_VALUES_SCRIPT_LISTS` can be read by anybody at `/_atom/allowed/{list}`.
+
+## Permissions
+
+Roles and their permissions are written in `config/permission.php`; the role of a person is in `users.role_id`:
+
+```php
+'permissions' => ['articles.edit' => 'Editing all articles', 'articles.delete' => 'Deleting articles'],
+'roles' => [
+    'guest' => ['allow' => []],
+    'user' => ['inherits' => ['guest'], 'allow' => []],
+    'editor' => ['allow' => ['articles.*'], 'deny' => ['articles.delete']],
+],
+```
+
+Every signed-in person also has the role `user`, and a visitor who is not signed in has `guest`. The role `super_admin`
+has no limits. When `permissions` is not empty, asking about a name that is not there throws an exception. Roles from
+`config/permission.php`, from the module `PermissionManager` and from the list `users.role_id` in `allowed_values` have the
+same names, so a role made in the application can also be the main role of a person.
+
+People can get roles by themselves, from the status or the type of the account. A role that only refuses takes permissions away:
+
+```php
+'automaticRoles' => [
+    'users.status_id' => ['pending_verification' => 'unverified'],     // 'unverified' => ['deny' => ['comments.*']]
+    'users.account_type_id' => ['premium' => 'premium_member'],
+],
+```
+
+```php
+if (can('articles.edit')) { ... }                       // in code and in views
+$app->permissions->authorize('articles.edit');          // stops with 403 and writes the reason in the log
+$app->permissions->of($otherUser)->can('articles.edit');
+
+$app->router->get('/articles', [ArticleController::class, 'index'], ['permission' => 'articles.edit']);
+$app->router->group('/admin', $routes, ['permission' => 'admin.enter']);
+$app->atpi->delete('/articles/{id}', $handler, permission: 'articles.delete');
+
+#[RequirePermission('articles.edit')]                   // on a controller, its method or a function
+public function edit(Request $request): string
+```
+
+A rule in code decides about one thing, for example that authors may edit their own articles. True allows, false
+refuses and null leaves the decision to the roles. A refusal of a role still wins:
+
+```php
+$app->permissions->rule('articles.edit', static fn(?UserModel $user, mixed $article): ?bool
+    => $user !== null && $article instanceof Article && $article->authorId === $user->id ? true : null);
+
+can('articles.edit', $article);
+```
+
+A route asks without a thing, so check `can('articles.edit', $article)` in the action when a rule should let the author in.
+JavaScript gets answers with `$app->permissions->current()->answers(['articles.edit'])`. They may only hide buttons; the
+server must check every action itself.
+
+OAuth tokens may do only what their scopes name (`articles.*`), and never more than their owner; the scope `*` means everything
+the owner may do. `OAUTH_PERMISSIONS_FROM_SCOPES=false` turns this off.
+
+### Typing the Password Again
+
+Before a sensitive operation ask for the password once more. It counts for 15 minutes (`AUTH_PASSWORD_CONFIRMATION_SECONDS`),
+and signing in with the password counts too:
+
+```php
+#[ConfirmPassword]                                        // or the option of a route: ['confirmPassword' => true]
+public function deleteAccount(Request $request): string
+```
+
+Without it the visitor goes to your page from `AUTH_PASSWORD_CONFIRMATION_PAGE`, or gets the status 403; ATPI answers with the
+code `PASSWORD_REQUIRED`. Your page calls `PasswordConfirmation::forApplication($app)->confirm($password)` and returns to
+`backAddress()`. For a window in JavaScript set `AUTH_PASSWORD_CONFIRMATION_ROUTE=true` and send the field `password` to
+`POST /_atom/confirm-password`.
+
+### Finding Open Routes
+
+`php atom.php route:review` lists routes that need no permission. Mark those that should be open with `['public' => true]` or
+`#[PublicRoute]`; the command ends with code 1 while others remain, so it can stop a deployment. `--all` lists every route.
+The mark only informs, it does not open a protected route.
+
+### Module `PermissionManager`
+
+It adds roles and rules kept in the database, for applications that change them while they work. It has no pages, so every
+application makes its own. Turn it on with `MODULE_PERMISSION_MANAGER=true`, then:
+
+```bash
+php atom.php module:migrate PermissionManager
+php atom.php permission:main-role boss@example.com super_admin   # the first person without limits
+php atom.php permission:assign 15 moderator --in=forum:3 --for=7d
+php atom.php permission:explain 15 posts.hide --in=forum:3
+```
+
+```php
+$admin = $app->modul->get('PermissionManager')->admin();       // acts for the signed-in person
+$admin->createRole('helpers', 'Helpers', inherits: ['user']);
+$admin->allowRole('helpers', 'comments.*');
+$admin->assignRole($userId, 'helpers', in: 'forum:3', until: strtotime('+7 days'), note: 'Holidays');
+$admin->deny($userId, 'comments.delete');
+can('comments.edit', in: 'forum:3');
+```
+
+Its parts (`roles`, `userRoles`, `userRules`, `scopes`, `temporary`, `history`, `api`, `approval`, `apiKeys`, `confirmPassword`) are switched separately with
+`PERMISSION_MANAGER_*`. Every change is checked, whoever writes the page:
+
+- It needs `permissions.users` (people) or `permissions.roles` (roles), also when given only in one place; `permissions.view` lets see them. Rules written in code do not count here.
+- Nobody changes their own permissions or a role they have, nor a person or a role that may do more than they may.
+- Nobody gives a permission they do not have, also by a role, by inheritance, by removing a refusal or for longer than they have it.
+- A role without any rules can be given only by a person who has it, because its name may mean something in the code.
+- A refused change changes nothing. Changes are written in the table `permission_history` and in the log.
+
+**Preview.** See who gains and who loses what before saving; nothing is written:
+
+```php
+$effect = $admin->preview(static fn(PermissionAdmin $admin) => $admin->denyRole('helpers', 'comments.edit'));
+$effect->toArray();
+```
+
+In the terminal add `--preview` to a command, over HTTP the parameter `preview=1`.
+
+**A second person.** Giving the role `super_admin`, or anything named in `PERMISSION_APPROVAL_ROLES` and
+`PERMISSION_APPROVAL_PERMISSIONS`, waits until another person who could make this change agrees. The method then returns a result with
+`requestId`, and nothing changes yet. Use `$admin->requests()`, `previewRequest($id)`, `approve($id)` and `reject($id, 'Why')`, or
+`permission:requests`, `permission:approve` and `permission:reject`. Requests expire after `PERMISSION_APPROVAL_HOURS`.
+Changes made in the terminal do not wait.
+
+**Keys for programs.** A key has a list of permissions and may do only what is on it and what its owner may do at that moment:
+
+```php
+$key = $app->modul->get('PermissionManager')->apiKeys()->create($userId, 'Shop', ['orders.view'], strtotime('+1 year'));
+$key['key'];          // shown only once; the program sends it in the header X-API-Key
+```
+
+Making keys needs the permission `permissions.keys`, and everybody makes them only for themselves; the terminal can make them for
+anybody. A key cannot change permissions or make other keys.
+
+`PermissionActor::trusted('installer')` works without these limits, as the terminal does; never use it for something a visitor
+asked for. With `PERMISSION_MANAGER_API=true` the same is available over HTTP:
+
+| Address under `/atpi/v1/permissions` | Methods and fields |
+| --- | --- |
+| `/me?ask=articles.edit,users.edit&in=forum:3` | `GET`: own roles and answers |
+| `/list`, `/roles`, `/history?user=&role=&limit=&offset=` | `GET` |
+| `/roles`, `/roles/{role}` | `POST` with `name`, `label`, `description`, `inherits`; `PATCH`, `DELETE` |
+| `/roles/{role}/rules` | `PUT` with `permission`, `effect` (`allow` or `deny`); `DELETE` with `permission` |
+| `/roles/{role}/active` | `PUT` with `active` |
+| `/requests`, `/requests/{id}/effect` | `GET`: changes waiting for a second person and what they would do |
+| `/requests/{id}/approve`, `/requests/{id}/reject` | `POST`, the second one with `note` |
+| `/keys`, `/keys/{id}` | `GET`, `POST` with `name`, `permissions`, `until`; `DELETE`: own keys |
+| `/users/{id}/keys`, `/users/{id}/keys/{key}` | `GET`, `DELETE`: keys of another person |
+| `/users/{id}?in=` | `GET`: everything given to a person and what follows from it |
+| `/users/{id}/main-role` | `PUT` with `role` |
+| `/users/{id}/roles` | `PUT` with `role`, `in`, `until` (Unix time), `note`; `DELETE` with `role`, `in` |
+| `/users/{id}/rules` | `PUT` with `permission`, `effect`, `in`, `until`, `note`; `DELETE` with `permission`, `in` |
+
+Changes need a password typed a moment ago (`PERMISSION_MANAGER_CONFIRM_PASSWORD`). A change that waits for a second person is
+answered with the status 202 and `request_id`.
+
+## Translations
+
+Texts are in `resources/lang/<language>/<group>.php`, `.json` or [`.tlang`](#format-tlang). A name in braces is replaced with a value, and `count` also
+chooses the form of the text by the rules of the language:
+
+```php
+// resources/lang/pl/cart.php
+return [
+    'title' => 'Koszyk',
+    'items' => ['one' => '{count} rzecz', 'few' => '{count} rzeczy', 'many' => '{count} rzeczy', 'other' => '{count} rzeczy', '=0' => 'Koszyk jest pusty'],
+];
+
+t('cart.title');
+t('cart.items', ['count' => 3]);
+t('cart.title', locale: 'en');
+$app->translator->using($user->language, static fn(): string => t('mail.hello', ['name' => $name]));
+$app->translator->remember('en');       // language chosen by the visitor, kept in a cookie
+```
+
+- `t()` does not escape HTML. In views write `{{t:cart.title}}`, or escape the result yourself.
+- The language comes from `?lang=en`, the cookie, `users.language` and the browser, in this order (`TRANSLATION_DETECT`). Only languages from `TRANSLATION_LOCALES` are accepted. `{{atom.language}}` gives it to a view.
+- A missing text is taken from `APP_FALLBACK_LOCALE` and written in the log. `TRANSLATION_MISSING=throw` throws an exception instead.
+- `php atom.php translation:check` finds missing texts and forms; it ends with code 1, so it can stop a deployment.
+- With `TRANSLATION_DATABASE=true` and `php atom.php module:migrate Translation` the application can change texts without touching files: `$app->translator->change('pl', 'cart.title', 'Twój koszyk')` and `reset()`. Check who may do it, for example with `can('translations.edit')`.
+
+Messages of the framework, such as errors of forms and the pages 403 and 404, are in the same language. Change them in
+`resources/lang/<language>/atom.php`; write only the texts that should be different.
+
+### Format `.tlang`
+
+Texts written as `key = text`, one under another or in one line with `||` between them:
+
+```ini
+# resources/lang/pl/cart.tlang
+title = Koszyk
+items.one = {count} rzecz || items.few = {count} rzeczy || items.many = {count} rzeczy || items.other = {count} rzeczy
+items.=0 = Koszyk jest pusty
+button.pay = Zapłać
+```
+
+- Levels and forms for numbers are written with dots, so `button.pay` in `cart.tlang` is `t('cart.button.pay')`.
+- Only the first `=` separates, so a text may have more of them. Spaces around the key and the text do not count.
+- A line beginning with `#` is a comment.
+- In a text `\n` is a new line, `\t` a tab, `\s` a space at the beginning or at the end, and `\\` one `\`. Write `||` inside a text as `\|\|`.
+- A wrong line or a key written twice throws an exception with the name of the file and the number of the line.
+- An import keeps comments, the order and the way of writing. A new language gets files in the same format as the main one.
+
+When a group has many files, `.php` is more important than `.json`, and `.json` than `.tlang`.
+
+### More about Translations
+
+**Numbers and dates** (they need the PHP extension `intl`):
+
+```php
+$format = $app->translator->format();       // or format('en')
+$format->money('12345.50', 'PLN');          // 12 345,50 zł
+$format->date($order->createdAt, 'long');   // 31 grudnia 2026
+$format->ago($comment->addedAt);            // 3 godziny temu
+$format->number(12.5); $format->percent(0.25); $format->time($date); $format->dateTime($date); $format->list(['a', 'b']);
+```
+
+Texts with a time are read as UTC, as in the database, and shown in `APP_TO_TIMEZONE` or `TRANSLATION_TIME_ZONE`.
+
+**Content of the database**, such as names of products. The original stays in its table, and translations go to
+`content_translations` (`php atom.php module:migrate Translation`):
+
+```php
+final class Product extends DbModel
+{
+    use HasTranslations;
+
+    public static function translatedFields(): array
+    {
+        return ['name', 'description'];
+    }
+}
+
+$product->saveTranslations('en', ['name' => 'Chair']);
+$products = Product::withTranslations(Product::findAll());  // one query for the whole list
+$product->translated('name');                               // the original when there is no translation
+Product::deleteTranslations($product->id);                  // call it when you delete the product
+```
+
+`php atom.php translation:content products name,description en` lists rows without a translation, or with one older than its
+original. Without a model use `$app->translator->contents()`.
+
+**Languages in addresses.** With `TRANSLATION_DETECT=path,cookie,user,header` the address `/en/cart` opens the route `/cart` in
+English; routes stay as they are. The main language has no prefix, so `/pl/cart` moves to `/cart`. Tags `hreflang` for
+search engines are in `$app->headTag`; a layout that does not print it uses `$app->translator->headTags()`. Make links with `$app->translator->url('/cart')`, and a choice of languages with `alternates()`. In a subdirectory
+set `TRANSLATION_PATH_BASE`.
+
+**Files for a translator:**
+
+```bash
+php atom.php translation:export en texts-en.csv --missing    # .csv for a spreadsheet, .json or .tlang
+php atom.php translation:import en texts-en.csv --preview    # shows changes and mistakes
+php atom.php translation:import en texts-en.csv              # --to=database keeps the files unchanged
+php atom.php translation:usage                               # texts nobody uses, and keys that do not exist
+```
+
+An import with a mistake, such as a wrong name in braces, changes nothing. `translation:usage` ends with code 1 when the code asks
+for a text that does not exist. A key built while the program works (`t($key)`) cannot be found, so check before you delete an
+"unused" text.
+
+In JavaScript use `resources/js/AtomTranslate.js`:
+
+```html
+<script>
+    const lang = new AtomTranslate({{js:texts}});          // 'texts' => $app->translator->forScript(['cart'])
+    title.textContent = lang.t('cart.items', {count: 3});
+    price.textContent = lang.money(12.5, 'PLN');           // also number, percent, date and ago
+</script>
+```
+
+Or read them from the server with `await AtomTranslate.load('pl', ['cart'])`. Only groups listed in
+`TRANSLATION_SCRIPT_GROUPS` are public there. In a subdirectory set `TRANSLATION_SCRIPT_PATH` and give the same address,
+with `/` at the end, as the third argument.
 
 ## Testing & Code Quality
 

@@ -6,7 +6,9 @@ namespace App\Models;
 
 use Atom\Atom;
 use Atom\Model;
+use Atom\Modules\Translation\FrameworkText;
 use Atom\Modules\UserAuth\LoginThrottle;
+use Atom\Modules\UserAuth\PasswordConfirmation;
 use Atom\Modules\UserAuth\UserAuth;
 
 final class LoginForm extends Model
@@ -66,7 +68,11 @@ final class LoginForm extends Model
         $throttle = LoginThrottle::fromConfig();
         $address = Atom::$app->request->getClientIp(trustProxy: true);
         if (!$throttle->allows($this->email, $address)) {
-            $this->addError('email', "Too many attempts. Try again in {$throttle->minutes()} minutes.");
+            $this->addError('email', FrameworkText::get(
+                'login.throttled',
+                'Too many attempts. Try again in {minutes} minutes.',
+                ['minutes' => $throttle->minutes()],
+            ));
             return false;
         }
 
@@ -77,13 +83,13 @@ final class LoginForm extends Model
 
         // One message for both cases, so nobody can check which addresses have an account.
         if (!$user instanceof User || !$isCorrect) {
-            $this->addError('password', 'The email address or password is incorrect');
+            $this->addError('password', FrameworkText::get('login.wrong', 'The email address or password is incorrect'));
             return false;
         }
 
         $throttle->succeeded($this->email, $address);
         if (!$user->isAllowedToSignIn()) {
-            $this->addError('email', 'This account is not active');
+            $this->addError('email', FrameworkText::get('login.inactive', 'This account is not active'));
             return false;
         }
 
@@ -91,6 +97,11 @@ final class LoginForm extends Model
             User::updateWhere(['password_hash' => $auth->hashPassword($this->password, $hashing)], ['id' => $user->id]);
         }
 
-        return Atom::$app->account !== null && Atom::$app->account->login($user);
+        if (Atom::$app->account === null || !Atom::$app->account->login($user)) {
+            return false;
+        }
+        PasswordConfirmation::forApplication(Atom::$app)->remember();
+
+        return true;
     }
 }

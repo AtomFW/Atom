@@ -149,6 +149,36 @@ return [
     ],
 
     /**
+     * Typing the password again before a sensitive operation: `#[ConfirmPassword]` at an action, or the option
+     * `confirmPassword` of a route. The model of a person must have `passwordHash()`.
+     *
+     * @var array
+     */
+    'passwordConfirmation' => [
+        /**
+         * How long a typed password counts, in seconds. Signing in with the password also counts.
+         *
+         * @var int
+         */
+        'seconds' => (int) env('AUTH_PASSWORD_CONFIRMATION_SECONDS', 900),
+
+        /**
+         * Address of your page that asks for the password. It gets the address to come back to in the parameter `back`;
+         * read it with `PasswordConfirmation::backAddress()`. When empty, the visitor gets the status 403.
+         *
+         * @var string
+         */
+        'page' => env('AUTH_PASSWORD_CONFIRMATION_PAGE', ''),
+
+        /**
+         * Adds the address `POST /_atom/confirm-password` (field `password`) for a window made in JavaScript.
+         *
+         * @var bool
+         */
+        'route' => (bool) env('AUTH_PASSWORD_CONFIRMATION_ROUTE', false),
+    ],
+
+    /**
      * Stateless API / microservice token authentication settings.
      *
      * @var array

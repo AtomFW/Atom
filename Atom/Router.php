@@ -11,12 +11,20 @@ use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\HttpFoundation\ResponseFormat;
 use Atom\LiveData\LiveData;
+use Atom\Modules\UserAuth\PasswordConfirmation;
+use Atom\Permission\PermissionPattern;
+use Atom\Permission\RouteAccess;
 use Closure;
+use InvalidArgumentException;
+use LogicException;
 use ReflectionClass;
 use ReflectionFunction;
 use Throwable;
 use Time\Duration;
 
+/**
+ * @phpstan-type RouteOptions array{atpi?: bool, format?: ResponseFormat|string|null, permission?: string|list<string>, confirmPassword?: bool, public?: bool}
+ */
 class Router
 {
     /** @var array<string, array<string, callable|array{0: class-string<Controller>|Controller, 1: string}|string>> */
@@ -25,17 +33,27 @@ class Router
     /** @var array<string, array<string, array{atpi: bool, format: ?ResponseFormat}>> */
     private array $routeAtpiMeta = [];
 
+    /** @var array<string, array<string, RouteAccess>> What each route needs from the visitor */
+    private array $routeAccess = [];
+
+    /** @var array<string, RouteAccess> Needs from the attributes of controllers, by `Class::action` */
+    private array $actionAccess = [];
+
     private string $currentGroupPrefix = '';
     private bool $currentGroupAtpi = false;
     private ?ResponseFormat $currentGroupFormat = null;
 
+    private RouteAccess $currentGroupAccess;
+
     public function __construct(
         private Request $request,
         private Response $response,
-    ) {}
+    ) {
+        $this->currentGroupAccess = new RouteAccess();
+    }
 
     /**
-     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     * @param RouteOptions|bool $options
      */
     public function get(
         string $url,
@@ -48,7 +66,7 @@ class Router
     }
 
     /**
-     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     * @param RouteOptions|bool $options
      */
     public function post(
         string $url,
@@ -61,7 +79,7 @@ class Router
     }
 
     /**
-     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     * @param RouteOptions|bool $options
      */
     public function put(
         string $url,
@@ -74,7 +92,7 @@ class Router
     }
 
     /**
-     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     * @param RouteOptions|bool $options
      */
     public function patch(
         string $url,
@@ -87,7 +105,7 @@ class Router
     }
 
     /**
-     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     * @param RouteOptions|bool $options
      */
     public function delete(
         string $url,
@@ -100,7 +118,7 @@ class Router
     }
 
     /**
-     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     * @param RouteOptions|bool $options
      */
     public function options(
         string $url,
@@ -113,7 +131,7 @@ class Router
     }
 
     /**
-     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     * @param RouteOptions|bool $options
      */
     public function head(
         string $url,
@@ -126,7 +144,7 @@ class Router
     }
 
     /**
-     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     * @param RouteOptions|bool $options
      */
     public function any(
         string $url,
@@ -141,10 +159,11 @@ class Router
     }
 
     /**
-     * Groups routes under a shared URL prefix and optional ATPI / response-format settings.
+     * Groups routes under a shared URL prefix and optional ATPI / response-format settings. What a group needs from the
+     * visitor (`permission`, `confirmPassword`) is needed by every route inside it, besides the needs of the route.
      *
      * @param callable(self): void $registrar
-     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     * @param RouteOptions|bool $options
      */
     public function group(
         string $prefix,
@@ -158,11 +177,13 @@ class Router
         $prevPrefix = $this->currentGroupPrefix;
         $prevAtpi = $this->currentGroupAtpi;
         $prevFormat = $this->currentGroupFormat;
+        $prevAccess = $this->currentGroupAccess;
 
         $cleanSub = '/' . \trim($prefix, '/');
         $this->currentGroupPrefix = \rtrim($prevPrefix, '/') . ($cleanSub === '/' ? '' : $cleanSub);
         $this->currentGroupAtpi = $groupAtpi;
         $this->currentGroupFormat = $groupFmt;
+        $this->currentGroupAccess = $prevAccess->and(RouteAccess::fromOptions($options));
 
         try {
             $registrar($this);
@@ -170,6 +191,7 @@ class Router
             $this->currentGroupPrefix = $prevPrefix;
             $this->currentGroupAtpi = $prevAtpi;
             $this->currentGroupFormat = $prevFormat;
+            $this->currentGroupAccess = $prevAccess;
         }
 
         return $this;
@@ -179,10 +201,15 @@ class Router
      * Registers a Server-Sent Events (`EventSource` / LiveData) `GET` route returning `text/event-stream`.
      *
      * @param callable(Request, Response, LiveData): (iterable<mixed>|string) $producer
+     * @param string|list<string> $permission
      */
-    public function sse(string $url, callable $producer, int|Duration|null $retry = null): void
+    public function sse(string $url, callable $producer, int|Duration|null $retry = null, string|array $permission = []): void
     {
         $fullUrl = $this->applyGroupPrefix($url);
+        // The producer is wrapped below, so its attributes must be read here.
+        $this->routeAccess['get'][$fullUrl] = $this->currentGroupAccess
+            ->and(RouteAccess::fromOptions(['permission' => $permission]))
+            ->and(RouteAccess::ofHandler($producer));
 
         $this->routeMap['get'][$fullUrl] = static function (Request $req, Response $res) use ($producer, $retry): string {
             $res->lockFormat(ResponseFormat::EventStream, strict: true);
@@ -247,30 +274,116 @@ class Router
 
     public function getCallback(?Request $request = null): callable|array|string|false
     {
-        $req = $request ?? $this->request;
+        return $this->findRoute($request ?? $this->request)['callback'] ?? false;
+    }
+
+    /**
+     * Finds the route of the request and gives the request the values from its address.
+     *
+     * @return array{callback: callable|array{0: class-string<Controller>|Controller, 1: string}|string, access: RouteAccess}|null
+     */
+    private function findRoute(Request $req): ?array
+    {
         $method = \strtolower($req->getMethod());
-        // Without a route of its own HEAD is answered by the GET route; the kernel leaves the content out.
-        $match = $this->matchRoute($method, $req->getUrl())
-            ?? ($method === 'head' ? $this->matchRoute('get', $req->getUrl()) : null);
+        $match = $this->matchRoute($method, $req->getUrl());
+        if ($match === null && $method === 'head') {
+            // Without a route of its own HEAD is answered by the GET route; the kernel leaves the content out.
+            $method = 'get';
+            $match = $this->matchRoute($method, $req->getUrl());
+        }
         if ($match === null) {
-            return false;
+            return null;
         }
 
         if ($match['params'] !== []) {
             $req->setRouteParams($match['params']);
         }
 
-        return $match['callback'];
+        return ['callback' => $match['callback'], 'access' => $this->routeAccess[$method][$match['route']] ?? new RouteAccess()];
     }
 
     /**
-     * @return array{callback: callable|array{0: class-string<Controller>|Controller, 1: string}|string, params: array<string, string>}|null
+     * Refuses access when the person lacks something needed by the route or by the code it runs.
+     *
+     * @param array{callback: callable|array{0: class-string<Controller>|Controller, 1: string}|string, access: RouteAccess} $route
+     */
+    private function authorize(array $route): void
+    {
+        $needed = $route['access']->and($this->accessOf($route['callback']));
+        if ($needed->isOpen()) {
+            return;
+        }
+        if (!isset(Atom::$app, Atom::$app->permissions)) {
+            throw new LogicException('This route needs a permission, but the application has no permission system (Atom::$app->permissions).');
+        }
+
+        foreach ($needed->permissions as $permission) {
+            Atom::$app->permissions->authorize($permission);
+        }
+        if ($needed->needsPassword) {
+            PasswordConfirmation::forApplication(Atom::$app)->assertConfirmed();
+        }
+    }
+
+    /**
+     * Needs written as attributes at the code of a route.
+     */
+    private function accessOf(mixed $handler): RouteAccess
+    {
+        if (!\is_array($handler)) {
+            return RouteAccess::ofHandler($handler);
+        }
+        $action = (\is_object($handler[0]) ? $handler[0]::class : $handler[0]) . '::' . $handler[1];
+
+        return $this->actionAccess[$action] ??= RouteAccess::ofHandler($handler);
+    }
+
+    /**
+     * All routes with what they need from the visitor, for `php atom.php route:review`.
+     *
+     * @return list<array{method: string, address: string, access: RouteAccess, runs: string}>
+     */
+    public function review(): array
+    {
+        $routes = [];
+        foreach ($this->routeMap as $method => $byAddress) {
+            // OPTIONS only tells which methods an address has.
+            foreach ($method === 'options' ? [] : $byAddress as $address => $handler) {
+                $routes[] = [
+                    'method' => \strtoupper($method),
+                    'address' => (string) $address,
+                    'access' => ($this->routeAccess[$method][$address] ?? new RouteAccess())->and($this->accessOf($handler)),
+                    'runs' => self::describe($handler),
+                ];
+            }
+        }
+        \usort($routes, static fn(array $one, array $two): int => [$one['address'], $one['method']] <=> [$two['address'], $two['method']]);
+
+        return $routes;
+    }
+
+    private static function describe(mixed $handler): string
+    {
+        if (\is_array($handler)) {
+            return (\is_object($handler[0]) ? $handler[0]::class : $handler[0]) . '::' . $handler[1] . '()';
+        }
+        if ($handler instanceof Closure) {
+            $function = new ReflectionFunction($handler);
+
+            return \basename((string) $function->getFileName()) . ':' . $function->getStartLine();
+        }
+
+        return \is_string($handler) ? "page {$handler}" : \get_debug_type($handler);
+    }
+
+    /**
+     * @return array{callback: callable|array{0: class-string<Controller>|Controller, 1: string}|string, route: string, params: array<string, string>}|null
      */
     private function matchRoute(string $method, string $requestUrl): ?array
     {
         $routes = $this->routeMap[$method] ?? [];
         if (isset($routes[$requestUrl])) {
-            return ['callback' => $routes[$requestUrl], 'params' => []];
+            return ['callback' => $routes[$requestUrl], 'route' => $requestUrl, 'params' => []];
         }
 
         $url = \trim($requestUrl, '/');
@@ -278,7 +391,7 @@ class Router
             $trimmedRoute = \trim($route, '/');
             if ($trimmedRoute === '') {
                 if ($url === '') {
-                    return ['callback' => $callback, 'params' => []];
+                    return ['callback' => $callback, 'route' => $route, 'params' => []];
                 }
                 continue;
             }
@@ -292,6 +405,7 @@ class Router
 
             return [
                 'callback' => $callback,
+                'route' => $route,
                 'params' => \count($names) === \count($values) ? \array_combine($names, $values) : [],
             ];
         }
@@ -358,8 +472,8 @@ class Router
             ? $probe->startSpan('router.match', 'core', __FILE__, __LINE__, ['method' => $method, 'url' => $url])
             : '';
 
-        $callback = $this->getCallback($req);
-        if ($callback === false) {
+        $route = $this->findRoute($req);
+        if ($route === null) {
             if ($probe !== null && $routeSpan !== '') {
                 $probe->endSpan($routeSpan, ['matched' => false]);
             }
@@ -367,11 +481,14 @@ class Router
             $allowedMethods = $this->allowedMethods($url);
             throw $allowedMethods === [] ? new NotFoundException() : new MethodNotAllowedException($allowedMethods);
         }
+        $callback = $route['callback'];
         $matchedPattern = isset($this->routeMap[$method][$url]) ? $url : 'dynamic:' . $url;
 
         if ($probe !== null && $routeSpan !== '') {
             $probe->endSpan($routeSpan, ['matched' => true, 'pattern' => $matchedPattern]);
         }
+
+        $this->authorize($route);
 
         if (\is_string($callback)) {
             if ($probe !== null) {
@@ -515,7 +632,7 @@ class Router
     }
 
     /**
-     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     * @param RouteOptions|bool $options
      */
     private function registerRoute(
         string $method,
@@ -530,6 +647,7 @@ class Router
         [$isAtpi, $resolvedFormat] = $this->resolveRouteOptions($options, $atpi, $format);
 
         $this->routeMap[$normMethod][$fullUrl] = $callback;
+        $this->routeAccess[$normMethod][$fullUrl] = $this->currentGroupAccess->and(RouteAccess::fromOptions($options));
 
         if ($isAtpi) {
             $meta = ['atpi' => true, 'format' => $resolvedFormat];
@@ -560,7 +678,7 @@ class Router
     }
 
     /**
-     * @param array{atpi?: bool, format?: ResponseFormat|string|null}|bool $options
+     * @param RouteOptions|bool $options
      * @return array{0: bool, 1: ?ResponseFormat}
      */
     private function resolveRouteOptions(
@@ -568,6 +686,12 @@ class Router
         ?bool $atpi,
         ResponseFormat|string|null $format,
     ): array {
+        $unknown = \is_array($options) ? \array_diff(\array_keys($options), ['atpi', 'format', 'permission', 'confirmPassword', 'public']) : [];
+        if ($unknown !== []) {
+            // A misspelt "permission" would otherwise leave the route open to everybody.
+            throw new InvalidArgumentException('Unknown options of a route: ' . \implode(', ', $unknown) . '. Use atpi, format, permission, confirmPassword or public.');
+        }
+
         $optAtpi = \is_bool($options) ? $options : ($options['atpi'] ?? null);
         $optFormat = \is_array($options) ? ($options['format'] ?? null) : null;
 

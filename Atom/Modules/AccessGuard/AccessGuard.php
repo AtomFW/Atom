@@ -13,6 +13,7 @@ use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
+use Atom\Security\BannedEntity;
 use Atom\Terminal\Terminal;
 use Doctrine\DBAL\Exception\TableNotFoundException;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
@@ -725,8 +726,12 @@ final class AccessGuard implements AtomModuleInterface
         }
 
         try {
-            // 4 = ip_range in `allowed_values`
-            $banned = $db->fetchRows('connections_banned', ['entity_type_id' => 4], ['entity_value', 'expires_at'], limit: self::MAX_DATABASE_RANGES);
+            $banned = $db->fetchRows(
+                'connections_banned',
+                ['entity_type_id' => BannedEntity::IpRange->value],
+                ['entity_value', 'expires_at'],
+                limit: self::MAX_DATABASE_RANGES,
+            );
             foreach ($banned as $ban) {
                 $ranges[] = ['rule_type' => 'cidr', 'rule_value' => $ban['entity_value'], 'action' => 'block', 'expires_at' => $ban['expires_at']];
             }
@@ -806,8 +811,11 @@ final class AccessGuard implements AtomModuleInterface
      */
     private function fetchCoreBans(Database $db, string $ip, string $fingerprint, string $userAgentHash): array
     {
-        // Keys are ids from `allowed_values`: 1 = ip, 2 = fingerprint, 5 = user_agent_hash
-        $wanted = \array_filter([1 => $ip, 2 => $fingerprint, 5 => $userAgentHash], static fn(string $value): bool => $value !== '');
+        $wanted = \array_filter([
+            BannedEntity::Ip->value => $ip,
+            BannedEntity::Fingerprint->value => $fingerprint,
+            BannedEntity::UserAgent->value => $userAgentHash,
+        ], static fn(string $value): bool => $value !== '');
 
         // SQLite has no hash function, so its hash column holds the banned value itself.
         $isSqlite = $db->getDatabasePlatform() instanceof SQLitePlatform;

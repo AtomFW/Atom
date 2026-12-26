@@ -122,6 +122,35 @@ return [
         'AccessGuard' => [
             'on' => (bool) env('MODULE_ACCESS_GUARD', (bool) env('SECURITY_BLOCKER_ON', true)),
         ],
+
+        /**
+         * Roles and permissions kept in the database, with tools to manage them safely (`Atom/Modules/PermissionManager`).
+         * Its parts are switched in `config/permission.php`.
+         *
+         * @var array{on: bool}
+         */
+        'PermissionManager' => [
+            'on' => (bool) env('MODULE_PERMISSION_MANAGER', false),
+        ],
+
+        /**
+         * Safe changes of the lists from the table `allowed_values`: permission, history, API and terminal commands
+         * (`Atom/Modules/AllowedValueManager`). Its settings are in `config/database.php` (`allowedValues`).
+         *
+         * @var array{on: bool}
+         */
+        'AllowedValueManager' => [
+            'on' => (bool) env('MODULE_ALLOWED_VALUE_MANAGER', false),
+        ],
+
+        /**
+         * Texts in many languages, also for JavaScript (`Atom/Modules/Translation`), with settings in `config/translation.php`.
+         *
+         * @var array{on: bool}
+         */
+        'Translation' => [
+            'on' => (bool) env('MODULE_TRANSLATION', true),
+        ],
     ],
 
     /**

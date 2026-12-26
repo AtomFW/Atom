@@ -8,6 +8,7 @@ use Atom\Atom;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
+use Atom\Permission\PublicRoute;
 use Atom\Security\AddressGate;
 use Atom\Support\RuntimeProbeInterface;
 use Atom\Terminal\Terminal;
@@ -226,14 +227,14 @@ final class PerformanceProfiler implements AtomModuleInterface, RuntimeProbeInte
         if ($this->exposeHttpDashboard) {
             $base = \rtrim($this->dashboardPath, '/');
 
-            $app->router->get($base, function (Request $req, Response $res): string {
+            $app->router->get($base, #[PublicRoute] function (Request $req, Response $res): string {
                 $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'text/html; charset=utf-8');
                 $traceId = (string) ($req->getQueryParams()['trace'] ?? '');
                 return $this->renderVisualReport($traceId !== '' ? $traceId : null);
             });
 
-            $app->router->get($base . '/agent', function (Request $req, Response $res): string {
+            $app->router->get($base . '/agent', #[PublicRoute] function (Request $req, Response $res): string {
                 $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'application/json; charset=utf-8');
                 $traceId = (string) ($req->getQueryParams()['trace'] ?? '');
@@ -243,7 +244,7 @@ final class PerformanceProfiler implements AtomModuleInterface, RuntimeProbeInte
                 ) ?: '{}';
             });
 
-            $app->router->get($base . '/cloud', function (Request $req, Response $res): string {
+            $app->router->get($base . '/cloud', #[PublicRoute] function (Request $req, Response $res): string {
                 $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'application/json; charset=utf-8');
                 $traceId = (string) ($req->getQueryParams()['trace'] ?? '');

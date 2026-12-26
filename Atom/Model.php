@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Atom;
 
+use Atom\AllowedValue\AllowedList;
 use Atom\Filter\InputFilter;
 use Atom\Filter\TypeCaster;
+use Atom\Modules\Translation\FrameworkText;
+use LogicException;
 
 use function array_flip;
 use function array_intersect_key;
@@ -39,6 +42,9 @@ class Model
     public const string RULE_REGEX = 'regex';
     public const string RULE_CALLBACK = 'callback';
     public const string RULE_IN = 'in';
+
+    /** The value is on the list from the table `allowed_values`: `[self::RULE_ALLOWED, 'list' => 'users.status_id']`. */
+    public const string RULE_ALLOWED = 'allowed';
     public const string RULE_IP = 'ip';
     public const string RULE_UUID = 'uuid';
     public const string RULE_ULID = 'ulid';
@@ -226,6 +232,15 @@ class Model
                     $this->addErrorByRule($attribute, self::RULE_IN);
                 }
 
+                if ($ruleName === self::RULE_ALLOWED) {
+                    $listName = is_array($rule) ? (string) ($rule['list'] ?? '') : '';
+                    $list = $listName !== '' ? allowed($listName) : $this->allowedList($attribute)
+                        ?? throw new LogicException(static::class . " does not know the list of allowed values for \"{$attribute}\". Add 'list' to the rule.");
+                    if (!\is_scalar($value) || !$list->accepts(\is_int($value) ? $value : (string) $value)) {
+                        $this->addErrorByRule($attribute, self::RULE_ALLOWED);
+                    }
+                }
+
                 if ($ruleName === self::RULE_INT && filter_var($value, \FILTER_VALIDATE_INT) === false) {
                     $this->addErrorByRule($attribute, self::RULE_INT);
                 }
@@ -278,11 +293,13 @@ class Model
     }
 
     /**
+     * Messages in the language of the visitor (texts `atom.rule.*` of the module Translation). A model may give its own.
+     *
      * @return array<string, string>
      */
     public function errorMessages(): array
     {
-        return [
+        $messages = [
             self::RULE_REQUIRED => 'This field is required',
             self::RULE_EMAIL => 'This field must be valid email address',
             self::RULE_MIN => 'Min length of this field must be {min}',
@@ -296,6 +313,7 @@ class Model
             self::RULE_REGEX => 'This field has an invalid format',
             self::RULE_CALLBACK => 'This field failed custom validation',
             self::RULE_IN => 'Selected value is not allowed',
+            self::RULE_ALLOWED => 'Selected value is not allowed',
             self::RULE_IP => 'This field must be a valid IP address',
             self::RULE_UUID => 'This field must be a valid UUID',
             self::RULE_ULID => 'This field must be a valid ULID',
@@ -305,6 +323,11 @@ class Model
             self::RULE_HEX_COLOR => 'This field must be a valid hex color',
             self::RULE_SLUG => 'This field must be a valid lowercase URL slug',
         ];
+        foreach ($messages as $rule => $message) {
+            $messages[$rule] = FrameworkText::get("rule.{$rule}", $message);
+        }
+
+        return $messages;
     }
 
     /**
@@ -480,16 +503,38 @@ class Model
     }
 
     /**
-     * @return array<string, mixed>|false
+     * Options of a select field from `form()`. Instead of an array they may be the name of a list from the table
+     * `allowed_values`, such as `'options' => 'users.status_id'`; a database model finds the list of its column itself.
+     *
+     * @return array<int|string, mixed>|false
      */
     public function getOptionSelects(string $attribute): array|false
     {
-        $form = $this->form();
-        if (!isset($form[$attribute]['options']) || !is_array($form[$attribute]['options'])) {
+        $options = $this->form()[$attribute]['options'] ?? null;
+        if (is_array($options)) {
+            return $options;
+        }
+        $list = is_string($options) ? allowed($options) : $this->allowedList($attribute);
+        if ($list === null) {
             return false;
         }
 
-        return $form[$attribute]['options'];
+        $value = $this->{$attribute} ?? null;
+        $current = \is_int($value) || is_string($value) ? $list->find($value)?->id : null;
+        $fields = [];
+        foreach ($list->options($current) as $id => $label) {
+            $fields[$id] = [$label, $id === $current ? 'selected' : ''];
+        }
+
+        return $fields;
+    }
+
+    /**
+     * List of values allowed in the attribute, or null when it takes any.
+     */
+    public function allowedList(string $attribute): ?AllowedList
+    {
+        return null;
     }
 
     /**

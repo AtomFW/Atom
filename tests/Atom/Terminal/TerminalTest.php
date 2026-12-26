@@ -61,17 +61,46 @@ final class TerminalTest extends TestCase
     {
         \mkdir($this->tempDir . '/public');
         \file_put_contents($this->tempDir . '/public/index.php', '<?php throw new \DomainException("entry file");');
-        $options = new \ReflectionClass(\Atom\Atom::class)->getProperty('serverOptions');
+        $options = new \ReflectionClass(\Atom\Atom::class)->getProperty('insteadOfRun');
 
         try {
             new Terminal(projectRoot: $this->tempDir, colorsEnabled: false)->run(['atom.php', 'serve', '--port=9555']);
             self::fail('The entry file of the application was not used.');
         } catch (\DomainException $e) {
             self::assertSame('entry file', $e->getMessage());
-            self::assertSame(['port' => 9555], $options->getValue());
+            self::assertSame(['port' => 9555], new \ReflectionFunction($options->getValue())->getClosureUsedVariables()['options']);
         } finally {
             $options->setValue(null, null);
         }
+    }
+
+    public function testRouteReviewFindsForgottenRoutes(): void
+    {
+        \mkdir($this->tempDir . '/public');
+        $write = fn(string $routes): int|false => \file_put_contents($this->tempDir . '/public/index.php', <<<PHP
+            <?php
+            \$app = new \ReflectionClass(\Atom\Atom::class)->newInstanceWithoutConstructor();
+            \$app->router = new \Atom\Router(\Atom\HttpFoundation\Request::create(), \Atom\HttpFoundation\Response::createIsolated());
+            {$routes}
+            \$app->run();
+            PHP);
+        $run = function (string ...$options): array {
+            $terminal = new Terminal(projectRoot: $this->tempDir, colorsEnabled: false);
+
+            return [$terminal->run(['atom.php', 'route:review', ...$options]), $terminal->getOutputBuffer()];
+        };
+
+        $write("\$app->router->get('/forgotten', static fn(): string => ''); \$app->router->post('/safe', static fn(): string => '', ['permission' => 'a.b']);");
+        [$code, $output] = $run();
+        self::assertSame(1, $code);
+        self::assertStringContainsString('/forgotten', $output);
+        self::assertStringNotContainsString('/safe', $output);
+
+        $write("\$app->router->get('/open', static fn(): string => '', ['public' => true]); \$app->router->post('/safe', static fn(): string => '', ['permission' => 'a.b']);");
+        [$code, $output] = $run('--all');
+        self::assertSame(0, $code);
+        self::assertStringContainsString('nothing, public', $output);
+        self::assertStringContainsString('a.b', $output);
     }
 
     public function testBannerContainsLogoVersionTsrStatusAndAuthor(): void
@@ -208,7 +237,7 @@ final class TerminalTest extends TestCase
         /** @var array{applied: list<string>, core: list<string>, modules: list<string>, app: list<string>} $payload */
         $payload = \json_decode($jsonOut, true);
         self::assertCount(18, $payload['core']);
-        self::assertCount(15, $payload['modules']);
+        self::assertCount(27, $payload['modules']);
         self::assertContains('at0011_insert_servers', $payload['core']);
         self::assertContains('UserAuth:ua0003_insert_users', $payload['modules']);
 

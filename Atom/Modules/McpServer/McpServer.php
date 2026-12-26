@@ -15,6 +15,7 @@ use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Modules\OAuth\OAuth;
 use Atom\Modules\PerformanceProfiler\PerformanceProfiler;
 use Atom\Modules\TrafficInspector\TrafficInspector;
+use Atom\Permission\PublicRoute;
 use Atom\Support\DataRegistry;
 use Atom\Terminal\Terminal;
 use InvalidArgumentException;
@@ -212,7 +213,7 @@ final class McpServer implements AtomModuleInterface
         $httpPath = (string) ($httpCfg['path'] ?? '/_atom/mcp');
         $maxPayloadBytes = \clamp((int) ($httpCfg['maxPayloadBytes'] ?? 1_048_576), 1024, 16_777_216);
 
-        $app->router->post($httpPath, function (Request $req, Response $res) use ($maxPayloadBytes): string {
+        $app->router->post($httpPath, #[PublicRoute] function (Request $req, Response $res) use ($maxPayloadBytes): string {
             $res->setHeader('Content-Type', 'application/json; charset=utf-8');
 
             if (!$this->isClientAuthorized($req)) {

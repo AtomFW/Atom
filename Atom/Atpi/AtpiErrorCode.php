@@ -19,6 +19,7 @@ enum AtpiErrorCode: string
     case Unauthorized = 'UNAUTHORIZED';
     case InvalidSignature = 'INVALID_SIGNATURE';
     case Forbidden = 'FORBIDDEN';
+    case PasswordRequired = 'PASSWORD_REQUIRED';
     case NotFound = 'NOT_FOUND';
     case MethodNotAllowed = 'METHOD_NOT_ALLOWED';
     case NotAcceptable = 'NOT_ACCEPTABLE';
@@ -41,7 +42,7 @@ enum AtpiErrorCode: string
             self::BadRequest => HttpStatus::BadRequest,
             self::ValidationFailed => HttpStatus::UnprocessableEntity,
             self::Unauthorized, self::InvalidSignature => HttpStatus::Unauthorized,
-            self::Forbidden => HttpStatus::Forbidden,
+            self::Forbidden, self::PasswordRequired => HttpStatus::Forbidden,
             self::NotFound => HttpStatus::NotFound,
             self::MethodNotAllowed => HttpStatus::MethodNotAllowed,
             self::NotAcceptable, self::FormatViolation => HttpStatus::NotAcceptable,

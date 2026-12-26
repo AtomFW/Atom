@@ -12,6 +12,7 @@ use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
+use Atom\Permission\PublicRoute;
 use Atom\Security\ReplayGuard;
 use Atom\Terminal\Terminal;
 use Generator;
@@ -326,7 +327,7 @@ final class AtomExchange implements AtomModuleInterface
         $endpointCfg = \is_array($cfg['endpoint'] ?? null) ? $cfg['endpoint'] : [];
         if (!empty($endpointCfg['on'])) {
             $path = (string) ($endpointCfg['path'] ?? '/_atom/exchange');
-            $app->router->post($path, function (Request $req, Response $res): string {
+            $app->router->post($path, #[PublicRoute] function (Request $req, Response $res): string {
                 $res->setHeader('Content-Type', 'application/octet-stream');
                 try {
                     $rawBody = \trim($req->getRawBody());

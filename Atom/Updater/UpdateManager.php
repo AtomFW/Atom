@@ -17,6 +17,7 @@ use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\HttpFoundation\ResponseFormat;
 use Atom\Modules\ModuleMigrationRunner;
+use Atom\Permission\PublicRoute;
 use Atom\Security\ReplayGuard;
 use InvalidArgumentException;
 use PDO;
@@ -1008,7 +1009,7 @@ final class UpdateManager
         $self = $this;
         $app->router->post(
             $this->endpointPath,
-            static fn(Request $req, Response $res): array => $self->handleHttpRequest($req, $res),
+            #[PublicRoute] static fn(Request $req, Response $res): array => $self->handleHttpRequest($req, $res),
         );
     }
 

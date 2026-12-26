@@ -31,6 +31,27 @@ return [
     'wrapperClass' => (string) env('DB_WRAPPER_CLASS', \Atom\DataBase\Database::class),
 
     /**
+     * Lists of values from the table `allowed_values`, such as roles and statuses (in code `allowed('users.status_id')`).
+     *
+     * - `checkModels`: models refuse to store a value that is not on the list of its column
+     * - `cacheSeconds`: how long other processes may still see an old list after a change
+     * - `scriptLists`: lists that anybody may read as JSON at `/_atom/allowed/{list}`, for example `users.account_type_id`
+     *   (needs `MODULE_ALLOWED_VALUE_MANAGER=true`)
+     * - `usedIn`: other columns with values of a list, checked before a value is deleted, for example
+     *   `'users.status_id' => ['invitations.status_id']`
+     * - `api`: addresses `/atpi/v1/values/...` for changing the lists over HTTP (needs the same module)
+     *
+     * @var array{checkModels: bool, cacheSeconds: int, scriptLists: string|list<string>, usedIn: array<string, list<string>>, api: bool}
+     */
+    'allowedValues' => [
+        'checkModels' => (bool) env('DB_ALLOWED_VALUES_CHECK', true),
+        'cacheSeconds' => (int) env('DB_ALLOWED_VALUES_CACHE_SECONDS', 60),
+        'scriptLists' => env('DB_ALLOWED_VALUES_SCRIPT_LISTS', ''),
+        'usedIn' => [],
+        'api' => (bool) env('DB_ALLOWED_VALUES_API', false),
+    ],
+
+    /**
      * Name of the driver block from `choices` used by the application.
      *
      * Core tables, migrations and queries are written once and run on every listed database.

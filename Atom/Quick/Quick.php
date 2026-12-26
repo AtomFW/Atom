@@ -7,6 +7,7 @@ namespace Atom\Quick;
 use Atom\Atom;
 use Atom\Config\Config;
 use Atom\Config\DotConfig;
+use Atom\Modules\Translation\Translator;
 use Atom\Support\DataRegistry;
 use BackedEnum;
 use DateTimeInterface;
@@ -26,6 +27,7 @@ use UnitEnum;
  *   start of `href`, in `<script>`, in `onclick` and in other places where escaping does not help throws an exception.
  * - `{{{key}}}` is not touched. A key may have any characters except . ( ) | ? { } and quotes.
  * - Values are looked for in the given values, then in the registries. See `QuickPath` for the keys.
+ * - `{{t:cart.title}}` gives a text in the language of the visitor (module Translation).
  * - `{{atom.*}}` and `{{config:*}}` show data of Atom allowed in `config/quick.php`.
  *
  * Inserted values are never searched for further placeholders.
@@ -207,6 +209,10 @@ final readonly class Quick
         if ($match->isForbidden) {
             throw QuickException::because($placeholder, $match->problem);
         }
+        if ($default === null && \str_starts_with($key, 't:') && self::translator() !== null) {
+            // The module decides what happens with a missing text, the same as for t().
+            return $this->convert(self::translator()->text(\substr($key, 2)), $placeholder, $prefix);
+        }
         if ($default !== null) {
             return $this->convert(\substr($default, 1, -1), $placeholder, $prefix);
         }
@@ -279,6 +285,16 @@ final readonly class Quick
         if (\str_starts_with($key, 'config:')) {
             return $this->atomData->config(\substr($key, 7));
         }
+        if (\str_starts_with($key, 't:')) {
+            $translator = self::translator();
+            $name = \substr($key, 2);
+
+            return match (true) {
+                $translator === null => QuickMatch::forbidden('texts in many languages need the module Translation (MODULE_TRANSLATION=true).'),
+                $translator->has($name) => QuickMatch::found($translator->text($name)),
+                default => QuickMatch::missing("there is no text \"{$name}\"."),
+            };
+        }
 
         $names = [];
         $best = null;
@@ -326,6 +342,11 @@ final readonly class Quick
                 'the value is ' . \get_debug_type($value) . ', which cannot be shown as text. Choose one of its properties.',
             ),
         };
+    }
+
+    private static function translator(): ?Translator
+    {
+        return isset(Atom::$app) ? Atom::$app->translator : null;
     }
 
     private static function applicationData(): ?DataRegistry

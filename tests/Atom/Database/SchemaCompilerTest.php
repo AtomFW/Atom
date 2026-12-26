@@ -113,7 +113,7 @@ final class SchemaCompilerTest extends TestCase
     public function testEveryBuiltInMigrationCanBeWrittenForEveryDatabase(AbstractPlatform $platform): void
     {
         $files = self::migrationFiles();
-        self::assertCount(33, $files);
+        self::assertCount(45, $files);
 
         foreach ($files as $file) {
             $migration = SchemaMigrationLoader::load($file);

@@ -26,12 +26,12 @@ return [
     /**
      * Data of Atom allowed as `{{atom.*}}`. Everything else throws an exception.
      *
-     * Available: name, version, url, locale, date, datetime, year, request.path, request.method, user.id, user.name
+     * Available: name, version, url, locale (main language), language (of the visitor), date, datetime, year, request.path, request.method, user.id, user.name
      * and core.* (core.version, core.author…). `core.*` allows a whole branch, `*` everything, an empty text nothing.
      *
      * @var string|list<string>
      */
-    'atom' => env('QUICK_ATOM', 'name,version,core.version,url,locale,date,year'),
+    'atom' => env('QUICK_ATOM', 'name,version,core.version,url,locale,language,date,year'),
 
     /**
      * Settings allowed as `{{config:*}}`, for example `app.name` or a whole branch `app.head.*`.

@@ -21,14 +21,15 @@ use Stringable;
 final readonly class QuickAtomData
 {
     /** @var list<string> */
-    public const array DEFAULT_ATOM = ['name', 'version', 'core.version', 'url', 'locale', 'date', 'year'];
+    public const array DEFAULT_ATOM = ['name', 'version', 'core.version', 'url', 'locale', 'language', 'date', 'year'];
 
     /** @var list<string> */
     public const array DEFAULT_CONFIG = ['app.name', 'app.locale', 'app.uri'];
 
     /** @var list<string> Everything this class can give under `atom.`, apart from `core.*` (`Atom/AboutAtom.php`). */
     private const array NAMES = [
-        'name', 'version', 'url', 'locale', 'date', 'datetime', 'year', 'request.path', 'request.method', 'user.id', 'user.name',
+        'name', 'version', 'url', 'locale', 'language', 'date', 'datetime', 'year', 'request.path', 'request.method',
+        'user.id', 'user.name',
     ];
 
     /** @var list<string> Last parts of configuration keys that name a user or a database. */
@@ -62,6 +63,7 @@ final readonly class QuickAtomData
             'version' => DotConfig::get('atom.core.version', $missing),
             'url' => DotConfig::get('app.uri', $missing),
             'locale' => DotConfig::get('app.locale', $missing),
+            'language' => $app?->translator?->locale() ?? DotConfig::get('app.locale', $missing),
             'date' => \date((string) DotConfig::get('app.dateFormat', 'Y-m-d')),
             'datetime' => \date((string) DotConfig::get('app.datetimeFormat', 'Y-m-d H:i')),
             'year' => \date('Y'),

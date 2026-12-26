@@ -7,6 +7,8 @@ namespace Atom\DataBase\Schema;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Schema\AbstractSchemaManager;
 use Doctrine\DBAL\Schema\ForeignKeyConstraint;
+use Doctrine\DBAL\Types\StringType;
+use Doctrine\DBAL\Types\TextType;
 
 /**
  * Reads the schema through the schema manager of Doctrine DBAL. Names are compared without regard to letter case.
@@ -59,6 +61,20 @@ final readonly class SchemaInspector implements SchemaInspectorInterface
         }
 
         return $names;
+    }
+
+    /**
+     * Tells whether the column keeps texts rather than numbers or dates.
+     */
+    public function isTextColumn(string $table, string $column): bool
+    {
+        foreach ($this->tableExists($table) ? $this->manager()->introspectTableColumnsByQuotedName($table) : [] as $found) {
+            if (self::contains([$found->getObjectName()->getIdentifier()->getValue()], $column)) {
+                return $found->getType() instanceof StringType || $found->getType() instanceof TextType;
+            }
+        }
+
+        return false;
     }
 
     #[\Override]

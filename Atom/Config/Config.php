@@ -48,6 +48,8 @@ final class Config extends EnvironmentVariables
         'updater',
         'http',
         'quick',
+        'permission',
+        'translation',
     ];
 
     /**
@@ -55,7 +57,7 @@ final class Config extends EnvironmentVariables
      *
      * @var list<string>
      */
-    protected static array $optionalConfigFileName = ['http', 'quick'];
+    protected static array $optionalConfigFileName = ['http', 'quick', 'permission', 'translation'];
 
     public function __construct(
         string $appPath,

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Atom\AllowedValue\AllowedList;
 use Atom\Async\Async;
 use Atom\Async\AsyncEventQueue;
 use Atom\Async\Future;
@@ -61,6 +62,51 @@ if (!\function_exists('quick')) {
     function quick(): Quick
     {
         return isset(Atom::$app) && isset(Atom::$app->quick) ? Atom::$app->quick : Quick::fromConfig();
+    }
+}
+
+if (!\function_exists('can')) {
+    /**
+     * Tells whether the current person has the permission, also in views: `if (can('articles.edit', $article))`.
+     *
+     * @param mixed $about Thing given to the rule of the permission
+     * @param string $in Place such as `forum:3`
+     */
+    function can(string $permission, mixed $about = null, string $in = ''): bool
+    {
+        return Atom::$app->permissions->can($permission, $about, $in);
+    }
+}
+
+if (!\function_exists('t')) {
+    /**
+     * Text in the language of the visitor: `t('cart.items', ['count' => 3])`. Escape it before putting it in HTML.
+     *
+     * @param array<string, mixed> $values Values for the names in braces
+     * @param string|null $locale Another language
+     */
+    function t(string $key, array $values = [], ?string $locale = null): string
+    {
+        $translator = Atom::$app->translator
+            ?? throw new LogicException('t() needs the module Translation (MODULE_TRANSLATION=true).');
+
+        return $translator->text($key, $values, $locale);
+    }
+}
+
+if (!\function_exists('allowed')) {
+    /**
+     * Values allowed in a column, by name: `allowed('users.status_id')->id('active')`. A misspelt name throws an exception
+     * with the correct ones.
+     *
+     * @param string $list Table and column from `allowed_values`
+     */
+    function allowed(string $list): AllowedList
+    {
+        $values = Atom::$app->allowedValues
+            ?? throw new LogicException('allowed() needs a database, because the values are in the table allowed_values.');
+
+        return $values->list($list);
     }
 }
 

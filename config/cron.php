@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Cron & Scheduled Tasks configuration template (`Atom\Cron\CronScheduler`)
+ * Cron & Scheduled Tasks configuration template (`Atom\Modules\Cron\CronScheduler`)
  */
 
 return [

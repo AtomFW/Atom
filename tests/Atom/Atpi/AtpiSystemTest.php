@@ -133,7 +133,6 @@ final class AtpiSystemTest extends TestCase
         self::assertTrue($app->isAtpiMode());
         self::assertSame('', $app->headTag);
         self::assertSame('', $app->scheme);
-        self::assertFalse(isset($app->dom));
 
         // The kernel passes `security.trustedProxies` to every request
         self::assertTrue(Request::create(server: ['REMOTE_ADDR' => '10.0.0.1', 'HTTP_X_FORWARDED_PROTO' => 'https'])->isSecure());
@@ -301,7 +300,6 @@ final class AtpiSystemTest extends TestCase
             self::assertFalse($fpmAtpiBootApp->isAtpiMode());
             self::assertSame('', $fpmAtpiBootApp->headTag);
             self::assertSame('', $fpmAtpiBootApp->scheme);
-            self::assertFalse(isset($fpmAtpiBootApp->dom));
         } finally {
             if ($prevUri === null) {
                 unset($_SERVER['REQUEST_URI']);
@@ -540,7 +538,7 @@ final class AtpiSystemTest extends TestCase
             'mail' => ['default' => 'smtp', 'choices' => ['smtp' => ['driver' => 'smtp']]],
             'auth' => ['default' => ['provider' => 'user'], 'provider' => ['user' => ['driver' => 'native', 'model' => 'App\\Models\\User']]],
             'filesystem' => ['default' => 'local', 'choices' => ['local' => ['driver' => 'local']]],
-            'modul' => ['enabled' => ['String' => ['on' => true]], 'required' => ['String']],
+            'modul' => ['enabled' => ['NameGenerator' => ['on' => true]], 'required' => ['NameGenerator']],
             'logger' => ['default' => 'log', 'choices' => ['log' => ['driver' => 'log', 'path' => $this->sandboxRoot . '/runtime/log/']], 'globalErrors' => ['on' => false]],
             'cluster' => ['on' => false, 'default' => 'memory', 'choices' => ['memory' => ['driver' => 'memory']]],
             'oauth' => ['on' => false, 'default' => 'memory', 'choices' => ['memory' => ['driver' => 'memory']]],

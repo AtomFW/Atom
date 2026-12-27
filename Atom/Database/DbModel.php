@@ -256,6 +256,11 @@ abstract class DbModel extends Model
         }
         $row = $this->rowForDatabase($db);
         self::assertAllowed($row);
+        // An empty key is left out, because PostgreSQL does not replace NULL with the next number.
+        $key = \array_key_first(self::mapCriteriaColumns($db, [static::primaryKey() => null]));
+        if (\count($row) > 1 && !isset($row[$key])) {
+            unset($row[$key]);
+        }
         $id = self::measured('insert', static fn(): int|string => $db->insertRow(static::tableName(), $row));
         $this->rememberId($id);
 

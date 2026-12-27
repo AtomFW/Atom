@@ -11,6 +11,7 @@ use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\LogStream\LogStream;
 use Atom\Modules\LogStream\LogStreamAuth;
+use Atom\Modules\VisitorStats\VisitorStats;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -76,10 +77,11 @@ final class CoreFixesVerificationTest extends TestCase
         try {
             $app = new Atom($this->sandboxRoot);
 
-            // 1. ConnectionInformation boots cleanly when HTTP_USER_AGENT is empty/absent
-            self::assertSame('', $app->connectionInformation->getUserAgent());
-            self::assertNull($app->connectionInformation->getBrowserVersion());
-            self::assertSame('Unknown', $app->connectionInformation->getBrowserName());
+            // 1. Data about the browser are ready also when HTTP_USER_AGENT is empty/absent
+            $connection = atom_module(VisitorStats::class)->connection();
+            self::assertSame('', $connection->getUserAgent());
+            self::assertNull($connection->getBrowserVersion());
+            self::assertSame('Unknown', $connection->getBrowserName());
 
             // 2. Public cache getters return the exact shared CacheWrapper instance of the kernel
             $cache = $app->getCache();
@@ -236,7 +238,7 @@ final class CoreFixesVerificationTest extends TestCase
                 'provider' => ['user' => ['driver' => 'native', 'model' => 'App\\Models\\User']],
             ],
             'filesystem' => ['default' => 'local', 'choices' => ['local' => ['driver' => 'local']]],
-            'modul' => ['enabled' => ['String' => ['on' => true]], 'required' => ['String']],
+            'modul' => ['enabled' => ['NameGenerator' => ['on' => true], 'VisitorStats' => ['on' => true]], 'required' => ['NameGenerator']],
             'logger' => [
                 'default' => 'log',
                 'choices' => ['log' => ['driver' => 'log', 'path' => $this->sandboxRoot . '/runtime/log/']],

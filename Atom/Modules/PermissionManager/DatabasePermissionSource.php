@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace Atom\Modules\PermissionManager;
 
-use Atom\Modules\UserAuth\UserModel;
 use Atom\Permission\AssignedRole;
 use Atom\Permission\AssignedRule;
 use Atom\Permission\ConfigPermissionSource;
 use Atom\Permission\PermissionSheet;
 use Atom\Permission\PermissionSourceInterface;
 use Atom\Permission\RoleBook;
+use Atom\User\UserModel;
 use Override;
 
 /**

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\AtomExchange;
 
+use Atom\Async\Async;
 use Atom\Atom;
 use Atom\Cache\Contract\RedisAdapterInterface;
 use Atom\Cache\InMemoryRedisAdapter;
@@ -15,6 +16,7 @@ use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Permission\PublicRoute;
 use Atom\Security\ReplayGuard;
 use Atom\Terminal\Terminal;
+use Closure;
 use Generator;
 use Io\Poll\Context as PollContext;
 use Io\Poll\Event as PollEvent;
@@ -140,6 +142,16 @@ final class AtomExchange implements AtomModuleInterface
         $clone->enforceRecipientMatch = $this->enforceRecipientMatch;
 
         return $clone;
+    }
+
+    /**
+     * Takes the shared secret from this function every time, so it may change while the process works.
+     *
+     * @param Closure(): list<string> $secrets The current secret, then others that are still accepted
+     */
+    public function useSecrets(Closure $secrets): void
+    {
+        $this->cipher->useSecrets($secrets);
     }
 
     public function setRedisAdapter(?RedisAdapterInterface $adapter): void
@@ -567,7 +579,8 @@ final class AtomExchange implements AtomModuleInterface
 
     /**
      * Multiplexes encrypted frames in parallel across multiple non-blocking stream/socket peers
-     * using PHP 8.6 native `\Io\Poll\Context` (zero `stream_select()` overhead).
+     * using PHP 8.6 native `\Io\Poll\Context` (zero `stream_select()` overhead). Streams of Swoole / OpenSwoole do not work
+     * with it, so there every peer is served by its own coroutine.
      *
      * @param array<string, resource> $peerStreams Map of `recipientNodeId => connected stream`
      * @return array<string, ExchangePacket> Decrypted replies indexed by `recipientNodeId`
@@ -583,6 +596,10 @@ final class AtomExchange implements AtomModuleInterface
         }
 
         $waitTimeout = $timeout ?? Duration::fromMilliseconds(1000);
+        if (Async::isInSwooleCoroutine()) {
+            return $this->exchangeInCoroutines($peerStreams, $channel, $payload, $waitTimeout);
+        }
+
         $poll = new PollContext();
 
         /** @var array<string, array{stream: resource, watcher: \Io\Poll\Watcher, writeBuf: string, readBuf: string, done: bool}> $states */
@@ -663,6 +680,40 @@ final class AtomExchange implements AtomModuleInterface
                 if ($st['watcher']->isActive()) {
                     $st['watcher']->remove();
                 }
+            }
+        }
+
+        return $replies;
+    }
+
+    /**
+     * @param array<string, resource> $peerStreams
+     * @return array<string, ExchangePacket>
+     */
+    private function exchangeInCoroutines(array $peerStreams, string $channel, mixed $payload, Duration $timeout): array
+    {
+        $tasks = [];
+        foreach (\array_filter($peerStreams, \is_resource(...)) as $peerId => $stream) {
+            $frame = $this->sealFrame((string) $peerId, $channel, $payload, false) . "\n";
+            $tasks[$peerId] = static function () use ($stream, $frame, $timeout): string {
+                \stream_set_blocking($stream, true);
+                \stream_set_timeout($stream, $timeout->seconds, \intdiv($timeout->nanoseconds, 1000));
+                while ($frame !== '') {
+                    $written = \fwrite($stream, $frame);
+                    if ($written === false || $written === 0) {
+                        return '';
+                    }
+                    $frame = \substr($frame, $written);
+                }
+
+                return \trim((string) \fgets($stream));
+            };
+        }
+
+        $replies = [];
+        foreach ((isset(Atom::$app) ? Atom::$app->async : new Async())->all($tasks) as $peerId => $line) {
+            if ($line !== '') {
+                $replies[$peerId] = $this->openFrame($line, false);
             }
         }
 

@@ -8,6 +8,7 @@ use Atom\Form\Form;
 use Atom\Quick\Quick;
 use Atom\Quick\QuickContext;
 use Atom\Quick\QuickException;
+use Atom\Support\ShortText;
 use Atom\Support\ViewCache;
 use ParseError;
 use PhpToken;
@@ -307,7 +308,7 @@ final class RunnerCompiler
      */
     private function flags(string $placeholder, ?string $variables, string $prefix, bool $isRaw): string
     {
-        $shown = \mb_strimwidth((string) \preg_replace('/\s+/', ' ', $placeholder), 0, 100, '...', 'UTF-8');
+        $shown = ShortText::of((string) \preg_replace('/\s+/', ' ', $placeholder), 100);
 
         return self::text($shown)
             . ($variables === null ? '' : ", {$variables}")

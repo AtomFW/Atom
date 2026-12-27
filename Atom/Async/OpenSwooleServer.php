@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Async;
 
 use Atom\Atom;
+use Atom\Cache\RespConnections;
 use Atom\Config\Config;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
@@ -136,6 +137,9 @@ final class OpenSwooleServer
 
     /**
      * Enables preemptive coroutine I/O hooks on OpenSwoole or Swoole runtime when available.
+     *
+     * Files are left out. A coroutine paused while PHP reads the file of a class makes the class look missing to the other
+     * coroutines, and one paused while it holds `flock()` stops the whole worker when another asks for the same lock.
      */
     public static function enableCoroutineRuntimeHooks(bool $preferOpenSwoole = true): bool
     {
@@ -150,6 +154,11 @@ final class OpenSwooleServer
                     if ($ref->getNumberOfParameters() >= 2 && \defined($runtimeCls . '::HOOK_ALL')) {
                         /** @var int $hookAll */
                         $hookAll = \constant($runtimeCls . '::HOOK_ALL');
+                        foreach (['HOOK_FILE', 'HOOK_STDIO'] as $fileHook) {
+                            if (\defined("{$runtimeCls}::{$fileHook}")) {
+                                $hookAll &= ~(int) \constant("{$runtimeCls}::{$fileHook}");
+                            }
+                        }
                         $runtimeCls::enableCoroutine(true, $hookAll);
                     } else {
                         $runtimeCls::enableCoroutine(true);
@@ -221,6 +230,7 @@ final class OpenSwooleServer
         $atomRequest = self::createAtomRequest($rawRequest);
         $atomResponse = Response::createIsolated();
         $body = '';
+        $this->app->becomeServer($this->preferOpenSwoole);
 
         try {
             $body = $this->app->handle($atomRequest, $atomResponse);
@@ -261,6 +271,8 @@ final class OpenSwooleServer
             if ($stream !== null && !$atomRequest->isHead()) {
                 foreach ($stream as $chunk) {
                     $frame = (string) $chunk;
+                    // A stream may stay open for hours and mostly waits.
+                    $this->app->db?->releaseConnection();
                     if (\method_exists($rawResponse, 'write')) {
                         $written = $rawResponse->write($frame);
                         if ($written === false) {
@@ -310,6 +322,7 @@ final class OpenSwooleServer
             self::enableCoroutineRuntimeHooks($this->preferOpenSwoole);
         }
 
+        $this->app->becomeServer($this->preferOpenSwoole);
         $this->app->rateLimiter->enforceForServer();
 
         $pidDir = \dirname($this->pidFile);
@@ -345,6 +358,11 @@ final class OpenSwooleServer
                 $this->dispatchRequest($req, $res);
             });
         }
+
+        // Worker processes are copies of this one and must not share its connections to the database and Redis.
+        $this->app->db?->close();
+        $this->app->cache()->releaseConnections();
+        RespConnections::closeIdle();
 
         if (\method_exists($server, 'start')) {
             $server->start();

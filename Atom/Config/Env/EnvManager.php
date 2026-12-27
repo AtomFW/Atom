@@ -18,7 +18,6 @@ use SensitiveParameter;
 final class EnvManager
 {
     private const int MAX_VALUE_LENGTH = 500;
-    private const int LOCK_ATTEMPTS = 20;
     private const string OLD_CONFIGURATION = 'After changing .env restart the server or run "php atom.php config:clear"';
 
     private readonly string $projectRoot;
@@ -133,7 +132,7 @@ final class EnvManager
     public function set(string $key, #[SensitiveParameter] string|int|float|bool $value): array
     {
         self::assertName($key);
-        $lock = $this->lock();
+        $lock = new EnvEditor($this->projectRoot)->lock();
 
         try {
             $file = $this->file();
@@ -330,35 +329,6 @@ final class EnvManager
         }
 
         throw new EnvAccessDeniedException(($action === 'get' ? 'Reading ' : 'Changing ') . "{$key} is refused: {$reason}.");
-    }
-
-    /**
-     * @return resource
-     */
-    private function lock(): mixed
-    {
-        $directory = $this->projectRoot . '/runtime/temp';
-        \set_error_handler(static fn(): bool => true);
-        try {
-            $handle = \is_dir($directory) || \mkdir($directory, 0750, true) || \is_dir($directory)
-                ? \fopen($directory . '/env.lock', 'c')
-                : false;
-        } finally {
-            \restore_error_handler();
-        }
-        if ($handle === false) {
-            throw new RuntimeException('The lock file in runtime/temp cannot be created, so nothing was changed.');
-        }
-
-        for ($attempt = 0; $attempt < self::LOCK_ATTEMPTS; $attempt++) {
-            if (\flock($handle, \LOCK_EX | \LOCK_NB)) {
-                return $handle;
-            }
-            \usleep(100_000);
-        }
-        \fclose($handle);
-
-        throw new RuntimeException('Another change of the .env file is in progress. Try again in a moment.');
     }
 
     private function isConfigCached(): bool

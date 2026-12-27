@@ -6,17 +6,18 @@ namespace Tests\Atom\Modules;
 
 use Atom\Atom;
 use Atom\Controller;
-use Atom\Exception\ForbiddenException;
-use Atom\Log\T4LOG;
 use Atom\DataBase\Schema\SchemaMigration;
 use Atom\DataBase\Schema\SchemaMigrationLoader;
+use Atom\Exception\ForbiddenException;
+use Atom\Log\T4LOG;
 use Atom\Modules\ModuleMigrationRunner;
-use Atom\Modules\UserAuth\Account;
 use Atom\Modules\UserAuth\Middlewares\AuthMiddleware;
 use Atom\Modules\UserAuth\UserAuth;
-use Atom\Modules\UserAuth\UserModel;
 use Atom\Modules\UserAuth\UserSession;
 use Atom\Session\Session;
+use Atom\User\Account;
+use Atom\User\PasswordHasher;
+use Atom\User\UserModel;
 use PDO;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
@@ -181,9 +182,10 @@ final class UserAuthTest extends TestCase
         self::assertSame('UserAuth', $module->getName());
         self::assertSame(UserAuth::VERSION, $module->getVersion());
 
-        $hash = $module->hashPassword('StrongSecret#2026', ['driver' => 'bcrypt', 'bcryptCost' => 4]);
-        self::assertTrue($module->verifyPassword('StrongSecret#2026', $hash));
-        self::assertFalse($module->verifyPassword('WrongPassword', $hash));
+        $hasher = new PasswordHasher(['driver' => 'bcrypt', 'bcryptCost' => 4]);
+        $hash = $hasher->hash('StrongSecret#2026');
+        self::assertTrue($hasher->verify('StrongSecret#2026', $hash));
+        self::assertFalse($hasher->verify('WrongPassword', $hash));
 
         $pdo = new PDO('sqlite::memory:');
         $runner = new ModuleMigrationRunner($pdo);

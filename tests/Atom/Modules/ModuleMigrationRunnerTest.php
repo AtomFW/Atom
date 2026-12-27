@@ -93,7 +93,7 @@ SQL;
         $runner = new ModuleMigrationRunner($this->pdo, 'at_', $realModulesDir);
 
         $applied = $runner->migrateUp();
-        self::assertCount(27, $applied);
+        self::assertCount(34, $applied);
         self::assertContains('AccessGuard:ag0001_create_access_guard_rules', $applied);
         self::assertContains('UserAuth:ua0001_create_users', $applied);
         self::assertContains('UserAuth:ua0003_insert_users', $applied);
@@ -103,7 +103,7 @@ SQL;
         self::assertGreaterThan(0, $insertedId);
 
         $rolledBack = $runner->migrateDown(null, steps: \count($applied));
-        self::assertCount(27, $rolledBack);
+        self::assertCount(34, $rolledBack);
     }
 
     public function testUserAuthModuleMigrationsRunCollisionFreeOnPrePopulatedUsersTable(): void

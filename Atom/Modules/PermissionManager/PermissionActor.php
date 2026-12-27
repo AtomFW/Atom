@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\PermissionManager;
 
-use Atom\Modules\UserAuth\UserModel;
+use Atom\User\UserModel;
 use InvalidArgumentException;
 
 /**

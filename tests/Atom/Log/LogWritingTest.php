@@ -217,6 +217,21 @@ final class LogWritingTest extends TestCase
         self::assertTrue(new RepeatedEntries($this->directory . '/.repeats.json', 60)->register('a', 5, 'x')['isNew']);
     }
 
+    public function testLongTextIsCutToValidText(): void
+    {
+        $entries = new RepeatedEntries($this->directory . '/cut.json', 1);
+        $entries->register('a', 6, \str_repeat('ż', 400), 100);
+        $entries->register('a', 6, \str_repeat('ż', 400), 100);
+        $entries->register('b', 6, 'a' . \str_repeat('ż', 400), 100);
+        $entries->register('b', 6, 'a' . \str_repeat('ż', 400), 100);
+
+        $texts = \array_column($entries->register('c', 6, 'c', 200)['finished'], 'text');
+        self::assertCount(2, $texts);
+        foreach ($texts as $text) {
+            self::assertSame(1, \preg_match('/ż{149}/u', $text));
+        }
+    }
+
     public function testLoggerCountsOnlyRepeatedWarningsAndErrors(): void
     {
         $log = new T4LOG(['logRootDir' => $this->directory . '/', 'repeatSeconds' => 60]);

@@ -7,7 +7,7 @@ namespace Atom;
 use Atom\AllowedValue\AllowedList;
 use Atom\Filter\InputFilter;
 use Atom\Filter\TypeCaster;
-use Atom\Modules\Translation\FrameworkText;
+use Atom\Language\FrameworkText;
 use LogicException;
 
 use function array_flip;

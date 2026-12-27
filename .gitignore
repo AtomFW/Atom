@@ -20,6 +20,7 @@ doctum.phar
 /runtime/cache/*
 /runtime/temp/*
 /runtime/state/*
+/runtime/backup-*
 /runtime/sessions/*
 /storage/public/**/
 /storage/private/**/
@@ -50,8 +51,6 @@ agy.exe
 autoload.php
 doctum.config.php
 /runtime/docs/*
-/Atom/Report/report_function.php
-/Atom/Report/AutoReport.php
 
 ### --- Testy (wykluczenie pozostałości i plików nietestowych) --- ###
 /tests/**/*
@@ -60,6 +59,6 @@ doctum.config.php
 !/tests/**/UploadMocks.php
 !/tests/**/*TestCase.php
 !/tests/**/TestDatabases.php
+!/tests/**/TestApplication.php
+!/tests/**/PermissionPeople.php
 !/tests/**/server.php
-
-/Atom/Report/AutoReport.php

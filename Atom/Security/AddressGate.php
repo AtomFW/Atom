@@ -6,7 +6,6 @@ namespace Atom\Security;
 
 use Atom\Exception\NotFoundException;
 use Atom\HttpFoundation\Request;
-use Atom\Modules\AccessGuard\ClientFingerprint;
 
 /**
  * Opens diagnostic pages only for chosen addresses. Everyone else gets the same answer as for a page that does not exist.
@@ -36,7 +35,7 @@ final readonly class AddressGate
 
         $ip = $request->getClientIp('', trustProxy: true);
 
-        return \array_any($this->rules, static fn(string $rule): bool => ClientFingerprint::ipMatchesRule($ip, $rule));
+        return \array_any($this->rules, static fn(string $rule): bool => AddressRule::matches($ip, $rule));
     }
 
     /**

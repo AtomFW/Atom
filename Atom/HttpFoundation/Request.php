@@ -8,7 +8,7 @@ use Atom\Atom;
 use Atom\Filter\InputFilter;
 use Atom\Filter\TypeCaster;
 use Atom\Model;
-use Atom\Modules\AccessGuard\ClientFingerprint;
+use Atom\Security\AddressRule;
 use SortDirection;
 
 /**
@@ -943,7 +943,7 @@ class Request
 
     private static function isTrustedProxy(string $ip): bool
     {
-        return \array_any(self::$trustedProxies, static fn(string $proxy): bool => ClientFingerprint::ipMatchesRule($ip, $proxy));
+        return \array_any(self::$trustedProxies, static fn(string $proxy): bool => AddressRule::matches($ip, $proxy));
     }
 
     /**

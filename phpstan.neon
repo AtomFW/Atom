@@ -11,6 +11,7 @@ parameters:
             - logs/*
             - Atom/Modules/*/tests/*
         analyse:
-            - Atom/Lib/*
+            - Atom/Modules/Dom/Tdom/*
+            - Atom/Modules/VisitorStats/Is_bot/*
     parallel:
         maximumNumberOfProcesses: 1

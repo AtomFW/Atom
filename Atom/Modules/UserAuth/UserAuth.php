@@ -9,8 +9,10 @@ use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Terminal\Terminal;
+use Atom\User\Account;
+use Atom\User\PasswordConfirmation;
+use Atom\User\UserModel;
 use Override;
-use SensitiveParameter;
 
 /**
  * Internal Atom authentication & user login module (`Atom\Modules\UserAuth`).
@@ -124,86 +126,6 @@ final class UserAuth implements AtomModuleInterface
         $response->statusCode($isCorrect ? 200 : 422);
 
         return ['confirmed' => $isCorrect];
-    }
-
-    /**
-     * Hashes a plaintext password using `config/auth.php` Argon2id / Bcrypt policy.
-     *
-     * @param array<string, mixed> $hashingConfig
-     */
-    public function hashPassword(
-        #[SensitiveParameter]
-        string $plainPassword,
-        array $hashingConfig = [],
-    ): string {
-        [$algorithm, $options] = self::hashingPolicy($hashingConfig);
-
-        return \password_hash($plainPassword, $algorithm, $options);
-    }
-
-    /**
-     * Verifies a plaintext password against a stored password hash.
-     *
-     * Pass `''` as the hash when the account does not exist: the answer is `false`, but it takes as long as for
-     * an existing account, so the time does not reveal which accounts exist.
-     *
-     * @param array<string, mixed> $hashingConfig
-     */
-    public function verifyPassword(
-        #[SensitiveParameter]
-        string $plainPassword,
-        #[SensitiveParameter]
-        string $passwordHash,
-        array $hashingConfig = [],
-    ): bool {
-        if ($passwordHash === '') {
-            $this->hashPassword($plainPassword, $hashingConfig);
-            return false;
-        }
-
-        return \password_verify($plainPassword, $passwordHash);
-    }
-
-    /**
-     * Tells whether the hash was made with an older algorithm or cost than `config/auth.php` asks for. Such a password
-     * should be hashed again after a successful login, the only moment when its plain text is known.
-     *
-     * @param array<string, mixed> $hashingConfig
-     */
-    public function needsRehash(#[SensitiveParameter] string $passwordHash, array $hashingConfig = []): bool
-    {
-        [$algorithm, $options] = self::hashingPolicy($hashingConfig);
-
-        return \password_needs_rehash($passwordHash, $algorithm, $options);
-    }
-
-    /**
-     * The `hashing` part of `config/auth.php`.
-     *
-     * @return array<string, mixed>
-     */
-    public static function configuredHashing(): array
-    {
-        $auth = isset(Atom::$app) && isset(Atom::$app->config) ? Atom::$app->config->get('auth') : [];
-
-        return \is_array($auth) && \is_array($auth['hashing'] ?? null) ? $auth['hashing'] : [];
-    }
-
-    /**
-     * @param array<string, mixed> $hashingConfig
-     * @return array{string, array<string, int>}
-     */
-    private static function hashingPolicy(array $hashingConfig): array
-    {
-        $driver = \strtolower((string) ($hashingConfig['driver'] ?? 'argon2id'));
-        if ($driver === 'argon2id' && \defined('PASSWORD_ARGON2ID')) {
-            return [\PASSWORD_ARGON2ID, [
-                'memory_cost' => \clamp((int) ($hashingConfig['memoryCost'] ?? 65536), 8192, 4_194_304),
-                'time_cost' => \clamp((int) ($hashingConfig['timeCost'] ?? 4), 1, 64),
-            ]];
-        }
-
-        return [\PASSWORD_BCRYPT, ['cost' => \clamp((int) ($hashingConfig['bcryptCost'] ?? 12), 4, 31)]];
     }
 
     #[Override]

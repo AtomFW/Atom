@@ -11,7 +11,7 @@ declare(strict_types=1);
  * executes due tasks via `Atom\Async\Async`, and logs errors via `T4LOG`.
  */
 
-use Atom\Cron\CronScheduler;
+use Atom\Modules\Cron\CronScheduler;
 
 // Some hosting providers start cron jobs with php-cgi, so only a request coming from a browser is refused.
 if (\PHP_SAPI !== 'cli' && (isset($_SERVER['REQUEST_METHOD']) || isset($_SERVER['REMOTE_ADDR']))) {

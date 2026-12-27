@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Permission;
 
-use Atom\Modules\UserAuth\UserModel;
+use Atom\User\UserModel;
 
 /**
  * Knows the roles and permissions of people. Replace it with `Permissions::useSource()` to keep them in another place.

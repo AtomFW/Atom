@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Atom\Terminal;
 
 use Atom\Modules\NameGenerator\Name;
+use Atom\Modules\Shrink\Shrink;
 use Atom\Terminal\Terminal;
 use InvalidArgumentException;
 use PDO;
@@ -37,6 +38,41 @@ final class TerminalTest extends TestCase
         }
     }
 
+    private function terminalWithMinify(): Terminal
+    {
+        return new Shrink()->registerCommands(new Terminal(projectRoot: $this->tempDir, colorsEnabled: false));
+    }
+
+    public function testServerIdIsConstantUntilItIsRenewed(): void
+    {
+        $previous = $_ENV['APP_SERVER_UUID'] ?? null;
+        unset($_ENV['APP_SERVER_UUID']);
+        $terminal = new Terminal(projectRoot: $this->tempDir, colorsEnabled: false);
+        $uuid = static function (string ...$options) use ($terminal): string {
+            self::assertSame(0, $terminal->run(['atom.php', 'server:id', '--json', ...$options]));
+
+            return $terminal->getLastReturnValue()['uuid'];
+        };
+
+        try {
+            $first = $uuid();
+            self::assertSame($first, $uuid());
+            self::assertStringContainsString($first, $terminal->getOutputBuffer());
+            $second = $uuid('--renew');
+            self::assertNotSame($first, $second);
+            self::assertSame($second, $uuid());
+
+            $_ENV['APP_SERVER_UUID'] = '01a0b0c0-d0e0-7f00-8a10-203040506070';
+            self::assertSame('01a0b0c0-d0e0-7f00-8a10-203040506070', $uuid());
+            self::assertSame(1, $terminal->run(['atom.php', 'server:id', '--renew']), 'the UUID from .env is not changed here');
+        } finally {
+            unset($_ENV['APP_SERVER_UUID']);
+            if ($previous !== null) {
+                $_ENV['APP_SERVER_UUID'] = $previous;
+            }
+        }
+    }
+
     public function testMinifyKeepsFilesOfTheSameNameApart(): void
     {
         foreach (['css/global/main.css' => 'body { margin: 0; }', 'css/admin/main.css' => 'nav { margin: 1px; }', 'js/app/main.js' => 'let a = 1;'] as $file => $content) {
@@ -45,12 +81,12 @@ final class TerminalTest extends TestCase
         }
         $assets = $this->tempDir . '/storage/assets';
 
-        self::assertSame(0, new Terminal(projectRoot: $this->tempDir, colorsEnabled: false)->run(['atom.php', 'minify']));
+        self::assertSame(0, $this->terminalWithMinify()->run(['atom.php', 'minify']));
         self::assertSame('body{margin:0}', \file_get_contents($assets . '/css/global/main.min.css'));
         self::assertSame('nav{margin:1px}', \file_get_contents($assets . '/css/admin/main.min.css'));
         self::assertSame('let a=1', \file_get_contents($assets . '/js/app/main.min.js'));
 
-        self::assertSame(0, new Terminal(projectRoot: $this->tempDir, colorsEnabled: false)->run(['atom.php', 'minify', '--single']));
+        self::assertSame(0, $this->terminalWithMinify()->run(['atom.php', 'minify', '--single']));
         $single = (string) \file_get_contents($assets . '/css/global/main.min.css');
         self::assertStringContainsString('body{margin:0}', $single);
         self::assertStringContainsString('nav{margin:1px}', $single);
@@ -169,7 +205,7 @@ final class TerminalTest extends TestCase
 
     public function testAutocompleteAndFuzzyCommandSuggestions(): void
     {
-        $terminal = new Terminal(colorsEnabled: false);
+        $terminal = $this->terminalWithMinify();
 
         $modCompletions = $terminal->complete('module:');
         self::assertContains('module:list', $modCompletions);
@@ -228,7 +264,7 @@ final class TerminalTest extends TestCase
         \file_put_contents($srcCss . '/theme.css', "body {\n    color: #ffffff;\n}\n");
         \file_put_contents($srcJs . '/app.js', "function greet() {\n    return 42;\n}\n");
 
-        $terminal = new Terminal(colorsEnabled: false);
+        $terminal = $this->terminalWithMinify();
         $code = $terminal->run([
             'atom.php',
             'minify',
@@ -271,9 +307,9 @@ final class TerminalTest extends TestCase
 
         /** @var array{applied: list<string>, core: list<string>, modules: list<string>, app: list<string>} $payload */
         $payload = \json_decode($jsonOut, true);
-        self::assertCount(18, $payload['core']);
-        self::assertCount(27, $payload['modules']);
-        self::assertContains('at0011_insert_servers', $payload['core']);
+        self::assertCount(4, $payload['core']);
+        self::assertCount(34, $payload['modules']);
+        self::assertContains('at0012_insert_allowed_values', $payload['core']);
         self::assertContains('UserAuth:ua0003_insert_users', $payload['modules']);
 
         // Second manual run applies 0 migrations idempotently

@@ -229,6 +229,28 @@ final readonly class RuntimeDetector
     }
 
     /**
+     * The same process after it became a server of Swoole / OpenSwoole, whatever `APP_RUNTIME_ENGINE` says.
+     */
+    public function asServer(bool $isOpenSwoole): self
+    {
+        return new self(
+            engine: $isOpenSwoole ? RuntimeEngine::OpenSwoole : RuntimeEngine::Swoole,
+            strategy: ResponseExecutionStrategy::ReturnThenContinue,
+            sapi: $this->sapi,
+            isFpm: false,
+            isFastCgi: false,
+            hasFastCgiFinishRequest: $this->hasFastCgiFinishRequest,
+            hasFrankenPhpFinishRequest: $this->hasFrankenPhpFinishRequest,
+            hasLiteSpeedFinishRequest: $this->hasLiteSpeedFinishRequest,
+            swooleExtensionLoaded: $this->swooleExtensionLoaded,
+            openSwooleExtensionLoaded: $this->openSwooleExtensionLoaded,
+            inSwooleCoroutine: $this->inSwooleCoroutine,
+            swooleConfigured: true,
+            openSwooleConfigured: $isOpenSwoole,
+        );
+    }
+
+    /**
      * Flushes buffered HTTP output and detaches the client connection in FPM / FrankenPHP / LiteSpeed SAPIs
      * so subsequent post-response tasks execute with zero user-perceived latency.
      *

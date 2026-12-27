@@ -217,7 +217,7 @@ final readonly class RunnerExamples
                 VIEW,
             'error' => <<<'VIEW'
                 <h1>{{ $exception->getCode() }}</h1>
-                <p>{{ Atom\Modules\Translation\FrameworkText::ofException($exception) }}</p>
+                <p>{{ Atom\Language\FrameworkText::ofException($exception) }}</p>
                 <p><a href="/">Home</a></p>
 
                 VIEW,

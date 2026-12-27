@@ -144,6 +144,30 @@ return [
     ],
 
     /**
+     * The table `servers`: the list of all servers, in which each one has a row with its constant UUID.
+     *
+     * It works also without the rest of the cluster, when the module AtomCluster is on. The table is made by
+     * `php atom.php migrate`.
+     *
+     * @var array<string, mixed>
+     */
+    'servers' => [
+        /**
+         * Whether this server uses the table.
+         *
+         * @var bool
+         */
+        'on' => (bool) env('CLUSTER_SERVERS_TABLE', env('CLUSTER_ON', false)),
+
+        /**
+         * Whether a server missing in the table adds itself. When false, such a server stops with a critical entry in the log.
+         *
+         * @var bool
+         */
+        'autoRegister' => (bool) env('CLUSTER_SERVERS_AUTO_REGISTER', true),
+    ],
+
+    /**
      * Automatic internal traffic load-balancing and circuit-breaker configuration.
      *
      * @var array<string, mixed>
@@ -364,9 +388,9 @@ return [
          * @var array<string, mixed>
          */
         'pool' => [
-            'on' => (bool) env('CLUSTER_REMOTE_DB_POOL_ON', false),
+            'on' => (bool) env('CLUSTER_REMOTE_DB_POOL_ON', true),
             'minConnections' => (int) env('CLUSTER_REMOTE_DB_POOL_MIN', 2),
-            'maxConnections' => (int) env('CLUSTER_REMOTE_DB_POOL_MAX', 32),
+            'maxConnections' => (int) env('CLUSTER_REMOTE_DB_POOL_MAX', 10),
             'waitTimeoutMs' => (int) env('CLUSTER_REMOTE_DB_POOL_WAIT_MS', 3000),
             'maxIdleTimeSeconds' => (int) env('CLUSTER_REMOTE_DB_POOL_IDLE_SEC', 60),
         ],

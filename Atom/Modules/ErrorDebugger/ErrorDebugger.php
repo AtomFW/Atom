@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\ErrorDebugger;
 
 use Atom\Atom;
+use Atom\HttpFoundation\ErrorPageInterface;
 use Atom\HttpFoundation\Request;
 use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Terminal\Terminal;
@@ -22,7 +23,7 @@ use function set_error_handler;
  * (`-5` / `+5` source context, file:line:verse, full event tree, sanitized arguments)
  * strictly when `app.debug === true`.
  */
-final class ErrorDebugger implements AtomModuleInterface
+final class ErrorDebugger implements AtomModuleInterface, ErrorPageInterface
 {
     public const string VERSION = '1.0.0';
 
@@ -157,6 +158,7 @@ final class ErrorDebugger implements AtomModuleInterface
      *
      * @param array<string, mixed> $extraContext
      */
+    #[Override]
     public function renderThrowable(
         Throwable $throwable,
         ?Request $request = null,

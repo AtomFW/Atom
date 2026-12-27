@@ -10,6 +10,7 @@ use Atom\Factory\ClassFactory;
 use Atom\FileSystem\FileSystem;
 use Atom\Log\T4LOG;
 use Atom\Modules\Contract\AtomModuleInterface;
+use Atom\Modules\Contract\PageModuleInterface;
 use Atom\Modules\Exception\MissingRequiredModuleException;
 use Atom\Terminal\Terminal;
 use PDO;
@@ -117,7 +118,7 @@ final class Modul
 
             if ($force || !isset($this->loadedModules[$safeName])) {
                 $options = $this->moduleOptions[$safeName] ?? [];
-                $instance = $this->instantiateModule($entryPath, $options);
+                $instance = $this->instantiateModule($safeName, $entryPath, $options);
                 $this->loadedModules[$safeName] = $instance;
 
                 $this->logger->debug(
@@ -164,6 +165,19 @@ final class Modul
         foreach ($this->loadedModules as $module) {
             if ($module instanceof AtomModuleInterface) {
                 $module->boot($app);
+            }
+        }
+    }
+
+    /**
+     * Lets modules prepare what every page needs. Called while the application starts, before the tags of `<head>` are made,
+     * and never for data only (ATPI, LiveData).
+     */
+    public function preparePage(Atom $app): void
+    {
+        foreach ($this->loadedModules as $module) {
+            if ($module instanceof PageModuleInterface) {
+                $module->preparePage($app);
             }
         }
     }
@@ -218,6 +232,38 @@ final class Modul
     public function get(string $moduleName): ?object
     {
         return $this->loadedModules[$moduleName] ?? null;
+    }
+
+    /**
+     * Gives a running module by its class.
+     *
+     * @template T of object
+     * @param class-string<T> $class
+     * @return T
+     * @throws MissingRequiredModuleException When the module is off
+     */
+    public function module(string $class): object
+    {
+        return $this->find($class)
+            ?? throw MissingRequiredModuleException::forDisabledRequiredModule(\basename(\strtr($class, '\\', '/')));
+    }
+
+    /**
+     * Gives a running module by its class or by an interface that it has.
+     *
+     * @template T of object
+     * @param class-string<T> $class
+     * @return T|null Null when no such module is on
+     */
+    public function find(string $class): ?object
+    {
+        foreach ($this->loadedModules as $module) {
+            if ($module instanceof $class) {
+                return $module;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -338,7 +384,7 @@ final class Modul
     }
 
     /**
-     * Supports both legacy flat arrays (`['String']`) and structured module config arrays
+     * Supports both legacy flat arrays (`['NameGenerator']`) and structured module config arrays
      * (`['enabled' => [...], 'required' => [...], 'options' => [...]]`).
      *
      * @param array<int|string, mixed> $rawConfig
@@ -476,25 +522,31 @@ final class Modul
     /**
      * @param array<string, mixed> $options
      */
-    private function instantiateModule(string $entryPath, array $options): object
+    private function instantiateModule(string $name, string $entryPath, array $options): object
     {
+        // Built-in modules follow one rule of names, so there is no need to look for the class in the file.
+        $class = __NAMESPACE__ . "\\{$name}\\{$name}";
+        if ($this->modulesRootDir === __DIR__ && \class_exists($class)) {
+            return $options !== [] && self::acceptsOptions($class) ? new $class($options) : new $class();
+        }
+
         if ($options === []) {
             return $this->factory->addInstanceFromFile($entryPath, false);
         }
 
-        // Probe class constructor to pass `$options` when accepted
         $probe = $this->factory->addInstanceFromFile($entryPath, false);
-        $ref = new ReflectionClass($probe);
-        $ctor = $ref->getConstructor();
 
-        if ($ctor !== null && $ctor->getNumberOfParameters() >= 1) {
-            $firstParam = $ctor->getParameters()[0];
-            $type = $firstParam->getType();
-            if ($type === null || ($type instanceof \ReflectionNamedType && $type->getName() === 'array')) {
-                return $ref->newInstance($options);
-            }
-        }
+        return self::acceptsOptions($probe::class) ? new ($probe::class)($options) : $probe;
+    }
 
-        return $probe;
+    /**
+     * @param class-string $class
+     */
+    private static function acceptsOptions(string $class): bool
+    {
+        $first = new ReflectionClass($class)->getConstructor()?->getParameters()[0] ?? null;
+        $type = $first?->getType();
+
+        return $first !== null && ($type === null || ($type instanceof \ReflectionNamedType && $type->getName() === 'array'));
     }
 }

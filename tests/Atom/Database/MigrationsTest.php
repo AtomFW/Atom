@@ -235,6 +235,11 @@ final class MigrationsTest extends TestCase
         }
     }
 
+    private static function serversMigration(): string
+    {
+        return \dirname(__DIR__, 3) . '/Atom/Modules/AtomCluster/migration/ac0003_create_servers.schema.php';
+    }
+
     public function testDiscoversAtomCoreSqlFilesInsideAtomDataBaseMigrations(): void
     {
         $migrations = new Migrations($this->db, $this->datetime);
@@ -243,15 +248,12 @@ final class MigrationsTest extends TestCase
         self::assertDirectoryExists($coreDir);
         $discovered = $migrations->discoverMigrationsInDirectory($coreDir);
 
-        self::assertCount(18, $discovered);
-        self::assertArrayHasKey('at0001_create_servers', $discovered);
+        self::assertCount(4, $discovered);
         self::assertArrayHasKey('at0002_create_allowed_values', $discovered);
-        self::assertArrayHasKey('at0003_create_connections', $discovered);
-        self::assertArrayHasKey('at0005_create_system_events', $discovered);
-        self::assertArrayHasKey('at0015_constraint_system_events', $discovered);
-        self::assertArrayHasKey('at0016_create_cron_tasks', $discovered);
+        self::assertArrayHasKey('at0012_insert_allowed_values', $discovered);
         self::assertArrayHasKey('at0017_fix_role_names', $discovered);
         self::assertArrayNotHasKey('ua0001_create_users', $discovered);
+        self::assertArrayNotHasKey('at0001_create_servers', $discovered);
     }
 
     public function testAppliesAndRollsBackSqlMigrationsInCoreAndAppDirectories(): void
@@ -315,12 +317,8 @@ final class MigrationsTest extends TestCase
         $migrations->config['prefix'] = 'storage_';
 
         $applied = $migrations->applyCoreMigrations();
-        self::assertCount(18, $applied);
-        self::assertContains('at0011_insert_servers', $applied);
+        self::assertCount(4, $applied);
         self::assertContains('at0012_insert_allowed_values', $applied);
-
-        $serversCount = (int) $this->pdo->query('SELECT COUNT(*) FROM "storage_servers" WHERE "id" = 1')->fetchColumn();
-        self::assertSame(1, $serversCount);
 
         $allowedCount = (int) $this->pdo->query('SELECT COUNT(*) FROM "storage_allowed_values"')->fetchColumn();
         self::assertSame(123, $allowedCount);
@@ -328,8 +326,8 @@ final class MigrationsTest extends TestCase
         // Second execution is a no-op
         self::assertSame([], $migrations->applyCoreMigrations());
 
-        $rolledBack = $migrations->rollbackMigrations(steps: 18);
-        self::assertCount(18, $rolledBack);
+        $rolledBack = $migrations->rollbackMigrations(steps: 4);
+        self::assertCount(4, $rolledBack);
     }
 
     public function testCollisionFreeMigrationOnPrePopulatedProductionSchemaPreservesExistingRowsAndRetiresLegacyAliases(): void
@@ -345,9 +343,8 @@ final class MigrationsTest extends TestCase
 
         $schema = SchemaBuilder::forDatabase($this->db->withPrefix('storage_'));
 
-        foreach (['at0001_create_servers', 'at0002_create_allowed_values', 'at0003_create_connections', 'at0004_create_connections_banned', 'at0005_create_system_events', 'at0006_keys_servers'] as $preMigration) {
-            SchemaMigrationLoader::load($migrations->coreMigrationsDir() . "/{$preMigration}.schema.php")->up($schema);
-        }
+        SchemaMigrationLoader::load($migrations->coreMigrationsDir() . '/at0002_create_allowed_values.schema.php')->up($schema);
+        SchemaMigrationLoader::load(self::serversMigration())->up($schema);
 
         // Pre-seed production server id = 1 with custom hostname & metadata that MUST NOT be overwritten
         $this->pdo->exec("
@@ -388,12 +385,13 @@ final class MigrationsTest extends TestCase
             INSERT INTO \"storage_migrations\" (\"migration\", \"migration_hash_file\", \"withdrawn\", \"server_id\", \"updated_at\", \"created_at\")
             VALUES
                 ('a0001_create_servers', 'legacy_hash_1', 0, 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
-                ('0011_insert_servers', 'legacy_hash_11', 0, 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00')
+                ('0011_insert_servers', 'legacy_hash_11', 0, 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+                ('at0003_create_connections', 'moved_hash_3', 0, 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00')
         ");
 
         // 2. Execute full core migrations against the pre-populated production database: MUST NOT throw 1062 Duplicate entry!
         $applied = $migrations->applyCoreMigrations();
-        self::assertCount(18, $applied);
+        self::assertCount(4, $applied);
 
         // 3. Verify existing production server row id = 1 was preserved intact without overwrite or duplication
         $serverRow = $this->pdo->query('SELECT "hostname", "provider_id", "metadata" FROM "storage_servers" WHERE "id" = 1')->fetch(PDO::FETCH_ASSOC);
@@ -410,14 +408,22 @@ final class MigrationsTest extends TestCase
 
         // 5. Verify legacy alias records were automatically retired (`withdrawn = 1`) and active list is clean
         $legacyWithdrawnCount = (int) $this->pdo->query(
-            "SELECT COUNT(*) FROM \"storage_migrations\" WHERE \"migration\" IN ('a0001_create_servers', '0011_insert_servers') AND \"withdrawn\" = 1"
+            "SELECT COUNT(*) FROM \"storage_migrations\" WHERE \"migration\" IN ('a0001_create_servers', '0011_insert_servers', 'at0003_create_connections') AND \"withdrawn\" = 1"
         )->fetchColumn();
-        self::assertSame(2, $legacyWithdrawnCount);
+        self::assertSame(3, $legacyWithdrawnCount);
 
         $activeApplied = $migrations->listAppliedMigrations();
-        self::assertCount(18, $activeApplied);
+        self::assertCount(4, $activeApplied);
         self::assertNotContains('a0001_create_servers', $activeApplied);
         self::assertNotContains('0011_insert_servers', $activeApplied);
+        self::assertNotContains('at0003_create_connections', $activeApplied, 'it belongs now to the module VisitorStats');
+
+        // 6. The number of the server became its UUID, read from the table `servers`
+        self::assertSame(
+            \hex2bin('0102030405060708090a0b0c0d0e0f10'),
+            $this->pdo->query("SELECT \"server_uuid\" FROM \"storage_migrations\" WHERE \"migration\" = 'a0001_create_servers'")->fetchColumn(),
+        );
+        self::assertFalse($schema->hasColumn('migrations', 'server_id'));
     }
 
     public function testSqlMigrationExecutorMysqlPreFlightChecksSkipExistingSchemaObjectsAndProtectAgainstCollisions(): void
@@ -485,8 +491,7 @@ final class MigrationsTest extends TestCase
 
         // Pre-populate storage_servers with id = 1 (127.0.0.1) BEFORE Atom kernel boots with autoMigrate = true
         $seedDb = Database::fromExistingPdo($seedPdo);
-        $seedFile = new Migrations($seedDb, $this->datetime)->coreMigrationsDir() . '/at0001_create_servers.schema.php';
-        SchemaMigrationLoader::load($seedFile)->up(SchemaBuilder::forDatabase($seedDb->withPrefix('storage_')));
+        SchemaMigrationLoader::load(self::serversMigration())->up(SchemaBuilder::forDatabase($seedDb->withPrefix('storage_')));
 
         $seedPdo->exec("
             INSERT INTO \"storage_servers\" (
@@ -527,7 +532,6 @@ final class MigrationsTest extends TestCase
                 'browserDetector' => false,
                 'connectionInformation' => ['on' => false, 'extension' => false],
                 'botDetection' => ['on' => false, 'extension' => false],
-                'dom' => ['on' => false],
                 'shrink' => ['on' => false, 'autoMinify' => false],
                 'head' => ['on' => false, 'description' => 'Storage'],
                 'scheme' => ['on' => false, 'automaticallyFreeMemory' => true],
@@ -567,10 +571,10 @@ final class MigrationsTest extends TestCase
             'filesystem' => ['default' => 'local', 'choices' => ['local' => ['driver' => 'local']]],
             'modul' => [
                 'enabled' => [
-                    'String' => ['on' => true],
+                    'NameGenerator' => ['on' => true],
                     'UserAuth' => ['on' => true],
                 ],
-                'required' => ['String'],
+                'required' => ['NameGenerator'],
             ],
             'logger' => [
                 'default' => 'log',
@@ -604,10 +608,10 @@ final class MigrationsTest extends TestCase
         try {
             $app = new Atom($sandboxRoot);
             self::assertNotNull($app->db);
-            self::assertSame('storage.timonix.pl', $app->currentServerData['hostname']);
+            self::assertSame('storage.timonix.pl', $app->db->fetchValue('servers', 'hostname', ['id' => 1]));
 
             $appliedCoreAndApp = $app->db->getMigrations()->listAppliedMigrations();
-            self::assertContains('at0011_insert_servers', $appliedCoreAndApp);
+            self::assertContains('at0012_insert_allowed_values', $appliedCoreAndApp);
             self::assertContains('st0001_create_storage_buckets', $appliedCoreAndApp);
 
             $usersCount = (int) $app->db->pdo->query('SELECT COUNT(*) FROM "storage_users" WHERE "id" = 1')->fetchColumn();
@@ -615,7 +619,6 @@ final class MigrationsTest extends TestCase
         } finally {
             if (isset($app)) {
                 $app->db = null;
-                $app->serverDataVariable = null;
                 $app->safetyDataStructureVariable = null;
                 /** @var Atom $dummy */
                 $dummy = (new ReflectionClass(Atom::class))->newInstanceWithoutConstructor();

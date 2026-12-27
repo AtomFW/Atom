@@ -224,6 +224,7 @@ final class AtomClusterTest extends TestCase
         self::assertSame([
             'AtomCluster:ac0001_create_cluster_nodes',
             'AtomCluster:ac0002_create_cluster_config_revisions',
+            'AtomCluster:ac0003_create_servers',
         ], $applied);
 
         $cluster->database()->insertInto('cluster_nodes')

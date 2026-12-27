@@ -3,7 +3,7 @@
 /** @var \Throwable $exception */
 
 use Atom\Filter\InputFilter;
-use Atom\Modules\Translation\FrameworkText;
+use Atom\Language\FrameworkText;
 
 ?>
 

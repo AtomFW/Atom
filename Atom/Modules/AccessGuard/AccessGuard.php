@@ -8,12 +8,15 @@ use Atom\Atom;
 use Atom\Cache\Contract\RedisAdapterInterface;
 use Atom\Cache\MemoryCacheManager;
 use Atom\Cache\RespRedisAdapter;
+use Atom\Config\Config;
 use Atom\DataBase\Database;
 use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
-use Atom\Security\BannedEntity;
+use Atom\Security\AddressRule;
+use Atom\Security\RequestGuardInterface;
+use Atom\Server\ServerIdentity;
 use Atom\Terminal\Terminal;
 use Doctrine\DBAL\Exception\TableNotFoundException;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
@@ -33,7 +36,7 @@ use Time\Duration;
  * - Malicious User-Agents, empty User-Agent, Tor exit nodes, anonymous proxies, HTTP methods, and exploit probe paths
  * - Dynamic runtime bans in Redis / `MemoryCacheManager` + optional SQL tables (`connections_banned` & `access_guard_rules`)
  */
-final class AccessGuard implements AtomModuleInterface
+final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
 {
     public const string VERSION = '1.0.0';
 
@@ -112,26 +115,38 @@ final class AccessGuard implements AtomModuleInterface
         $secCfg = \is_array($appConfig['security'] ?? null) ? $appConfig['security'] : [];
         $blockerCfg = \is_array($secCfg['blocker'] ?? null) ? $secCfg['blocker'] : [];
 
-        $redis = null;
-        $driver = \strtolower(\trim((string) ($blockerCfg['driver'] ?? 'memory')));
-        if ($driver === 'redis') {
-            $redisCfg = \is_array($cacheConfig['choices']['redis'] ?? null)
-                ? $cacheConfig['choices']['redis']
-                : (\is_array($cacheConfig['driver'] ?? null) && ($cacheConfig['driver']['driver'] ?? '') === 'redis'
-                    ? $cacheConfig['driver']
-                    : []);
-            if ($redisCfg !== []) {
-                // Applications sharing one Redis server must not share their bans.
-                $candidate = new RespRedisAdapter([...$redisCfg, 'prefix' => (string) ($cacheConfig['prefix'] ?? 'atom_')]);
-                if ($candidate->isAvailable()) {
-                    $redis = $candidate;
-                } else {
-                    self::warn('Redis does not answer, so bans given now work only on this server.');
-                }
-            }
+        return new self($blockerCfg, $memoryCache, self::connectRedis($blockerCfg, $cacheConfig), $db);
+    }
+
+    /**
+     * Shared storage of bans given while the application works, or null when they stay on this server.
+     *
+     * @param array<string, mixed> $blockerCfg
+     * @param array<string, mixed> $cacheConfig
+     */
+    private static function connectRedis(array $blockerCfg, array $cacheConfig): ?RedisAdapterInterface
+    {
+        if (\strtolower(\trim((string) ($blockerCfg['driver'] ?? 'memory'))) !== 'redis') {
+            return null;
         }
 
-        return new self($blockerCfg, $memoryCache, $redis, $db);
+        $redisCfg = \is_array($cacheConfig['choices']['redis'] ?? null)
+            ? $cacheConfig['choices']['redis']
+            : (\is_array($cacheConfig['driver'] ?? null) && ($cacheConfig['driver']['driver'] ?? '') === 'redis'
+                ? $cacheConfig['driver']
+                : []);
+        if ($redisCfg === []) {
+            return null;
+        }
+
+        // Applications sharing one Redis server must not share their bans.
+        $redis = new RespRedisAdapter([...$redisCfg, 'prefix' => (string) ($cacheConfig['prefix'] ?? 'atom_')]);
+        if ($redis->isAvailable()) {
+            return $redis;
+        }
+        self::warn('Redis does not answer, so bans given now work only on this server.');
+
+        return null;
     }
 
     #[Override]
@@ -253,11 +268,11 @@ final class AccessGuard implements AtomModuleInterface
             $this->db = $app->db;
         }
 
-        // The kernel has already created a guard with its connections; this one replaces it.
-        if (isset($app->accessGuard) && $app->accessGuard !== $this) {
-            $this->redis ??= $app->accessGuard->redis;
-            $this->memoryCache = $app->accessGuard->memoryCache;
+        if (isset($app->ramCache)) {
+            $this->memoryCache = $app->ramCache;
         }
+        $cacheConfig = Config::isLoaded('cache') ? $app->config->get('cache') : [];
+        $this->redis ??= self::connectRedis($blockerCfg, \is_array($cacheConfig) ? $cacheConfig : []);
 
         $app->accessGuard = $this;
     }
@@ -394,7 +409,7 @@ final class AccessGuard implements AtomModuleInterface
             }
 
             foreach ($this->blockedIps as $ipRule) {
-                if (ClientFingerprint::ipMatchesRule($ip, $ipRule)) {
+                if (AddressRule::matches($ip, $ipRule)) {
                     return BlockVerdict::deny('blocked_ip', $ipRule, $ip, $country, $fpInfo['effective'], $this->responseStatusCode);
                 }
             }
@@ -497,6 +512,7 @@ final class AccessGuard implements AtomModuleInterface
     /**
      * Enforces `AccessGuard` at the earliest stage of kernel handling; sets headers and throws `ForbiddenException` when blocked.
      */
+    #[Override]
     public function enforceRequest(Request $request, ?Response $response = null): BlockVerdict
     {
         $verdict = $this->inspect($request);
@@ -577,7 +593,7 @@ final class AccessGuard implements AtomModuleInterface
     {
         return \array_any(
             $rules,
-            static fn(string $rule): bool => ClientFingerprint::ipMatchesRule($ip, $rule),
+            static fn(string $rule): bool => AddressRule::matches($ip, $rule),
         );
     }
 
@@ -664,7 +680,7 @@ final class AccessGuard implements AtomModuleInterface
                 }
 
                 $ruleVal = (string) ($row['rule_value'] ?? '');
-                if (($row['rule_type'] ?? '') === 'cidr' && !ClientFingerprint::ipMatchesRule($ip, $ruleVal)) {
+                if (($row['rule_type'] ?? '') === 'cidr' && !AddressRule::matches($ip, $ruleVal)) {
                     continue;
                 }
                 if (\strtolower((string) ($row['action'] ?? 'block')) === 'allow') {
@@ -856,7 +872,8 @@ final class AccessGuard implements AtomModuleInterface
                 'is_active' => 1,
                 'expires_at' => $expiresAt,
                 'created_at' => \gmdate('Y-m-d H:i:s'),
-            ]);
+                'server_uuid' => ServerIdentity::current()->toBinary(),
+            ], ['server_uuid' => 'binary']);
         } catch (Throwable $e) {
             self::warnAboutDatabase($e);
         }

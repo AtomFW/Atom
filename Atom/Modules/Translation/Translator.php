@@ -8,10 +8,13 @@ use Atom\AllowedValue\AllowedValue;
 use Atom\Atom;
 use Atom\Exception\HttpResponseException;
 use Atom\HttpFoundation\Request;
-use Atom\Modules\UserAuth\UserModel;
+use Atom\Language\LocaleFormat;
+use Atom\Language\TranslatorInterface;
+use Atom\User\UserModel;
 use Closure;
 use InvalidArgumentException;
 use LogicException;
+use Override;
 use Stringable;
 use WeakMap;
 use WeakReference;
@@ -25,7 +28,7 @@ use WeakReference;
  *
  * Texts and values are not escaped for HTML. Use `{{t:cart.title}}` in views, or escape the result.
  */
-final class Translator
+final class Translator implements TranslatorInterface
 {
     private const int MAX_NOTED = 500;
 
@@ -71,6 +74,7 @@ final class Translator
      * @param array<string, mixed> $values Values for the names in braces; `count` also chooses the form of the text
      * @throws TranslationException Depending on `missing` in `config/translation.php`
      */
+    #[Override]
     public function text(string $key, array $values = [], ?string $locale = null): string
     {
         $locale = $locale === null ? $this->locale() : $this->assertAvailable($locale);
@@ -95,6 +99,7 @@ final class Translator
     /**
      * A text with the names in braces left as they are, or null when it does not exist or has forms for numbers.
      */
+    #[Override]
     public function template(string $key, ?string $locale = null): ?string
     {
         $locale = $locale === null ? $this->locale() : $this->assertAvailable($locale);
@@ -109,6 +114,7 @@ final class Translator
     /**
      * Numbers, money and dates written as in the current language, or in the given one.
      */
+    #[Override]
     public function format(?string $locale = null): LocaleFormat
     {
         $locale = $locale === null ? $this->locale() : $this->assertAvailable($locale);
@@ -132,6 +138,7 @@ final class Translator
      *
      * @internal
      */
+    #[Override]
     public function labelFromDatabase(AllowedValue $value, ?string $locale): ?string
     {
         $locale ??= $this->locale();
@@ -209,6 +216,7 @@ final class Translator
      * `alternateTags()` when the page has other addresses in other languages, otherwise nothing. `Atom::$app->headTag` has them already; use this
      * method in a layout that does not print it.
      */
+    #[Override]
     public function headTags(): string
     {
         if (!$this->settings->usesPath() || ($this->app?->get()?->response?->getStatusCode() ?? 200) >= 400) {
@@ -245,6 +253,7 @@ final class Translator
     /**
      * Tells whether the text exists in the language or in the one used instead of it.
      */
+    #[Override]
     public function has(string $key, ?string $locale = null): bool
     {
         $locale = $locale === null ? $this->locale() : $this->assertAvailable($locale);
@@ -255,6 +264,7 @@ final class Translator
     /**
      * Language of the current visitor, recognized on first use.
      */
+    #[Override]
     public function locale(): string
     {
         $app = $this->app?->get();

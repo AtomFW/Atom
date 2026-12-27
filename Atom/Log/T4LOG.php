@@ -108,6 +108,9 @@ class T4LOG implements LoggerInterface
 
     private string $requestId = '';
 
+    /** UUID of this server, empty when the log works without the kernel. */
+    private string $serverId = '';
+
     /** @var (Closure(): string)|null */
     private ?Closure $requestIdSource = null;
 
@@ -765,6 +768,16 @@ class T4LOG implements LoggerInterface
         return $this;
     }
 
+    /**
+     * Sets the UUID of the server for entries that are collected from many servers.
+     */
+    public function useServerId(string $uuid): self
+    {
+        $this->serverId = $uuid;
+
+        return $this;
+    }
+
     public function getCurrentLogPath(): string
     {
         return $this->writtenPath($this->currentLogPath);
@@ -1226,7 +1239,12 @@ class T4LOG implements LoggerInterface
         $data = \json_encode($context, \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_PARTIAL_OUTPUT_ON_ERROR) ?: '';
         $key = \hash('xxh128', "{$priority}|{$message}|{$place['file']}:{$place['line']}|{$visitor}|{$data}");
 
-        $result = $this->repeatedEntries->register($key, $priority, $message);
+        try {
+            $result = $this->repeatedEntries->register($key, $priority, $message);
+        } catch (Throwable) {
+            // An entry written twice is better than one that is lost.
+            return true;
+        }
         $this->writeSummaries($result['finished']);
 
         return $result['isNew'];
@@ -1310,6 +1328,7 @@ class T4LOG implements LoggerInterface
             'line' => (int) $place['line'],
             'ip' => self::visitorAddress(),
             'request' => $this->getRequestId(),
+            'server' => $this->serverId,
         ];
         if ($context !== []) {
             $record['context'] = self::redactMap($context);
@@ -1425,6 +1444,7 @@ class T4LOG implements LoggerInterface
                 'line' => $callerLine,
                 'ip' => $anonIp,
                 'request' => $this->getRequestId(),
+                'server' => $this->serverId,
                 'php' => \PHP_VERSION,
                 'osFamily' => \PHP_OS_FAMILY,
             ];
@@ -1494,6 +1514,7 @@ class T4LOG implements LoggerInterface
             'message' => $message ?? $this->message,
             'prefix' => $this->priorityParse($priority),
             'request_id' => $this->getRequestId(),
+            'server_id' => $this->serverId,
             'ip' => self::visitorAddress(),
             'date' => \date('d_m_Y'),
             'date_file' => $this->datetimeFile,

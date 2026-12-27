@@ -9,8 +9,8 @@ use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\AccessGuard\AccessGuard;
 use Atom\Modules\McpServer\McpServer;
+use Atom\Modules\Updater\UpdaterCrypto;
 use Atom\Security\RateLimiter;
-use Atom\Updater\UpdaterCrypto;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 

@@ -14,11 +14,11 @@ return [
      *
      * Available drivers:
      * cookie - native PHP sessions; the browser keeps only the session identifier
-     * redis - under Swoole / OpenSwoole the data is kept in Redis (in files when Redis is unavailable)
-     * file, database - not separate stores yet, they work like `cookie`
+     * redis - Redis, common for many servers; while it does not answer, sessions are kept in `runtime/sessions`
+     * file - files in the directory `SESSION_FILE_PATH`
+     * database - the table `SESSION_DB_TABLE`, common for many servers; it is created on first use
      *
-     * Under Swoole / OpenSwoole every visitor has a separate session, kept in `runtime/sessions`
-     * unless the driver is `redis`.
+     * Swoole / OpenSwoole cannot use native PHP sessions, so `cookie` means files in `runtime/sessions` there.
      *
      * @var string
      */
@@ -38,7 +38,7 @@ return [
         ],
         'database' => [
             'driver' => 'database',
-            'table' => 'sessions',
+            'table' => (string) env('SESSION_DB_TABLE', 'sessions'),
         ],
         'file' => [
             'driver' => 'file',

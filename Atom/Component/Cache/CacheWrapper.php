@@ -10,9 +10,11 @@ use Psr\Cache\CacheItemPoolInterface;
 use Psr\Log\LoggerInterface;
 use Psr\SimpleCache\CacheInterface;
 use SensitiveParameter;
+use Symfony\Component\Cache\Adapter\AdapterInterface;
 use Symfony\Component\Cache\Adapter\FilesystemAdapter;
 use Symfony\Component\Cache\Adapter\RedisAdapter;
 use Symfony\Component\Cache\Adapter\TagAwareAdapter;
+use Symfony\Component\Cache\Adapter\TagAwareAdapterInterface;
 use Throwable;
 use Time\Duration;
 
@@ -86,15 +88,15 @@ final class CacheWrapper implements CacheItemPoolInterface, CacheInterface
         bool $tagAware = true,
     ): void {
         try {
-            $connection = RedisAdapter::createConnection($dsn);
-            $adapter = new RedisAdapter($connection, $namespace, $defaultLifetime);
+            $adapter = new RedisCachePool(
+                static function () use ($dsn, $namespace, $defaultLifetime, $tagAware): AdapterInterface {
+                    $redis = new RedisAdapter(RedisAdapter::createConnection($dsn), $namespace, $defaultLifetime);
 
-            if ($tagAware) {
-                $adapter = new TagAwareAdapter($adapter);
-                self::$tagAware = true;
-            } else {
-                self::$tagAware = false;
-            }
+                    return $tagAware ? new TagAwareAdapter($redis) : $redis;
+                },
+                fn(Throwable $e) => $this->resolveLogger()?->warning('Redis does not answer, so the cache is empty: ' . $e->getMessage()),
+            );
+            self::$tagAware = $tagAware;
 
             self::$pool = $adapter;
             $this->instancePool = $adapter;
@@ -111,6 +113,17 @@ final class CacheWrapper implements CacheItemPoolInterface, CacheInterface
     public function isReady(): bool
     {
         return $this->instancePool !== null;
+    }
+
+    /**
+     * Closes unused connections to Redis. A process about to start others must do it, because they would share them.
+     */
+    public function releaseConnections(): void
+    {
+        $pool = $this->instancePool ?? self::$pool;
+        if ($pool instanceof RedisCachePool) {
+            $pool->releaseConnections();
+        }
     }
 
     private function ensureAdapter(): CacheItemPoolInterface
@@ -376,15 +389,19 @@ final class CacheWrapper implements CacheItemPoolInterface, CacheInterface
     #[\Override]
     public function setMultiple(iterable $values, null|int|DateInterval|Duration $ttl = null): bool
     {
-        $pool = $this->ensureAdapter();
-        try {
+        $store = function (CacheItemPoolInterface $pool) use ($values, $ttl): bool {
             foreach ($values as $k => $v) {
                 $item = $pool->getItem((string) $k);
                 $item->set($v);
                 $this->applyExpiration($item, $ttl);
                 $pool->saveDeferred($item);
             }
+
             return $pool->commit();
+        };
+        $pool = $this->ensureAdapter();
+        try {
+            return $pool instanceof RedisCachePool ? $pool->using($store) : $store($pool);
         } catch (Throwable $e) {
             $this->resolveLogger()?->warning('Cache setMultiple failed: ' . $e->getMessage());
             return false;
@@ -412,7 +429,7 @@ final class CacheWrapper implements CacheItemPoolInterface, CacheInterface
             return false;
         }
 
-        if ($pool instanceof TagAwareAdapter) {
+        if ($pool instanceof TagAwareAdapter || ($pool instanceof RedisCachePool && self::$tagAware)) {
             return true;
         }
 
@@ -454,7 +471,7 @@ final class CacheWrapper implements CacheItemPoolInterface, CacheInterface
     public function invalidateTags(array $tags): bool
     {
         $pool = $this->ensureAdapter();
-        if ($pool instanceof TagAwareAdapter) {
+        if ($pool instanceof TagAwareAdapterInterface) {
             try {
                 return $pool->invalidateTags($tags);
             } catch (Throwable $e) {

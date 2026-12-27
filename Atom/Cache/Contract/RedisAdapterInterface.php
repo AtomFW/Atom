@@ -6,7 +6,7 @@ namespace Atom\Cache\Contract;
 
 /**
  * Unified, Swoole-safe Redis client contract used across `AtomCluster`, `AtomExchange`, and `OAuth`.
- * Supports native `ext-redis`, PHP 8.6 `\Io\Poll\Context` non-blocking RESP sockets, and in-memory adapters.
+ * Supports native `ext-redis`, RESP sockets, and in-memory adapters.
  */
 interface RedisAdapterInterface
 {

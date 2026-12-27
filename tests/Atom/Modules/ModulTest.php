@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Tests\Atom\Modules;
 
 use Atom\FileSystem\FileSystem;
+use Atom\HttpFoundation\ErrorPageInterface;
 use Atom\Log\T4LOG;
+use Atom\Modules\Contract\PageModuleInterface;
 use Atom\Modules\ErrorDebugger\ErrorDebugger;
 use Atom\Modules\Exception\MissingRequiredModuleException;
 use Atom\Modules\Modul;
@@ -45,30 +47,23 @@ final class ModulTest extends TestCase
         }
     }
 
-    public function testLoadsConfiguredBuiltInModulesWithOptions(): void
+    public function testLoadsConfiguredBuiltInModules(): void
     {
         $config = [
             'enabled' => [
-                'String' => ['on' => true],
                 'NameGenerator' => ['on' => true],
                 'ErrorDebugger' => ['on' => true],
             ],
-            'required' => ['String'],
-            'options' => [
-                'String' => ['prefix' => 'atom_'],
-            ],
+            'required' => ['NameGenerator'],
         ];
 
         $modul = new Modul($config, $this->filesystem, $this->logger);
 
-        self::assertTrue($modul->has('String'));
         self::assertTrue($modul->has('NameGenerator'));
+        self::assertInstanceOf(ErrorDebugger::class, $modul->find(ErrorPageInterface::class));
+        self::assertNull($modul->find(PageModuleInterface::class));
         self::assertTrue($modul->has('ErrorDebugger'));
         self::assertInstanceOf(ErrorDebugger::class, $modul->get('ErrorDebugger'));
-
-        $stringModule = $modul->String;
-        self::assertIsObject($stringModule);
-        self::assertSame('atom_cba', $stringModule->run('abc'));
 
         $terminal = $modul->registerTerminalCommands(new Terminal());
         self::assertContains('debug:preview', $terminal->getRegisteredCommands());
@@ -78,16 +73,41 @@ final class ModulTest extends TestCase
     {
         $config = [
             'enabled' => [
-                'String' => ['on' => false],
+                'NameGenerator' => ['on' => false],
                 'ErrorDebugger' => ['on' => true],
             ],
-            'required' => ['String'],
+            'required' => ['NameGenerator'],
         ];
 
         $this->expectException(MissingRequiredModuleException::class);
-        $this->expectExceptionMessage("Required Atom module 'String' is disabled or not enabled in configuration.");
+        $this->expectExceptionMessage("Required Atom module 'NameGenerator' is disabled or not enabled in configuration.");
 
         new Modul($config, $this->filesystem, $this->logger);
+    }
+
+    public function testGivesOptionsToTheConstructorOfAModule(): void
+    {
+        $modsDir = $this->tempDir . '/Modules';
+        \mkdir($modsDir . '/WithOptions', 0777, true);
+        \file_put_contents($modsDir . '/WithOptions/WithOptions.php', <<<'PHP'
+<?php
+declare(strict_types=1);
+namespace Tests\TempModules;
+
+final readonly class WithOptions {
+    /** @param array<string, mixed> $options */
+    public function __construct(public array $options = []) {}
+}
+PHP);
+
+        $modul = new Modul(
+            ['enabled' => ['WithOptions' => ['on' => true]], 'options' => ['WithOptions' => ['prefix' => 'atom_']]],
+            $this->filesystem,
+            $this->logger,
+            $modsDir,
+        );
+
+        self::assertSame('atom_', $modul->get('WithOptions')?->options['prefix'] ?? null);
     }
 
     public function testThrowsEnglishMessageWhenModuleDependencyIsMissing(): void

@@ -35,7 +35,7 @@ return [
             'driver' => 'file',
             // 'path' => realpath(env('CACHE_FILE_PATH', '../runtime/cache/application')), // Path to the cache file
             // 'path' => env('CACHE_FILE_PATH', '../runtime/cache/application'), // Path to the cache file
-            'path' => realpath(env('CACHE_FILE_PATH', __DIR__ . '/../runtime/cache/')), // Path to the cache file
+            'path' => \realpath((string) env('CACHE_FILE_PATH', __DIR__ . '/../runtime/cache/')) ?: (__DIR__ . '/../runtime/cache'), // Path to the cache file
         ],
 
         /**

@@ -113,7 +113,7 @@ final class SchemaCompilerTest extends TestCase
     public function testEveryBuiltInMigrationCanBeWrittenForEveryDatabase(AbstractPlatform $platform): void
     {
         $files = self::migrationFiles();
-        self::assertCount(45, $files);
+        self::assertCount(38, $files);
 
         foreach ($files as $file) {
             $migration = SchemaMigrationLoader::load($file);
@@ -140,6 +140,22 @@ final class SchemaCompilerTest extends TestCase
                 );
             }
         }
+    }
+
+    /**
+     * SQLite keeps the text of the command, so a comment at its end would hide the closing bracket of the table.
+     */
+    public function testColumnWithACommentCanBeAddedInEveryDatabase(): void
+    {
+        $add = static function (SchemaBuilder $schema): void {
+            $schema->addColumns('visits', static function (TableDefinition $table): void {
+                $table->binary('server_uuid', 16)->nullable()->comment('server that wrote the row');
+            });
+        };
+
+        self::assertStringNotContainsString('server that', self::preview(new SQLitePlatform(), $add));
+        self::assertStringContainsString("COMMENT 'server that wrote the row'", self::preview(new MySQL84Platform(), $add));
+        self::assertStringContainsString("IS 'server that wrote the row'", self::preview(new PostgreSQLPlatform(), $add));
     }
 
     public function testNamesThatAreNotIdentifiersAreRefused(): void

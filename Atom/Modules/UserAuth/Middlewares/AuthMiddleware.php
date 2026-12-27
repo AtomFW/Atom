@@ -7,7 +7,7 @@ namespace Atom\Modules\UserAuth\Middlewares;
 use Atom\Atom;
 use Atom\Exception\ForbiddenException;
 use Atom\Middlewares\BaseMiddleware;
-use Atom\Modules\UserAuth\Account;
+use Atom\User\Account;
 use Override;
 
 /**

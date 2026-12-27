@@ -10,6 +10,7 @@ use Atom\DataBase\Schema\ColumnKind;
 use Atom\DataBase\Schema\MigrationContext;
 use Atom\DataBase\Schema\SchemaBuilder;
 use Atom\DataBase\Schema\SchemaMigrationLoader;
+use Atom\DataBase\Schema\ServerColumn;
 use Atom\DataBase\Schema\TableDefinition;
 use Atom\DataBase\SqlMigrationExecutor;
 use PDO;
@@ -63,8 +64,10 @@ final readonly class ModuleMigrationRunner
             $table->string('migration')->collation(Collation::Ascii);
             $table->string('migration_hash', 128)->collation(Collation::Ascii);
             $table->dateTime('applied_at')->useCurrent();
+            ServerColumn::add($table);
             $table->unique(['module', 'migration'], '{{prefix}}uniq_module_migration');
         });
+        $this->schema()->addColumns('module_migrations', ServerColumn::add(...));
     }
 
     /**
@@ -163,7 +166,7 @@ final readonly class ModuleMigrationRunner
     }
 
     /**
-     * Rolls back an explicit ordered list of `"Module:migration"` identifiers (used by `Atom\Updater\UpdateManager`
+     * Rolls back an explicit ordered list of `"Module:migration"` identifiers (used by `Atom\Modules\Updater\UpdateManager`
      * to surgically downgrade module migrations applied during a specific update).
      *
      * @param list<string> $moduleMigrationLabels
@@ -572,7 +575,8 @@ final readonly class ModuleMigrationRunner
             'migration' => $migrationName,
             'migration_hash' => $hash,
             'applied_at' => \gmdate('Y-m-d H:i:s'),
-        ], ['module', 'migration']);
+            'server_uuid' => $this->context->serverUuid(),
+        ], ['module', 'migration'], types: ['server_uuid' => 'binary']);
     }
 
     private function retireLegacyModuleAliases(string $moduleName, string $canonicalName): void

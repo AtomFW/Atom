@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Atom\Modules\PermissionManager;
 
-use Atom\Modules\UserAuth\UserModel;
 use Atom\Permission\PermissionSheet;
+use Atom\User\UserModel;
 use Closure;
 
 /**

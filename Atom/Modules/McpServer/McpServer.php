@@ -822,7 +822,7 @@ final class McpServer implements AtomModuleInterface
                     : [];
                 $this->secretGuard()->assertCommandAllowed($command, $cmdArgs);
 
-                $term = ($this->customTerminal ?? new Terminal(colorsEnabled: false))->withColors(false);
+                $term = ($this->customTerminal ?? Terminal::forApplication())->withColors(false);
                 $term->clearOutputBuffer();
                 $exitCode = $term->run(['atom.php', $command, ...$cmdArgs]);
 
@@ -861,7 +861,7 @@ final class McpServer implements AtomModuleInterface
                 }
                 $this->secretGuard()->assertInvocationAllowed($class, $callArgs);
 
-                $term = $this->customTerminal ?? new Terminal(colorsEnabled: false);
+                $term = $this->customTerminal ?? Terminal::forApplication();
                 $result = $term->invokeAtomClass($class, $method, $callArgs);
 
                 return [

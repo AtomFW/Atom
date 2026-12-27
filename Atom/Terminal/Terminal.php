@@ -12,22 +12,16 @@ use Atom\Config\Config;
 use Atom\Config\Env\EnvManager;
 use Atom\Config\Env\EnvTerminalCommands;
 use Atom\Config\LoadEnvironmentVariables;
-use Atom\Cron\CronScheduler;
 use Atom\DataBase\Database;
 use Atom\DataBase\Migrations;
 use Atom\DateTime\DateTime;
 use Atom\FileSystem\FileSystem;
-use Atom\FileSystem\ResourcesPath;
 use Atom\Filter\TypeCaster;
 use Atom\Log\T4LOG;
 use Atom\Modules\Modul;
 use Atom\Modules\ModuleMigrationRunner;
 use Atom\Runner\RunnerExamples;
-use Atom\Shrink\Shrink;
-use Atom\Updater\BackupManifest;
-use Atom\Updater\UpdateCheckpoint;
-use Atom\Updater\UpdateManager;
-use Atom\Updater\UpdaterCrypto;
+use Atom\Server\ServerIdentity;
 use InvalidArgumentException;
 use PDO;
 use RecursiveDirectoryIterator;
@@ -132,6 +126,9 @@ final class Terminal
     /** @var array<string, string> */
     private array $descriptions = [];
 
+    /** @var array<string, callable(self): list<string>> What can be written after the name of a command */
+    private array $completers = [];
+
     private string $projectRoot;
     private bool $colorsEnabled;
 
@@ -185,11 +182,21 @@ final class Terminal
      */
     public static function createConsole(?string $projectRoot = null, ?bool $colorsEnabled = null): self
     {
+        return self::forApplication($projectRoot, $colorsEnabled ?? self::detectAnsiSupport(), null);
+    }
+
+    /**
+     * Creates a terminal with the commands of all modules that are on.
+     *
+     * @param resource|false|null $outputStream `null` writes to STDOUT, `false` only collects the output
+     */
+    public static function forApplication(?string $projectRoot = null, bool $colorsEnabled = false, mixed $outputStream = false): self
+    {
         $terminal = new self(
             commands: [],
             projectRoot: $projectRoot,
-            colorsEnabled: $colorsEnabled ?? self::detectAnsiSupport(),
-            outputStream: null,
+            colorsEnabled: $colorsEnabled,
+            outputStream: $outputStream,
             registerBuiltins: true,
         );
 
@@ -201,10 +208,25 @@ final class Terminal
         }
 
         try {
-            $modul = $terminal->createModulInstance();
-            $terminal = $modul->registerTerminalCommands($terminal);
+            return $terminal->createModulInstance()->registerTerminalCommands($terminal);
         } catch (Throwable) {
-            // Allow terminal commands (such as `help` or `version`) to run even before `.env` / modules are configured
+            return $terminal->withCommandsOfWorkingModules();
+        }
+    }
+
+    /**
+     * One broken module must not take away the commands of the others, such as `backup:restore` that repairs it.
+     */
+    private function withCommandsOfWorkingModules(): self
+    {
+        $terminal = $this;
+        foreach ($this->discoverModuleDirectoryNames() as $name) {
+            try {
+                $modules = $this->createModulInstance($name);
+                $terminal = $modules?->registerTerminalCommands($terminal) ?? $terminal;
+            } catch (Throwable) {
+                // `module:list` and `module:verify` show what is wrong
+            }
         }
 
         return $terminal;
@@ -212,10 +234,15 @@ final class Terminal
 
     /**
      * Returns a new `Terminal` instance with the given command registered.
+     *
+     * @param (callable(self): list<string>)|null $completer Gives what can be written after the name of the command
      */
-    public function withCommand(string $name, callable $handler, string $description = 'Custom command'): self
+    public function withCommand(string $name, callable $handler, string $description = 'Custom command', ?callable $completer = null): self
     {
         $clone = clone $this;
+        if ($completer !== null) {
+            $clone->completers[$name] = $completer;
+        }
         $clone->bindCommand($name, $handler, $description);
 
         return $clone;
@@ -244,6 +271,27 @@ final class Terminal
     {
         return $this->resolveCliDatabaseContext()['db']
             ?? throw new RuntimeException('This command needs a database, but the application works without one.');
+    }
+
+    public function projectRoot(): string
+    {
+        return $this->projectRoot;
+    }
+
+    /**
+     * Connection given with `withPdo()`; `null` means the database from the configuration.
+     */
+    public function customPdo(): ?PDO
+    {
+        return $this->customPdo;
+    }
+
+    /**
+     * Prefix of tables for the connection of `customPdo()`; `null` means the prefix from the configuration.
+     */
+    public function customTablePrefix(): ?string
+    {
+        return $this->customPdo !== null ? $this->resolveConfiguredTablePrefix() : $this->customTablePrefix;
     }
 
     public function withTablePrefix(?string $tablePrefix): self
@@ -492,14 +540,10 @@ final class Terminal
             ));
         }
 
-        if (in_array($cmd, ['backup:verify', 'backup:restore'], true)) {
-            $ids = array_map(
-                static fn(BackupManifest $m): string => $m->backupId,
-                $this->createUpdateManager()->listBackups(),
-            );
+        if (isset($this->completers[$cmd])) {
             return array_values(array_filter(
-                $ids,
-                static fn(string $id): bool => $argPrefix === '' || str_starts_with($id, $argPrefix),
+                ($this->completers[$cmd])($this),
+                static fn(string $value): bool => str_starts_with($value, $argPrefix),
             ));
         }
 
@@ -635,6 +679,14 @@ final class Terminal
     public function getLastReturnValue(): mixed
     {
         return $this->lastReturnValue;
+    }
+
+    /**
+     * Sets the result of a command for the PHP code that runs it.
+     */
+    public function returnValue(mixed $value): void
+    {
+        $this->lastReturnValue = $value;
     }
 
     /**
@@ -859,8 +911,7 @@ BASH,
             return 0;
         }, 'Display comprehensive Atom environment and component diagnostics');
 
-        $this->bindCommand('minify', fn(array $args): int => $this->handleMinifyCommand($args), 'Automatically scan and minify CSS and JS assets with progress bar');
-        $this->bindCommand('shrink', fn(array $args): int => $this->handleMinifyCommand($args), 'Alias for minify');
+        $this->bindCommand('server:id', fn(array $args): int => $this->handleServerIdCommand($args), 'Show the constant UUID of this server, or give it a new one after copying the project (`server:id [--renew] [--json]`)');
 
         $this->bindCommand('async:status', function (): int {
             $async = new Async();
@@ -905,64 +956,6 @@ BASH,
             $this->lastReturnValue = $info;
             return 0;
         }, 'Detect PHP SAPI, FPM/FastCGI finish capability, and Swoole/OpenSwoole configuration');
-
-        $this->bindCommand('cron:run', function (): int {
-            if ($this->customPdo !== null) {
-                $scheduler = CronScheduler::fromConfig(pdo: $this->customPdo, projectRoot: $this->projectRoot);
-                $report = $scheduler->runDue();
-            } else {
-                $report = CronScheduler::runFromEnvironment($this->projectRoot);
-            }
-
-            $arr = $report->toArray();
-            if (!$report->enabled) {
-                $this->warn('Cron scheduler is disabled via CRON_ON=false.');
-                $this->lastReturnValue = $arr;
-                return 0;
-            }
-
-            $this->success(sprintf(
-                'Cron tick finished (mode: %s, tick: %ds, evaluated: %d, executed: %d, failed: %d).',
-                $report->timingMode->value,
-                $report->effectiveTickSeconds,
-                $report->evaluatedCount,
-                count($report->executedTasks),
-                count($report->failedTasks),
-            ));
-            $this->lastReturnValue = $arr;
-            return $report->failedTasks === [] ? 0 : 1;
-        }, 'Execute due Cron tasks stored in DB/Redis/File with half-time rounding');
-
-        $this->bindCommand('cron:list', function (): int {
-            if ($this->customPdo === null && !Config::isLoaded('cron') && is_file($this->projectRoot . \DIRECTORY_SEPARATOR . '.env')) {
-                Config::autoLoad($this->projectRoot, true);
-            }
-
-            $scheduler = CronScheduler::fromConfig(pdo: $this->customPdo, projectRoot: $this->projectRoot);
-            $rows = [];
-            $records = [];
-            foreach ($scheduler->store()->listTasks() as $task) {
-                $records[] = $task->toArray();
-                $rows[] = [
-                    $task->name,
-                    $task->handler,
-                    $task->intervalSeconds . 's',
-                    $task->enabled ? 'ENABLED' : 'PAUSED',
-                    $task->lastRunAt > 0 ? \gmdate('Y-m-d H:i:s', $task->lastRunAt) : 'never',
-                    (string) $task->runCount,
-                    $task->lastStatus,
-                ];
-            }
-
-            if ($rows === []) {
-                $this->info('No scheduled Cron tasks registered.');
-            } else {
-                $this->table(['Task', 'Handler', 'Interval', 'State', 'Last Run (UTC)', 'Runs', 'Status'], $rows);
-            }
-
-            $this->lastReturnValue = $records;
-            return 0;
-        }, 'List all registered Cron tasks and their countdown metadata');
 
         $this->bindCommand('openswoole:status', function (): int {
             $serverCls = OpenSwooleServer::resolveServerClass(preferOpenSwoole: true);
@@ -1099,7 +1092,7 @@ BASH,
                 $this->warn('Database SQL migrations skipped because Atom is configured in noDB / microservice mode.');
                 $this->lastReturnValue = [];
                 if ($json) {
-                    $this->writeJsonOutput(['applied' => [], 'core' => [], 'modules' => [], 'app' => []], $pretty);
+                    $this->writeJson(['applied' => [], 'core' => [], 'modules' => [], 'app' => []], $pretty);
                 }
                 return 0;
             }
@@ -1108,27 +1101,21 @@ BASH,
 
             \Atom\Atom::$ROOT_DIR = $this->projectRoot . \DIRECTORY_SEPARATOR;
             $migrations = new Migrations($db, $dt);
+            $modulesDir = $this->projectRoot . \DIRECTORY_SEPARATOR . 'Atom' . \DIRECTORY_SEPARATOR . 'Modules';
+            $includeModules = $includeModules && is_dir($modulesDir);
+            $chosenModules = [null];
+            if ($includeModules && !$allModules && is_file($this->projectRoot . \DIRECTORY_SEPARATOR . 'config' . \DIRECTORY_SEPARATOR . 'modul.php')) {
+                // A wrong entry in config/modul.php stops the command here, before anything is changed in the database.
+                $chosenModules = array_keys($this->createModulInstance()->getLoadedModules());
+            }
 
             $appliedCore = $includeCore ? $migrations->applyCoreMigrations() : [];
             $appliedModules = [];
 
             if ($includeModules) {
-                $modulesDir = $this->projectRoot . \DIRECTORY_SEPARATOR . 'Atom' . \DIRECTORY_SEPARATOR . 'Modules';
-                if (is_dir($modulesDir)) {
-                    $runner = new ModuleMigrationRunner($db->pdo, $prefix, $modulesDir, $domainUri);
-                    if ($allModules) {
-                        $appliedModules = $runner->migrateUp(null);
-                    } else {
-                        $modulFile = $this->projectRoot . \DIRECTORY_SEPARATOR . 'config' . \DIRECTORY_SEPARATOR . 'modul.php';
-                        if (is_file($modulFile)) {
-                            $modul = $this->createModulInstance();
-                            foreach (array_keys($modul->getLoadedModules()) as $modName) {
-                                $appliedModules = [...$appliedModules, ...$runner->migrateUp($modName)];
-                            }
-                        } else {
-                            $appliedModules = $runner->migrateUp(null);
-                        }
-                    }
+                $runner = new ModuleMigrationRunner($db->pdo, $prefix, $modulesDir, $domainUri);
+                foreach ($chosenModules as $modName) {
+                    $appliedModules = [...$appliedModules, ...$runner->migrateUp($modName)];
                 }
             }
 
@@ -1137,7 +1124,7 @@ BASH,
             $this->lastReturnValue = $applied;
 
             if ($json) {
-                $this->writeJsonOutput([
+                $this->writeJson([
                     'applied' => $applied,
                     'core' => $appliedCore,
                     'modules' => $appliedModules,
@@ -1164,7 +1151,7 @@ BASH,
                 $this->warn('Database SQL migrations disabled in noDB / microservice mode.');
                 $this->lastReturnValue = [];
                 if ($json) {
-                    $this->writeJsonOutput([], $pretty);
+                    $this->writeJson([], $pretty);
                 }
                 return 0;
             }
@@ -1211,7 +1198,7 @@ BASH,
             $this->lastReturnValue = $statusRows;
 
             if ($json) {
-                $this->writeJsonOutput($statusRows, $pretty);
+                $this->writeJson($statusRows, $pretty);
                 return 0;
             }
 
@@ -1309,31 +1296,6 @@ BASH,
             return 0;
         }, 'Show migration status for one or all modules');
 
-        $this->bindCommand('update:status', fn(array $args): int => $this->handleUpdateStatusCommand($args), 'Show updater readiness, pending DB migrations, latest checkpoint, and backup summary (`[--json]`)');
-        $this->bindCommand('update:run', fn(array $args): int => $this->handleUpdateRunCommand($args), 'Run checkpointed DB migration upgrade with optional backup (`[--to=ver] [--no-backup] [--profile=essential|full] [--with-db-dump] [--json]`)');
-        $this->bindCommand('update:upgrade', fn(array $args): int => $this->handleUpdateRunCommand($args), 'Alias for update:run');
-        $this->bindCommand('update:downgrade', fn(array $args): int => $this->handleUpdateDowngradeCommand($args), 'Downgrade DB migrations for an update checkpoint or N steps (`[--id=upd_...] [--steps=N] [--restore-files] [--restore-db] [--json]`)');
-        $this->bindCommand('update:rollback', fn(array $args): int => $this->handleUpdateDowngradeCommand($args), 'Alias for update:downgrade');
-        $this->bindCommand('update:checkpoints', fn(array $args): int => $this->handleUpdateCheckpointsCommand($args), 'List recorded update checkpoints (`[--json]`)');
-
-        $this->bindCommand('backup:create', fn(array $args): int => $this->handleBackupCreateCommand($args), 'Create backup of configs, .env, migrations, and files (`[--profile=essential|full] [--with-db-dump] [--encrypt] [--label=tag] [--json]`)');
-        $this->bindCommand('backup:list', fn(array $args): int => $this->handleBackupListCommand($args), 'List available backup archives in runtime/backups (`[--json]`)');
-        $this->bindCommand('backup:verify', fn(array $args): int => $this->handleBackupVerifyCommand($args), 'Verify SHA-256 and AEAD integrity of a backup (`backup:verify <backupId> [--json]`)');
-        $this->bindCommand('backup:restore', fn(array $args): int => $this->handleBackupRestoreCommand($args), 'Restore files/configs and optional DB dump from backup (`backup:restore <backupId> [--with-db] [--only=config,.env] [--json]`)');
-        $this->bindCommand('backup:prune', fn(array $args): int => $this->handleBackupPruneCommand($args), 'Prune old backup archives keeping N newest (`[--keep=10] [--json]`)');
-        $this->bindCommand('updater:key-generate', function (array $args): int {
-            $key = UpdaterCrypto::generateSecretKey();
-            $payload = ['secretKey' => $key, 'envLine' => 'UPDATER_SECRET_KEY=' . $key];
-            $this->lastReturnValue = $payload;
-            if (in_array('--json', $args, true)) {
-                $this->writeJsonOutput($payload, in_array('--pretty', $args, true));
-                return 0;
-            }
-            $this->success('Generated 256-bit UPDATER_SECRET_KEY:');
-            $this->writeln('  UPDATER_SECRET_KEY=' . $key);
-            return 0;
-        }, 'Generate a cryptographically secure 256-bit UPDATER_SECRET_KEY (`[--json]`)');
-
         $this->bindCommand('completion', function (array $args): int {
             $shell = $args[0] ?? 'bash';
             $script = $this->generateCompletionScript($shell);
@@ -1346,108 +1308,46 @@ BASH,
     /**
      * @param list<string> $args
      */
-    private function handleMinifyCommand(array $args): int
+    private function handleServerIdCommand(array $args): int
     {
-        $cssDir = null;
-        $jsDir = null;
-        $outCssDir = null;
-        $outJsDir = null;
-        $singleFile = false;
+        LoadEnvironmentVariables::loadProjectFile($this->projectRoot);
+        $configured = \env('APP_SERVER_UUID');
+        $isConfigured = is_string($configured) && trim($configured) !== '';
+        $isRenewed = in_array('--renew', $args, true);
+        if ($isRenewed && $isConfigured) {
+            $this->error('The UUID comes from APP_SERVER_UUID in .env, so change it there.');
 
-        foreach ($args as $arg) {
-            if (str_starts_with($arg, '--css=')) {
-                $cssDir = substr($arg, 6);
-            } elseif (str_starts_with($arg, '--js=')) {
-                $jsDir = substr($arg, 5);
-            } elseif (str_starts_with($arg, '--out-css=')) {
-                $outCssDir = substr($arg, 10);
-            } elseif (str_starts_with($arg, '--out-js=')) {
-                $outJsDir = substr($arg, 9);
-            } elseif ($arg === '--single') {
-                $singleFile = true;
-            }
+            return 1;
         }
 
-        $defaultShrinkConfig = [
-            'singleFile' => $singleFile,
-            'on' => true,
-            'onlyRootDir' => false,
-            'rootCssDirName' => 'global',
-            'rootJsDirName' => 'global',
-            'cssSingleFileName' => 'main',
-            'jsSingleFileName' => 'main',
+        $server = $isRenewed
+            ? ServerIdentity::renew($this->projectRoot)
+            : ServerIdentity::ofProject($this->projectRoot, $isConfigured ? $configured : '');
+        $info = [
+            'uuid' => $server->uuid,
+            'hostname' => $server->hostname,
+            'source' => match (true) {
+                $isConfigured => 'APP_SERVER_UUID',
+                $server->isStored => 'runtime/state/server.json',
+                default => 'name of the machine',
+            },
         ];
+        $this->lastReturnValue = $info;
 
-        $resPaths = (new ResourcesPath($this->projectRoot . \DIRECTORY_SEPARATOR, $defaultShrinkConfig))->all();
-        $sourceCssDir = $cssDir ?? $resPaths['resourcesCssDirPath'];
-        $sourceJsDir = $jsDir ?? $resPaths['resourcesJsDirPath'];
-        $targetCssDir = rtrim($outCssDir ?? $resPaths['assetsCssDirPath'], '/\\');
-        $targetJsDir = rtrim($outJsDir ?? $resPaths['assetsJsDirPath'], '/\\');
+        if (in_array('--json', $args, true)) {
+            $this->writeJson($info);
 
-        $cssFiles = $this->collectFilesByExtension($sourceCssDir, '.css');
-        $jsFiles = $this->collectFilesByExtension($sourceJsDir, '.js');
-        $totalFiles = count($cssFiles) + count($jsFiles);
-
-        if ($totalFiles === 0) {
-            $this->warn('No CSS or JS source files found to minify.');
-            $this->lastReturnValue = ['css' => [], 'js' => []];
             return 0;
         }
-
-        $logDir = $this->projectRoot . \DIRECTORY_SEPARATOR . 'runtime' . \DIRECTORY_SEPARATOR . 'log' . \DIRECTORY_SEPARATOR;
-        if (!is_dir($logDir)) {
-            \mkdir($logDir, 0775, true);
+        $this->table(['Property', 'Value'], [['UUID', $info['uuid']], ['Hostname', $info['hostname']], ['Source', $info['source']]]);
+        if (!$server->isStored) {
+            $this->warn('The file runtime/state/server.json cannot be written, so the UUID changes with the name of the machine.');
         }
-        $logger = $this->createLogger($logDir);
-        $shrink = new Shrink($logger, [...$resPaths, ...$defaultShrinkConfig]);
-
-        $bar = $this->createProgressBar($totalFiles);
-        $bar->start('Starting asset minification');
-
-        $minified = ['css' => [], 'js' => []];
-        $sources = [
-            'css' => [$cssFiles, $sourceCssDir, $targetCssDir],
-            'js' => [$jsFiles, $sourceJsDir, $targetJsDir],
-        ];
-
-        foreach ($sources as $type => [$files, $sourceDir, $targetDir]) {
-            if ($files !== [] && $singleFile) {
-                $rootDir = (string) $defaultShrinkConfig[$type === 'css' ? 'rootCssDirName' : 'rootJsDirName'];
-                $fileName = (string) $defaultShrinkConfig[$type . 'SingleFileName'];
-                $dest = $targetDir . \DIRECTORY_SEPARATOR . $rootDir . \DIRECTORY_SEPARATOR . $fileName . '.min.' . $type;
-                $shrink->join($type, $files, $dest);
-                $minified[$type][] = $dest;
-                $bar->advance(count($files), strtoupper($type) . ': ' . \basename($dest));
-                continue;
-            }
-
-            foreach ($files as $file) {
-                $dest = self::minifiedPath($file, $sourceDir, $targetDir, $type);
-                $shrink->join($type, [$file], $dest);
-                $minified[$type][] = $dest;
-                $bar->advance(1, strtoupper($type) . ': ' . \basename($file));
-            }
+        if ($isRenewed) {
+            $this->success('This server has a new UUID. Restart the workers and servers that are running.');
         }
-        ['css' => $minifiedCss, 'js' => $minifiedJs] = $minified;
 
-        $bar->finish('Minified ' . $totalFiles . ' file(s)');
-        $this->success(sprintf('Minified %d CSS and %d JS file(s).', count($minifiedCss), count($minifiedJs)));
-
-        $summary = ['css' => $minifiedCss, 'js' => $minifiedJs];
-        $this->lastReturnValue = $summary;
         return 0;
-    }
-
-    /**
-     * Keeps the folder of the source file, because files of the same name in two folders are different files.
-     */
-    private static function minifiedPath(string $file, string $sourceDir, string $targetDir, string $extension): string
-    {
-        $relative = ltrim(substr($file, strlen(rtrim($sourceDir, '/\\'))), '/\\');
-        $withoutExtension = substr($relative, 0, -strlen($extension) - 1);
-        $suffix = str_ends_with($withoutExtension, '.min') ? '.' : '.min.';
-
-        return $targetDir . \DIRECTORY_SEPARATOR . $withoutExtension . $suffix . $extension;
     }
 
     /**
@@ -1617,21 +1517,35 @@ BASH,
         return 0;
     }
 
-    private function createModulInstance(): Modul
+    /**
+     * @param string|null $only Prepares only this module; the result is null when it is off
+     * @return ($only is null ? Modul : ?Modul)
+     */
+    private function createModulInstance(?string $only = null): ?Modul
     {
         $modulFile = $this->projectRoot . \DIRECTORY_SEPARATOR . 'config' . \DIRECTORY_SEPARATOR . 'modul.php';
         $modulConfig = is_file($modulFile) ? (array) (require $modulFile) : [];
+        if ($only !== null) {
+            $options = ($modulConfig['enabled'] ?? $modulConfig)[$only] ?? false;
+            if (!\Atom\Atom::resolveFlag($options)) {
+                return null;
+            }
+            $modulConfig = ['enabled' => [$only => $options]];
+        }
+        $modulesDir = $this->projectRoot . \DIRECTORY_SEPARATOR . 'Atom' . \DIRECTORY_SEPARATOR . 'Modules';
+        return new Modul($modulConfig, new FileSystem(), $this->logger(), $modulesDir);
+    }
+
+    /**
+     * Log of the application in `runtime/log`.
+     */
+    public function logger(): T4LOG
+    {
         $logDir = $this->projectRoot . \DIRECTORY_SEPARATOR . 'runtime' . \DIRECTORY_SEPARATOR . 'log' . \DIRECTORY_SEPARATOR;
         if (!is_dir($logDir)) {
             \mkdir($logDir, 0775, true);
         }
 
-        $modulesDir = $this->projectRoot . \DIRECTORY_SEPARATOR . 'Atom' . \DIRECTORY_SEPARATOR . 'Modules';
-        return new Modul($modulConfig, new FileSystem(), $this->createLogger($logDir), $modulesDir);
-    }
-
-    private function createLogger(string $logDir): T4LOG
-    {
         return new T4LOG([
             'logRootDir' => $logDir,
             ...T4LOG::optionsFrom(Config::isLoaded('logger') ? Config::get('logger') : []),
@@ -1748,452 +1662,10 @@ BASH,
         return new ModuleMigrationRunner($ctx['db']->pdo, $ctx['prefix'], $modulesDir, $ctx['domainUri']);
     }
 
-    private function createUpdateManager(): UpdateManager
-    {
-        return UpdateManager::fromProjectRoot(
-            $this->projectRoot,
-            $this->customPdo,
-            $this->customPdo !== null ? $this->resolveConfiguredTablePrefix() : $this->customTablePrefix,
-        );
-    }
-
-    private function writeJsonOutput(mixed $payload, bool $pretty = false): void
+    public function writeJson(mixed $payload, bool $pretty = false): void
     {
         $flags = \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | ($pretty ? \JSON_PRETTY_PRINT : 0);
         $this->writeln((string) json_encode($payload, $flags));
-    }
-
-    /**
-     * @param list<string> $args
-     */
-    private function handleUpdateStatusCommand(array $args): int
-    {
-        $status = $this->createUpdateManager()->status();
-        $this->lastReturnValue = $status;
-
-        if (in_array('--json', $args, true)) {
-            $this->writeJsonOutput($status, in_array('--pretty', $args, true));
-            return 0;
-        }
-
-        $pending = is_array($status['pendingMigrations'] ?? null) ? $status['pendingMigrations'] : [];
-        $latestCp = is_array($status['latestCheckpoint'] ?? null) ? $status['latestCheckpoint'] : null;
-        $latestBkp = is_array($status['latestBackup'] ?? null) ? $status['latestBackup'] : null;
-
-        $this->table(
-            ['Property', 'Value'],
-            [
-                ['Atom Version', (string) ($status['atomVersion'] ?? self::UNKNOWN_VERSION)],
-                ['Updater Enabled', !empty($status['updaterEnabled']) ? 'YES' : 'NO'],
-                ['HTTP Endpoint', !empty($status['endpointEnabled']) ? 'ENABLED' : 'disabled (CLI/PHP only)'],
-                ['Database Active', !empty($status['databaseActive']) ? 'YES' : 'noDB / stateless'],
-                ['Pending Core Migrations', (string) count((array) ($pending['core'] ?? []))],
-                ['Pending Module Migrations', (string) count((array) ($pending['modules'] ?? []))],
-                ['Pending App Migrations', (string) count((array) ($pending['app'] ?? []))],
-                ['Backups Stored', (string) ($status['backupsCount'] ?? 0)],
-                ['Latest Backup', $latestBkp !== null ? (string) ($latestBkp['backupId'] ?? '-') : 'none'],
-                ['Latest Checkpoint', $latestCp !== null ? ((string) ($latestCp['updateId'] ?? '-') . ' [' . (string) ($latestCp['status'] ?? '') . ']') : 'none'],
-            ],
-        );
-
-        return 0;
-    }
-
-    /**
-     * @param list<string> $args
-     */
-    private function handleUpdateRunCommand(array $args): int
-    {
-        $json = in_array('--json', $args, true);
-        $pretty = in_array('--pretty', $args, true);
-        $targetVersion = null;
-        $updateId = null;
-        $createBackup = null;
-        $profile = null;
-        $withDbDump = null;
-        $encrypt = null;
-        $moduleFilter = null;
-        $includeCore = null;
-        $includeModules = null;
-        $includeApp = null;
-
-        foreach ($args as $arg) {
-            if (str_starts_with($arg, '--to=')) {
-                $targetVersion = substr($arg, 5);
-            } elseif (str_starts_with($arg, '--id=')) {
-                $updateId = substr($arg, 5);
-            } elseif ($arg === '--no-backup') {
-                $createBackup = false;
-            } elseif ($arg === '--backup') {
-                $createBackup = true;
-            } elseif (str_starts_with($arg, '--profile=')) {
-                $profile = substr($arg, 10);
-            } elseif ($arg === '--with-db-dump') {
-                $withDbDump = true;
-            } elseif ($arg === '--encrypt') {
-                $encrypt = true;
-            } elseif (str_starts_with($arg, '--module=')) {
-                $moduleFilter = substr($arg, 9);
-            } elseif ($arg === '--core-only') {
-                $includeCore = true;
-                $includeModules = false;
-                $includeApp = false;
-            } elseif ($arg === '--modules-only') {
-                $includeCore = false;
-                $includeModules = true;
-                $includeApp = false;
-            } elseif ($arg === '--app-only') {
-                $includeCore = false;
-                $includeModules = false;
-                $includeApp = true;
-            }
-        }
-
-        $report = $this->createUpdateManager()->upgrade(
-            targetVersion: $targetVersion,
-            updateId: $updateId,
-            createBackup: $createBackup,
-            backupProfile: $profile,
-            includeDatabaseDump: $withDbDump,
-            encryptBackup: $encrypt,
-            includeCore: $includeCore,
-            includeModules: $includeModules,
-            includeApp: $includeApp,
-            moduleFilter: $moduleFilter,
-            throwOnError: false,
-        );
-
-        $data = $report->toArray();
-        $this->lastReturnValue = $data;
-
-        if ($json) {
-            $this->writeJsonOutput($data, $pretty);
-            return $report->success ? 0 : 1;
-        }
-
-        if (!$report->success) {
-            $this->error(sprintf("Update '%s' failed: %s", $report->updateId, (string) $report->error));
-            return 1;
-        }
-
-        $totalApplied = count($report->appliedCoreMigrations)
-            + count($report->appliedModuleMigrations)
-            + count($report->appliedAppMigrations);
-
-        $this->success(sprintf(
-            "Update '%s' completed (applied %d migration(s)%s).",
-            $report->updateId,
-            $totalApplied,
-            $report->backup !== null ? ', backup: ' . $report->backup->backupId : '',
-        ));
-
-        return 0;
-    }
-
-    /**
-     * @param list<string> $args
-     */
-    private function handleUpdateDowngradeCommand(array $args): int
-    {
-        $json = in_array('--json', $args, true);
-        $pretty = in_array('--pretty', $args, true);
-        $updateId = null;
-        $steps = null;
-        $restoreFiles = false;
-        $restoreDb = false;
-        $moduleFilter = null;
-
-        foreach ($args as $arg) {
-            if (str_starts_with($arg, '--id=')) {
-                $updateId = substr($arg, 5);
-            } elseif (str_starts_with($arg, '--steps=')) {
-                $steps = max(1, (int) substr($arg, 8));
-            } elseif ($arg === '--restore-files') {
-                $restoreFiles = true;
-            } elseif ($arg === '--restore-db') {
-                $restoreDb = true;
-            } elseif (str_starts_with($arg, '--module=')) {
-                $moduleFilter = substr($arg, 9);
-            } elseif (!str_starts_with($arg, '--') && $updateId === null) {
-                $updateId = $arg;
-            }
-        }
-
-        $report = $this->createUpdateManager()->downgrade(
-            updateId: $updateId,
-            steps: $steps,
-            restoreFilesFromBackup: $restoreFiles,
-            restoreDatabaseDump: $restoreDb,
-            moduleFilter: $moduleFilter,
-        );
-
-        $data = $report->toArray();
-        $this->lastReturnValue = $data;
-
-        if ($json) {
-            $this->writeJsonOutput($data, $pretty);
-            return 0;
-        }
-
-        $totalRolledBack = count($report->rolledBackCoreAndAppMigrations) + count($report->rolledBackModuleMigrations);
-        $this->success(sprintf(
-            "Downgrade '%s' completed (rolled back %d migration(s), restored %d file(s)%s).",
-            $report->updateId,
-            $totalRolledBack,
-            count($report->restoredFiles),
-            $report->databaseRestored ? ', SQL dump restored' : '',
-        ));
-
-        return 0;
-    }
-
-    /**
-     * @param list<string> $args
-     */
-    private function handleUpdateCheckpointsCommand(array $args): int
-    {
-        $checkpoints = $this->createUpdateManager()->listCheckpoints();
-        $serialized = array_map(static fn(UpdateCheckpoint $cp): array => $cp->toArray(), $checkpoints);
-        $this->lastReturnValue = $serialized;
-
-        if (in_array('--json', $args, true)) {
-            $this->writeJsonOutput($serialized, in_array('--pretty', $args, true));
-            return 0;
-        }
-
-        if ($checkpoints === []) {
-            $this->info('No update checkpoints recorded.');
-            return 0;
-        }
-
-        $rows = [];
-        foreach ($checkpoints as $cp) {
-            $rows[] = [
-                $cp->updateId,
-                $cp->fromVersion . ' -> ' . $cp->toVersion,
-                strtoupper($cp->status),
-                (string) $cp->totalAppliedCount(),
-                $cp->backupId ?? '-',
-                $cp->updatedAtUtc,
-            ];
-        }
-        $this->table(['Update ID', 'Versions', 'Status', 'Migrations', 'Backup ID', 'Updated UTC'], $rows);
-
-        return 0;
-    }
-
-    /**
-     * @param list<string> $args
-     */
-    private function handleBackupCreateCommand(array $args): int
-    {
-        $json = in_array('--json', $args, true);
-        $pretty = in_array('--pretty', $args, true);
-        $profile = null;
-        $extraPaths = [];
-        $withDbDump = null;
-        $encrypt = null;
-        $label = '';
-
-        foreach ($args as $arg) {
-            if (str_starts_with($arg, '--profile=')) {
-                $profile = substr($arg, 10);
-            } elseif (str_starts_with($arg, '--path=')) {
-                $parts = array_filter(array_map(trim(...), explode(',', substr($arg, 7))), static fn(string $p): bool => $p !== '');
-                $extraPaths = [...$extraPaths, ...array_values($parts)];
-            } elseif ($arg === '--with-db-dump') {
-                $withDbDump = true;
-            } elseif ($arg === '--encrypt') {
-                $encrypt = true;
-            } elseif ($arg === '--no-encrypt') {
-                $encrypt = false;
-            } elseif (str_starts_with($arg, '--label=')) {
-                $label = substr($arg, 8);
-            }
-        }
-
-        $manifest = $this->createUpdateManager()->createBackup(
-            profile: $profile,
-            extraPaths: $extraPaths,
-            includeDatabaseDump: $withDbDump,
-            encrypt: $encrypt,
-            label: $label,
-        );
-
-        $data = $manifest->toArray();
-        $this->lastReturnValue = $data;
-
-        if ($json) {
-            $this->writeJsonOutput($data, $pretty);
-            return 0;
-        }
-
-        $this->success(sprintf(
-            "Created backup '%s' (%s, %d file(s), %d bytes%s).",
-            $manifest->backupId,
-            $manifest->profile->value,
-            $manifest->filesCount(),
-            $manifest->archiveSizeBytes,
-            $manifest->encrypted ? ', AEAD encrypted' : '',
-        ));
-        if ($manifest->skippedSecrets !== []) {
-            $this->warn(sprintf(
-                '%s was left out, because the backup is not encrypted. Set UPDATER_SECRET_KEY and use --encrypt to include it.',
-                implode(', ', $manifest->skippedSecrets),
-            ));
-        }
-
-        return 0;
-    }
-
-    /**
-     * @param list<string> $args
-     */
-    private function handleBackupListCommand(array $args): int
-    {
-        $backups = $this->createUpdateManager()->listBackups();
-        $serialized = array_map(static fn(BackupManifest $m): array => $m->toArray(), $backups);
-        $this->lastReturnValue = $serialized;
-
-        if (in_array('--json', $args, true)) {
-            $this->writeJsonOutput($serialized, in_array('--pretty', $args, true));
-            return 0;
-        }
-
-        if ($backups === []) {
-            $this->info('No backup archives found in runtime/backups.');
-            return 0;
-        }
-
-        $rows = [];
-        foreach ($backups as $m) {
-            $rows[] = [
-                $m->backupId,
-                $m->profile->value,
-                (string) $m->filesCount(),
-                $m->databaseDumpIncluded ? 'yes' : 'no',
-                $m->encrypted ? $m->cipher : 'plain',
-                (string) $m->archiveSizeBytes . ' B',
-                $m->createdAtUtc,
-            ];
-        }
-        $this->table(['Backup ID', 'Profile', 'Files', 'DB Dump', 'Encryption', 'Size', 'Created UTC'], $rows);
-
-        return 0;
-    }
-
-    /**
-     * @param list<string> $args
-     */
-    private function handleBackupVerifyCommand(array $args): int
-    {
-        $backupId = null;
-        foreach ($args as $arg) {
-            if (!str_starts_with($arg, '--')) {
-                $backupId = $arg;
-                break;
-            }
-        }
-
-        if ($backupId === null || trim($backupId) === '') {
-            throw new InvalidArgumentException('Usage: backup:verify <backupId> [--json]');
-        }
-
-        $ok = $this->createUpdateManager()->verifyBackup($backupId);
-        $payload = ['backupId' => $backupId, 'verified' => $ok];
-        $this->lastReturnValue = $payload;
-
-        if (in_array('--json', $args, true)) {
-            $this->writeJsonOutput($payload, in_array('--pretty', $args, true));
-            return $ok ? 0 : 1;
-        }
-
-        if ($ok) {
-            $this->success("Backup '{$backupId}' passed SHA-256 and archive integrity verification.");
-            return 0;
-        }
-
-        $this->error("Backup '{$backupId}' FAILED integrity verification!");
-        return 1;
-    }
-
-    /**
-     * @param list<string> $args
-     */
-    private function handleBackupRestoreCommand(array $args): int
-    {
-        $json = in_array('--json', $args, true);
-        $pretty = in_array('--pretty', $args, true);
-        $backupId = null;
-        $withDb = false;
-        $onlyPaths = [];
-        $targetRoot = null;
-
-        foreach ($args as $arg) {
-            if ($arg === '--with-db') {
-                $withDb = true;
-            } elseif (str_starts_with($arg, '--only=')) {
-                $parts = array_filter(array_map(trim(...), explode(',', substr($arg, 7))), static fn(string $p): bool => $p !== '');
-                $onlyPaths = [...$onlyPaths, ...array_values($parts)];
-            } elseif (str_starts_with($arg, '--target=')) {
-                $targetRoot = substr($arg, 9);
-            } elseif (!str_starts_with($arg, '--') && $backupId === null) {
-                $backupId = $arg;
-            }
-        }
-
-        if ($backupId === null || trim($backupId) === '') {
-            throw new InvalidArgumentException('Usage: backup:restore <backupId> [--with-db] [--only=config,.env] [--target=dir] [--json]');
-        }
-
-        $report = $this->createUpdateManager()->restoreBackup(
-            backupId: $backupId,
-            targetRoot: $targetRoot,
-            restoreDatabase: $withDb,
-            onlyPaths: $onlyPaths,
-        );
-
-        $data = $report->toArray();
-        $this->lastReturnValue = $data;
-
-        if ($json) {
-            $this->writeJsonOutput($data, $pretty);
-            return 0;
-        }
-
-        $this->success(sprintf(
-            "Restored %d file(s) from backup '%s'%s.",
-            count($report->restoredFiles),
-            $backupId,
-            $report->databaseRestored ? ' (including SQL database dump)' : '',
-        ));
-
-        return 0;
-    }
-
-    /**
-     * @param list<string> $args
-     */
-    private function handleBackupPruneCommand(array $args): int
-    {
-        $keep = null;
-        foreach ($args as $arg) {
-            if (str_starts_with($arg, '--keep=')) {
-                $keep = max(1, (int) substr($arg, 7));
-            }
-        }
-
-        $deleted = $this->createUpdateManager()->pruneBackups($keep);
-        $payload = ['deleted' => $deleted, 'deletedCount' => count($deleted)];
-        $this->lastReturnValue = $payload;
-
-        if (in_array('--json', $args, true)) {
-            $this->writeJsonOutput($payload, in_array('--pretty', $args, true));
-            return 0;
-        }
-
-        $this->success(sprintf('Pruned %d old backup archive(s).', count($deleted)));
-        return 0;
     }
 
     /**
@@ -2423,30 +1895,6 @@ BASH,
 
         sort($names, \SORT_NATURAL);
         return $names;
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function collectFilesByExtension(string $dir, string $extension): array
-    {
-        if (!is_dir($dir)) {
-            return [];
-        }
-
-        $found = [];
-        $iterator = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($dir, RecursiveDirectoryIterator::SKIP_DOTS)
-        );
-
-        foreach ($iterator as $item) {
-            if ($item->isFile() && str_ends_with(strtolower($item->getFilename()), $extension)) {
-                $found[] = $item->getPathname();
-            }
-        }
-
-        sort($found, \SORT_NATURAL);
-        return $found;
     }
 
     private function clearDirectoryFiles(string $dir): int

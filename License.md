@@ -240,12 +240,12 @@ GitHub: https://github.com/AtomFW/Atom
 
 ## 13. Tdom Library
 
-The Framework includes the Tdom library (directory `Atom/Lib/Tdom`), which has its own license: `Atom/Lib/Tdom/LICENSE` (the "Tdom License").
+The Framework includes the Tdom library (directory `Atom/Modules/Dom/Tdom`), which has its own license: `Atom/Modules/Dom/Tdom/LICENSE` (the "Tdom License").
 
 1. Tdom is governed by the Tdom License and not by this License. The rights granted in this License, including commercial use, do not extend to Tdom, except that unmodified Tdom may be distributed as part of the Framework together with the Tdom License.
-2. Tdom is disabled by default. Enabling it in the `.env` file (`APP_DOM=true`), or using it in any other way, automatically constitutes full acceptance of the Tdom License and an obligation to comply with it.
+2. Tdom is disabled by default. Enabling it in the `.env` file (`MODULE_DOM=true`), or using it in any other way, automatically constitutes full acceptance of the Tdom License and an obligation to comply with it.
 3. Commercial use of Tdom requires the prior written consent of its author and payment of an agreed license fee, regardless of the revenue limits in section 6 of this License.
-4. A User who does not accept the Tdom License must leave Tdom disabled (`APP_DOM=false`) and must not use it.
+4. A User who does not accept the Tdom License must leave Tdom disabled (`MODULE_DOM=false`) and must not use it.
 
 ## 14. Final Provisions
 

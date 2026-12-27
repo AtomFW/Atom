@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace App\Models;
 
 use Atom\Atom;
-use Atom\Modules\UserAuth\UserAuth;
-use Atom\Modules\UserAuth\UserModel;
 use Atom\Structure\Cast;
+use Atom\User\PasswordHasher;
+use Atom\User\UserModel;
 
 final class User extends UserModel
 {
@@ -155,7 +155,7 @@ final class User extends UserModel
     #[\Override]
     public function save(): bool
     {
-        $this->password = new UserAuth()->hashPassword($this->password, UserAuth::configuredHashing());
+        $this->password = PasswordHasher::fromConfig()->hash($this->password);
 
         $nowSql = Atom::$app->datetime->now()->toSQL();
         $this->createdAt = $nowSql;

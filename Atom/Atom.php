@@ -15,13 +15,10 @@ use Atom\Atpi\Exception\AtpiException;
 use Atom\Cache\MemoryCacheManager;
 use Atom\Cache\RespRedisAdapter;
 use Atom\Component\Cache\CacheWrapper;
-use Atom\Component\Scheme\SchemeGenerate;
 use Atom\Config\Config;
 use Atom\Config\DotConfig;
 use Atom\DataBase\Database;
 use Atom\DateTime\DateTime;
-use Atom\Detect\BotDetector;
-use Atom\Dom\Dom;
 use Atom\Exception\HttpResponseException;
 use Atom\Exception\MethodNotAllowedException;
 use Atom\Exception\NotFoundException;
@@ -29,52 +26,44 @@ use Atom\Exception\TooManyRequestsException;
 use Atom\FileSystem\FileSystem;
 use Atom\FileSystem\ResourcesPath;
 use Atom\FileSystem\WebResourcesPath;
-use Atom\Generate\Manifest\WebAppManifest;
 use Atom\Head\Head;
 use Atom\Head\HeadGenerate;
 use Atom\HttpClient\HttpClient;
-use Atom\HttpFoundation\BrowserDetector;
-use Atom\HttpFoundation\ConnectionInformation;
+use Atom\HttpFoundation\ErrorPageInterface;
 use Atom\HttpFoundation\Exception\ResponseFormatViolationException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\RequestScope;
 use Atom\HttpFoundation\Response;
 use Atom\HttpFoundation\ResponseFormat;
+use Atom\Language\FrameworkText;
+use Atom\Language\TranslatorInterface;
 use Atom\LiveData\LiveData;
 use Atom\LiveData\SseEvent;
-use Atom\Log\LogEvent;
 use Atom\Log\T4LOG;
-use Atom\Modules\AccessGuard\AccessGuard;
-use Atom\Modules\AtomCluster\AtomCluster;
-use Atom\Modules\ErrorDebugger\ErrorDebugger;
 use Atom\Modules\Modul;
-use Atom\Modules\Translation\FrameworkText;
-use Atom\Modules\Translation\Translator;
-use Atom\Modules\UserAuth\Account;
-use Atom\Modules\UserAuth\UserModel;
 use Atom\Permission\Permissions;
 use Atom\Quick\Quick;
 use Atom\Runner\Runner;
-use Atom\Security\BrowserProtection;
-use Atom\Security\ConnectionSaving;
 use Atom\Security\BearerGuard;
+use Atom\Security\BrowserProtection;
 use Atom\Security\CsrfGuard;
 use Atom\Security\RateLimiter;
+use Atom\Security\RequestGuardInterface;
 use Atom\Security\SafetyDataStructureVariable;
-use Atom\Security\ServerDataVariable;
+use Atom\Server\ServerIdentity;
 use Atom\Session\Session;
+use Atom\Session\Store\DatabaseSessionStore;
 use Atom\Session\Store\FileSessionStore;
 use Atom\Session\Store\RedisSessionStore;
 use Atom\Session\Store\SessionStoreInterface;
-use Atom\Shrink\Shrink;
 use Atom\Support\CompositeRuntimeProbe;
 use Atom\Support\DataRegistry;
 use Atom\Support\RuntimeProbeInterface;
-use Atom\Updater\UpdateManager;
+use Atom\User\Account;
+use Atom\User\UserModel;
 use Atom\Uuid\UidFactory;
 use Atom\Uuid\Uuid;
 use Closure;
-use Doctrine\DBAL\Exception\TableNotFoundException;
 use Exception;
 use JsonSerializable;
 use RuntimeException;
@@ -226,23 +215,6 @@ class Atom
         }
     }
 
-    public ?LogEvent $logEvent {
-        get {
-            $scope = $this->scope();
-            if ($scope->logEventResolver !== null) {
-                $scope->logEvent = ($scope->logEventResolver)();
-                $scope->logEventResolver = null;
-            }
-
-            return $scope->logEvent;
-        }
-        set {
-            $scope = $this->scope();
-            $scope->logEventResolver = null;
-            $scope->logEvent = $value;
-        }
-    }
-
     /** @var DataRegistry */
     public ?DataRegistry $data {
         get => $this->scope()->data;
@@ -263,6 +235,10 @@ class Atom
     private ?SessionStoreInterface $sessionStore = null;
 
     private const string REDIS_DOWN_KEY = 'redis_does_not_answer';
+    private const string SESSION_REDIS_DOWN_KEY = 'session_redis_does_not_answer';
+    private const string SESSION_TABLE_READY_KEY = 'session_table_ready';
+    private const string SESSION_TABLE_FAILED_KEY = 'session_table_failed';
+    private const string NO_SERVER_FILE_KEY = 'server_file_not_saved';
 
     /** @var (Closure(self): mixed)|null Given by `insteadOfRun()` */
     private static ?Closure $insteadOfRun = null;
@@ -272,34 +248,26 @@ class Atom
     public ?Database $db = null;
     public T4LOG $log;
     public Config $config;
-    public BrowserDetector $browserDetector;
-    public ConnectionInformation $connectionInformation;
     public MemoryCacheManager $ramCache;
     private CacheWrapper $cacheAtom;
-    public BotDetector $botDetector;
-    public Dom $dom;
     public ?Account $account = null;
 
     /** Texts in the language of the visitor, in short `t()` (`config/translation.php`). */
-    public ?Translator $translator = null;
-    public ?Shrink $shrink = null;
+    public ?TranslatorInterface $translator = null;
     public ResourcesPath $resourcesPath;
     public FileSystem $fileSystem;
     public Head $head;
     public WebResourcesPath $webResourcesPath;
-    public WebAppManifest $webManifest;
     public DateTime $datetime;
     public ?SafetyDataStructureVariable $safetyDataStructureVariable = null;
 
     /** Lists of values from the table `allowed_values`, in short `allowed('users.status_id')`. */
     public ?AllowedValues $allowedValues = null;
-    public int $connectionIpId = 0;
-    public ?ServerDataVariable $serverDataVariable = null;
-
-    /** @var array<string, mixed> */
-    public array $currentServerData = [];
     public Modul $modul;
     public RuntimeDetector $runtime;
+
+    /** Constant UUID of this server, which says where a task, an event or an entry in the log comes from. */
+    public ServerIdentity $server;
     public Async $async;
     public AsyncEventQueue $asyncQueue;
     public HttpClient $http;
@@ -316,13 +284,12 @@ class Atom
     public CsrfGuard $csrf;
     public BearerGuard $bearer;
     public BrowserProtection $browserProtection;
-    public AccessGuard $accessGuard;
+    public ?RequestGuardInterface $accessGuard = null;
     public LiveData $liveData;
     public Atpi $atpi;
     public UidFactory $uid;
     public ?RuntimeProbeInterface $probe = null;
     public private(set) int $bootDurationNs = 0;
-    private ?UpdateManager $updaterInstance = null;
 
     public function __construct(string $rootDir, ?RuntimeDetector $runtimeOverride = null)
     {
@@ -352,7 +319,6 @@ class Atom
         $this->isMicroservice = self::resolveMicroserviceMode($appConfig);
         $this->isAtpi = self::resolveAtpiMode($appConfig);
         $this->isLiveData = self::resolveLiveDataMode($appConfig);
-        $isPureDataRole = $this->isAtpi || $this->isLiveData || $this->isMicroservice;
 
         $dbConfig = $this->isMicroservice || self::resolveFlag($appConfig['noDB'] ?? false)
             ? []
@@ -380,6 +346,8 @@ class Atom
             'databaseConfig' => \is_array($dbConfig) ? $dbConfig : [],
         ]);
 
+        $this->server = ServerIdentity::ofProject(self::$ROOT_DIR, (string) ($appConfig['serverUuid'] ?? ''));
+        $this->log->useServerId($this->server->uuid);
         $kernel = WeakReference::create($this);
         $this->log->useRequestIds(static fn(): string => $kernel->get()?->scope()->requestId ?? '');
 
@@ -390,6 +358,9 @@ class Atom
         $this->runtime = $runtimeOverride ?? RuntimeDetector::detect($appConfig, $asyncCfg);
         $this->log->keepFilesOpen(\PHP_SAPI !== 'cli' || $this->runtime->isPersistentWorker());
         $this->async = Async::fromConfig($asyncCfg);
+        $this->async->beforeWaiting(static function () use ($kernel): void {
+            $kernel->get()?->db?->releaseConnection();
+        });
 
         $queueCfg = \is_array($asyncCfg['queue'] ?? null) ? $asyncCfg['queue'] : [];
         $this->asyncQueue = new AsyncEventQueue(
@@ -404,7 +375,6 @@ class Atom
         $this->registerShutdownLifecycle();
 
         $this->ramCache = MemoryCacheManager::fromConfig($cacheConfig);
-        $this->accessGuard = AccessGuard::fromConfig($appConfig, $cacheConfig, $this->ramCache);
         $this->rateLimiter = RateLimiter::fromConfig($appConfig, $cacheConfig, $this->ramCache);
 
         $sessionConfig = Config::isLoaded('session') ? $this->config->get('session') : [];
@@ -433,9 +403,8 @@ class Atom
         $this->liveData = LiveData::fromConfig($appConfig, $this->async, $this->ramCache);
         $this->atpi = new Atpi($this->router, $this->rateLimiter, $this->uid, $this->liveData, $atpiCfg);
 
-        $canDeferPostResponse = $this->runtime->canReturnResponseAndContinue();
-
         $this->cacheAtom = $this->createCache($cacheConfig);
+        $this->reportServerIdentity();
 
         $httpCfg = Config::isLoaded('http') ? $this->config->get('http') : [];
         $this->http = HttpClient::fromConfig(
@@ -461,31 +430,6 @@ class Atom
         $this->user = null;
         $this->account = null;
 
-        if (!$isPureDataRole && !empty($appConfig['browserDetector'])) {
-            $this->browserDetector = new BrowserDetector();
-        }
-
-        if (!empty($appConfig['connectionInformation']['on'])) {
-            $this->connectionInformation = new ConnectionInformation(
-                cache: $this->cacheAtom,
-                logger: $this->log,
-                userAgent: $this->request->getUserAgent(),
-                extends: (bool) ($appConfig['connectionInformation']['extension'] ?? false),
-            );
-        }
-
-        if (!empty($appConfig['botDetection']['on'])) {
-            $configuredIsBotFile = $appConfig['botDetection']['isBotFile'] ?? null;
-            $this->botDetector = new BotDetector(
-                logger: $this->log,
-                userAgent: $this->request->getUserAgent(),
-                extends: (bool) ($appConfig['botDetection']['extension'] ?? false),
-                isBotFile: \is_string($configuredIsBotFile) && $configuredIsBotFile !== ''
-                    ? $configuredIsBotFile
-                    : BotDetector::DEFAULT_IS_BOT_FILE,
-            );
-        }
-
         $this->modul = new Modul($this->config->get('modul'), $this->filesystem, $this->log);
 
         $serverAddr = (string) ($this->request->getServerParams()['SERVER_ADDR'] ?? '127.0.0.1');
@@ -497,30 +441,9 @@ class Atom
                 'uri' => self::$ROOT_URI,
                 'server_addr' => $serverAddr,
             ]);
-            $this->accessGuard->setDatabase($this->db);
 
             if (self::shouldAutoMigrate($appConfig, $dbConfig)) {
                 $this->runAutomaticSqlMigrations($appConfig, $dbConfig, $serverAddr);
-            }
-
-            $serversConfig = \is_array($appConfig['servers'] ?? null) ? $appConfig['servers'] : [];
-            $serverDataVar = new ServerDataVariable(
-                $this->db,
-                $this->cacheAtom,
-                $this->datetime,
-                localAddress: self::resolveFlag($serversConfig['table'] ?? true) ? null : $serverAddr,
-                localServerId: (int) ($serversConfig['id'] ?? 1),
-            );
-            $this->serverDataVariable = $serverDataVar;
-            $this->currentServerData = $this->findCurrentServer($serverDataVar, $serverAddr, $serversConfig);
-
-            if ($canDeferPostResponse) {
-                $this->afterResponse(
-                    static fn(): mixed => $serverDataVar->touchLastActiveAt($serverAddr),
-                    name: 'kernel.touch_server_active_at',
-                );
-            } else {
-                $serverDataVar->touchLastActiveAt($serverAddr);
             }
 
             $allowedConfig = \is_array($dbConfig['allowedValues'] ?? null) ? $dbConfig['allowedValues'] : [];
@@ -530,107 +453,9 @@ class Atom
                 (int) ($allowedConfig['cacheSeconds'] ?? 60),
             );
             $this->allowedValues = AllowedValues::forApplication($this, $this->safetyDataStructureVariable, $allowedConfig);
-
-            $needsSyncConnectionId = !empty($appConfig['actionEventSaving']['on']);
-
-            if (!empty($appConfig['connectionSaving']['on'])) {
-                ConnectionSaving::changeDatabase($this->db);
-                ConnectionSaving::changeDateTime($this->datetime);
-                ConnectionSaving::changeServerId((int) $this->currentServerData['id']);
-
-                $browserArr = isset($this->browserDetector) ? $this->browserDetector->toArray() : [];
-                $connArr = isset($this->connectionInformation) ? $this->connectionInformation->toArray() : [];
-                $botArr = isset($this->botDetector) ? $this->botDetector->toArray() : [];
-
-                if ($canDeferPostResponse && !$needsSyncConnectionId) {
-                    $this->afterResponse(
-                        static fn(): int => ConnectionSaving::add($browserArr, $connArr, $botArr),
-                        name: 'kernel.connection_saving',
-                    );
-                } else {
-                    $this->connectionIpId = ConnectionSaving::add($browserArr, $connArr, $botArr);
-                }
-            }
-
-            $this->session = new Session(config: $this->config->get('session'));
-
-            if ($needsSyncConnectionId) {
-                if ($this->connectionIpId <= 0) {
-                    $this->log->critical('connectionSaving must be enabled when actionEventSaving is active.');
-                    throw new RuntimeException('connectionSaving must be on');
-                }
-
-                $sessionUser = $this->session->peek('user');
-                $this->logEvent = new LogEvent(
-                    database: $this->db,
-                    log: $this->log,
-                    datetime: $this->datetime,
-                    cache: $this->safetyDataStructureVariable,
-                    account: empty($sessionUser),
-                    idUser: $sessionUser ? (int) $sessionUser : 1,
-                    connectionIpId: $this->connectionIpId,
-                    serverId: (int) $this->currentServerData['id'],
-                );
-            }
-        } else {
-            $this->db = null;
-            $microserviceCfg = \is_array($appConfig['stateless']['microservice'] ?? null)
-                ? $appConfig['stateless']['microservice']
-                : [];
-
-            $resolvedMode = match (true) {
-                $this->isMicroservice => 'microservice',
-                $this->isAtpi => 'atpi',
-                $this->isLiveData => 'livedata',
-                default => 'noDB',
-            };
-
-            $this->currentServerData = [
-                'id' => 0,
-                'ip' => $serverAddr,
-                'hostname' => (string) (\gethostname() ?: 'localhost'),
-                'serviceName' => (string) ($microserviceCfg['serviceName'] ?? ($appConfig['name'] ?? 'Atom')),
-                'instanceId' => (string) ($microserviceCfg['instanceId'] ?? 'stateless'),
-                'mode' => $resolvedMode,
-            ];
-
-            if (!empty($appConfig['connectionSaving']['on'])) {
-                ConnectionSaving::changeDatabase(null);
-                $logRef = $this->log;
-                $dtRef = $this->datetime;
-                $browserArr = isset($this->browserDetector) ? $this->browserDetector->toArray() : [];
-                $connArr = isset($this->connectionInformation) ? $this->connectionInformation->toArray() : [];
-                $botArr = isset($this->botDetector) ? $this->botDetector->toArray() : [];
-
-                if ($canDeferPostResponse) {
-                    $this->afterResponse(
-                        static function () use ($logRef, $browserArr, $connArr, $botArr, $dtRef): void {
-                            ConnectionSaving::logOnly($logRef, $browserArr, $connArr, $botArr, $dtRef);
-                        },
-                        name: 'kernel.stateless_connection_log',
-                    );
-                } else {
-                    ConnectionSaving::logOnly($logRef, $browserArr, $connArr, $botArr, $dtRef);
-                }
-            }
-
-            $this->session = new Session(config: $this->config->get('session'));
-
-            if (!empty($appConfig['actionEventSaving']['on'])) {
-                $sessionUser = $this->session->peek('user');
-                $this->logEvent = new LogEvent(
-                    database: null,
-                    log: $this->log,
-                    datetime: $this->datetime,
-                    cache: null,
-                    account: empty($sessionUser),
-                    idUser: $sessionUser ? (int) $sessionUser : 0,
-                    connectionIpId: 0,
-                    serverId: 0,
-                    noDb: true,
-                );
-            }
         }
+
+        $this->session = $this->createSession($this->request, $this->response, isStored: \PHP_SAPI !== 'cli' && $this->hasStoredSessions());
 
         $shrinkConfig = \is_array($appConfig['shrink'] ?? null) ? $appConfig['shrink'] : [];
         $this->resourcesPath = new ResourcesPath(self::$ROOT_DIR, $shrinkConfig);
@@ -646,69 +471,10 @@ class Atom
                 )
             );
 
-        // Skip HTML DOM, CSS/JS minification, WebManifest, JSON-LD Scheme, and HTML <head> generation in ATPI & LiveData modes!
+        // Pages are not prepared (CSS and JavaScript, manifest, JSON-LD, tags of <head>) in the ATPI and LiveData modes!
         if (!$skipInitialUiBuild) {
-            if (!empty($appConfig['dom']['on'])) {
-                $this->dom = new Dom();
-            }
-
-            $resPaths = $this->resourcesPath->all();
+            $this->modul->preparePage($this);
             $webResPaths = $this->webResourcesPath->all();
-
-            $autoMinify = self::resolveFlag($shrinkConfig['autoMinify'] ?? false);
-            if (!empty($shrinkConfig['on']) || $autoMinify) {
-                $shrinkOptions = [
-                    ...$resPaths,
-                    ...$shrinkConfig,
-                ];
-
-                $this->shrink = new Shrink($this->log, $shrinkOptions);
-
-                if ($autoMinify) {
-                    $this->shrink->autoScanCssDir($resPaths['resourcesCssDirPath']);
-                    $this->shrink->autoScanJsDir($resPaths['resourcesJsDirPath']);
-                    $this->shrink->save();
-                }
-            }
-
-            if (!empty($appConfig['webManifest']['on'])) {
-                $manifest = new WebAppManifest([
-                    'name' => $appConfig['name'],
-                    'short_name' => $appConfig['name'],
-                    'start_url' => $appConfig['uri'],
-                    'theme_color' => $appConfig['webManifest']['colorTheme'],
-                    'background_color' => $appConfig['webManifest']['backgroundColor'],
-                    'description' => $appConfig['head']['description'],
-                    'lang' => $appConfig['locale'],
-                ]);
-                $this->webManifest = $manifest;
-
-                if (!$this->isMicroservice && !empty($appConfig['webManifest']['autoSave']) && !\file_exists($resPaths['webManifest'])) {
-                    $manifestPath = $resPaths['webManifest'];
-                    if ($canDeferPostResponse) {
-                        $this->afterResponse(
-                            static function () use ($manifest, $manifestPath): void {
-                                $manifest->saveToFile($manifestPath);
-                            },
-                            name: 'kernel.save_web_manifest',
-                        );
-                    } else {
-                        $manifest->saveToFile($manifestPath);
-                    }
-                }
-            }
-
-            if (!empty($appConfig['scheme']['on'])) {
-                $this->scheme = SchemeGenerate::autoGenerate(
-                    $appConfig['scheme'],
-                    (object) [
-                        'title' => $appConfig['name'],
-                        'uri' => $appConfig['uri'],
-                        'lang' => $appConfig['locale'],
-                        'image' => $webResPaths['resources'],
-                    ],
-                );
-            }
 
             if (!empty($appConfig['head']['on'])) {
                 $this->head = new Head();
@@ -744,35 +510,9 @@ class Atom
         $this->runner = new Runner();
         $this->view = new View(quick: $this->quick, runner: $this->runner);
         $this->modul->boot($this);
-
-        $updaterCfgRaw = Config::isLoaded('updater') ? $this->config->get('updater') : [];
-        if (\is_array($updaterCfgRaw) && \is_array($updaterCfgRaw['endpoint'] ?? null) && !empty($updaterCfgRaw['endpoint']['on'])) {
-            $this->updater()->registerRoutes($this);
-        }
+        $this->assertVisitorsAreGuarded($appConfig);
 
         $this->bootDurationNs = \hrtime(true) - $bootStartNs;
-    }
-
-    /**
-     * Returns the stateless System Updater & Backup manager (`Atom\Updater\UpdateManager`) bound to this kernel.
-     */
-    public function updater(): UpdateManager
-    {
-        if ($this->updaterInstance === null) {
-            $updaterCfgRaw = Config::isLoaded('updater') ? $this->config->get('updater') : [];
-            $updaterCfg = \is_array($updaterCfgRaw) ? $updaterCfgRaw : [];
-            $prefix = $this->db !== null ? $this->db->tablePrefix : '';
-
-            $this->updaterInstance = new UpdateManager(
-                projectRoot: self::$ROOT_DIR,
-                config: $updaterCfg,
-                pdo: $this->db?->pdo,
-                tablePrefix: $prefix,
-                noDbMode: $this->isNoDb,
-            );
-        }
-
-        return $this->updaterInstance;
     }
 
     public function attachProbe(RuntimeProbeInterface $probe): void
@@ -930,6 +670,21 @@ class Atom
     }
 
     /**
+     * Called by the server before the first request. Without it visitors would share one session when `APP_RUNTIME_ENGINE`
+     * in `.env` names another engine than the one really used.
+     */
+    public function becomeServer(bool $isOpenSwoole): void
+    {
+        if ($this->runtime->isPersistentWorker()) {
+            return;
+        }
+
+        $this->runtime = $this->runtime->asServer($isOpenSwoole);
+        $this->asyncQueue->withRuntime($this->runtime);
+        $this->log->keepFilesOpen(true);
+    }
+
+    /**
      * Registers how the signed-in user is found from the session. On a persistent server it runs for every visitor.
      *
      * @param Closure(self): void $resolver
@@ -947,6 +702,27 @@ class Atom
         $this->sessionStore = $store;
     }
 
+    /**
+     * Value that a module needs once for the current visitor. It is made on first use and is not visible to other visitors,
+     * also those served by the same process at the same time.
+     *
+     * @template T
+     * @param Closure(): T $create
+     * @return T
+     */
+    public function rememberForVisitor(string $name, Closure $create): mixed
+    {
+        return $this->scope()->remember($name, $create);
+    }
+
+    /**
+     * Whether `rememberForVisitor()` has already made this value.
+     */
+    public function isRememberedForVisitor(string $name): bool
+    {
+        return $this->scope()->hasValue($name);
+    }
+
     private function scope(): RequestScope
     {
         return RequestScope::ofCoroutine() ?? $this->activeScope ?? ($this->bootScope ??= new RequestScope());
@@ -959,10 +735,8 @@ class Atom
     {
         $this->bootScope ??= new RequestScope();
         $boot = $this->bootScope;
-        $sessionConfig = isset($this->config) && Config::isLoaded('session') ? $this->config->get('session') : [];
-        $session = $response->emitsNativeHeaders() && \PHP_SAPI !== 'cli'
-            ? new Session($sessionConfig)
-            : Session::forRequest($sessionConfig, $this->sessionStore ??= $this->createSessionStore($sessionConfig), $request, $response);
+        $isNative = $response->emitsNativeHeaders() && \PHP_SAPI !== 'cli' && !$this->hasStoredSessions();
+        $session = $this->createSession($request, $response, isStored: !$isNative);
 
         $scope = $boot->forVisitor($request, $response, $session);
         $resolver = $this->userResolver;
@@ -970,11 +744,6 @@ class Atom
             $scope->userResolver = function () use ($resolver): void {
                 $resolver($this);
             };
-        }
-
-        $bootLogEvent = $boot->logEvent;
-        if ($bootLogEvent !== null) {
-            $scope->logEventResolver = static fn(): LogEvent => $bootLogEvent->forUser($session->get('user'));
         }
 
         if (!$scope->bindToCoroutine()) {
@@ -1002,7 +771,8 @@ class Atom
     {
         $namespace = ($cacheConfig['prefix'] ?? 'atom_') . 'atom';
         $driver = \is_array($cacheConfig['driver'] ?? null) ? $cacheConfig['driver'] : [];
-        $path = $driver['path'] ?? (self::$ROOT_DIR . 'runtime/cache');
+        // `realpath()` in the configuration gives false until the directory exists.
+        $path = ($driver['path'] ?? '') ?: self::$ROOT_DIR . 'runtime/cache';
         $cache = new CacheWrapper(logger: $this->log);
         $cache->initFilesystemAdapter($namespace, 1000, $path);
 
@@ -1021,6 +791,30 @@ class Atom
     }
 
     /**
+     * Two servers with the same UUID, or a UUID that may change, would make the entries of servers impossible to tell apart.
+     */
+    private function reportServerIdentity(): void
+    {
+        $previousHost = $this->server->noticeNewHost();
+        if ($previousHost !== null) {
+            $this->log->warning(
+                'The UUID of this server was made on a machine with another name. It is right when the machine was renamed. When '
+                . 'the project was copied, give the copy its own UUID with: php atom.php server:id --renew',
+                ['uuid' => $this->server->uuid, 'previous' => $previousHost, 'hostname' => $this->server->hostname],
+            );
+        }
+
+        if (!$this->server->isStored && !$this->cacheAtom->has(self::NO_SERVER_FILE_KEY)) {
+            $this->cacheAtom->set(self::NO_SERVER_FILE_KEY, true, 3600);
+            $this->log->warning(
+                'The UUID of this server cannot be saved in runtime/state/server.json, so it is made from the name of the machine '
+                . 'and changes with it. Allow writing to this directory or set APP_SERVER_UUID.',
+                ['uuid' => $this->server->uuid],
+            );
+        }
+    }
+
+    /**
      * @param array<string, mixed> $driver Entry `choices.redis` of `config/cache.php`
      */
     private static function redisDsn(#[SensitiveParameter] array $driver): string
@@ -1036,24 +830,90 @@ class Atom
     }
 
     /**
+     * @return array<string, mixed>
+     */
+    private function sessionConfig(): array
+    {
+        return isset($this->config) && Config::isLoaded('session') ? $this->config->get('session') : [];
+    }
+
+    /**
+     * Whether `SESSION_DRIVER` chooses a storage other than the native sessions of PHP.
+     */
+    private function hasStoredSessions(): bool
+    {
+        return $this->sessionStore !== null || \in_array($this->sessionConfig()['driver']['driver'] ?? '', ['redis', 'file', 'database'], true);
+    }
+
+    private function createSession(Request $request, Response $response, bool $isStored): Session
+    {
+        $config = $this->sessionConfig();
+
+        return $isStored
+            ? Session::forRequest($config, $this->sessionStoreFor($config), $request, $response)
+            : new Session($config);
+    }
+
+    /**
+     * Files replace a Redis server that does not answer and a database without a usable table. They are used for a minute,
+     * then the chosen storage is tried again.
+     *
      * @param array<string, mixed> $sessionConfig
      */
-    private function createSessionStore(array $sessionConfig): SessionStoreInterface
+    private function sessionStoreFor(array $sessionConfig): SessionStoreInterface
     {
-        $driver = \is_array($sessionConfig['driver'] ?? null) ? $sessionConfig['driver'] : [];
-        if (($driver['driver'] ?? '') === 'redis') {
-            $redis = new RespRedisAdapter($driver);
-            if ($redis->isAvailable()) {
-                return new RedisSessionStore($redis);
-            }
-
-            $this->log->warning('Redis is not available, so sessions of this worker are stored in files.');
+        if ($this->sessionStore !== null) {
+            return $this->sessionStore;
         }
 
+        $driver = \is_array($sessionConfig['driver'] ?? null) ? $sessionConfig['driver'] : [];
         $path = (string) ($driver['path'] ?? 'runtime/sessions');
         $isAbsolute = \preg_match('#^(?:[a-zA-Z]:)?[/\\\\]#', $path) === 1;
+        $files = new FileSessionStore($isAbsolute ? $path : self::$ROOT_DIR . $path);
+        if (($driver['driver'] ?? '') === 'database') {
+            return $this->databaseSessionStore((string) ($driver['table'] ?? 'sessions')) ?? $files;
+        }
+        if (($driver['driver'] ?? '') !== 'redis') {
+            return $this->sessionStore = $files;
+        }
 
-        return new FileSessionStore($isAbsolute ? $path : self::$ROOT_DIR . $path);
+        if (!$this->cacheAtom->has(self::SESSION_REDIS_DOWN_KEY)) {
+            $redis = new RespRedisAdapter($driver);
+            if ($redis->isAvailable()) {
+                return $this->sessionStore = new RedisSessionStore($redis);
+            }
+
+            $this->cacheAtom->set(self::SESSION_REDIS_DOWN_KEY, true, 60);
+            $this->log->warning('Redis is not available, so for a minute sessions of visitors are stored in files.');
+        }
+
+        return $files;
+    }
+
+    /**
+     * @return DatabaseSessionStore|null Null when sessions cannot be kept in the database now
+     */
+    private function databaseSessionStore(string $table): ?DatabaseSessionStore
+    {
+        if ($this->db === null || $this->cacheAtom->has(self::SESSION_TABLE_FAILED_KEY)) {
+            return null;
+        }
+
+        $store = new DatabaseSessionStore($this->db, $table);
+        $readyKey = self::SESSION_TABLE_READY_KEY . '.' . \hash('xxh3', $table);
+        try {
+            if (!$this->cacheAtom->has($readyKey)) {
+                $store->prepare();
+                $this->cacheAtom->set($readyKey, true, 3600);
+            }
+        } catch (Throwable $e) {
+            $this->cacheAtom->set(self::SESSION_TABLE_FAILED_KEY, true, 60);
+            $this->log->error('Sessions cannot be kept in the database, so for a minute they are stored in files: ' . $e->getMessage());
+
+            return null;
+        }
+
+        return $this->sessionStore = $store;
     }
 
     private function saveSession(): void
@@ -1092,6 +952,7 @@ class Atom
                 $this->request = $request;
                 $this->locale = null;
                 $this->permissionLimit = null;
+                $this->scope()->forgetValues();
             }
             if ($response !== null) {
                 $this->response = $response;
@@ -1130,6 +991,7 @@ class Atom
         $probe = $this->probe;
         $rootSpanId = '';
         $caughtException = null;
+        $isInterrupted = false;
         $finalOutput = '';
 
         if ($probe !== null) {
@@ -1195,6 +1057,7 @@ class Atom
                 $this->response->assertPayloadConformsToFormat($finalOutput);
             }
         } catch (HttpResponseException $e) {
+            $isInterrupted = true;
             $this->response->statusCode($e->status);
             foreach ($e->headers as $name => $value) {
                 $this->response->setHeader($name, $value);
@@ -1202,6 +1065,7 @@ class Atom
             $finalOutput = $e->content;
         } catch (Throwable $e) {
             $caughtException = $e;
+            $isInterrupted = true;
             $code = (int) $e->getCode();
             $resolvedStatus = ($code >= 400 && $code <= 599) ? $code : 500;
             $this->response->statusCode($resolvedStatus, $e::class . ': ' . $e->getMessage());
@@ -1270,9 +1134,9 @@ class Atom
                     format: $enforcedFmt->isDataFormat() ? null : $routeFormatOverride,
                 );
             } else {
-                $debugger = isset($this->modul) ? $this->modul->get('ErrorDebugger') : null;
-                if ($isDebug && $debugger instanceof ErrorDebugger) {
-                    $finalOutput = $debugger->renderThrowable($e, $this->request);
+                $debugPage = $isDebug && isset($this->modul) ? $this->modul->find(ErrorPageInterface::class) : null;
+                if ($debugPage !== null) {
+                    $finalOutput = $debugPage->renderThrowable($e, $this->request);
                 } else {
                     if ($this->view?->exists('_error') === true) {
                         // Details of a server error (queries, paths, addresses) stay in the log.
@@ -1297,6 +1161,10 @@ class Atom
         } finally {
             $this->controller = null;
             $this->triggerEvent(self::EVENT_BEFORE_RESPONSE);
+            if ($isInterrupted) {
+                // The tasks below use other connections and could wait for the one kept by an unfinished transaction.
+                $this->db?->releaseConnection(isAbandoned: true);
+            }
             if (isset($this->asyncQueue)) {
                 $this->asyncQueue->flushBeforeResponse();
             }
@@ -1426,6 +1294,8 @@ class Atom
             }
 
             $this->triggerEvent(self::EVENT_SHUTDOWN);
+            // The answer may have been ended by `exit`, for example in `Response::exitWithMessage()`.
+            $this->saveSession();
         } catch (Throwable $e) {
             $this->log->captureThrowable($e, 'kernel_shutdown');
         }
@@ -1442,6 +1312,21 @@ class Atom
     public function on(string $eventName, callable $callback): void
     {
         $this->eventListeners[$eventName][] = $callback;
+    }
+
+    /**
+     * Bans must not stop working only because their module is missing in `config/modul.php`.
+     *
+     * @param array<string, mixed> $appConfig
+     */
+    private function assertVisitorsAreGuarded(array $appConfig): void
+    {
+        if ($this->accessGuard === null && self::resolveFlag($appConfig['security']['blocker'] ?? false)) {
+            throw new RuntimeException(
+                'Blocking of visitors is on (security.blocker in config/app.php), but the module AccessGuard is off. '
+                . 'Switch the module on in config/modul.php, or set SECURITY_BLOCKER_ON=false.',
+            );
+        }
     }
 
     /**
@@ -1506,62 +1391,6 @@ class Atom
         }
 
         return false;
-    }
-
-    /**
-     * Finds the data of the server that runs this code. A server missing in the table stops the application, unless
-     * it belongs to a cluster or servers may add themselves; then it is added.
-     *
-     * @param array<string, mixed> $serversConfig Section `servers` of `config/app.php`
-     * @return array<string, mixed>
-     */
-    private function findCurrentServer(ServerDataVariable $servers, string $address, array $serversConfig): array
-    {
-        try {
-            $server = $servers->get($address);
-            if ($server !== []) {
-                return $server;
-            }
-
-            $owner = $this->serverOwner($serversConfig);
-            $server = $owner === null ? [] : $servers->register($address, $owner);
-        } catch (TableNotFoundException $e) {
-            $message = 'The database has no tables of Atom yet. Create them with: php atom.php migrate';
-            $this->log->critical($message);
-            throw new RuntimeException($message, 0, $e);
-        } catch (Throwable $e) {
-            $this->log->critical('The data of the server ' . $address . ' cannot be read or saved: ' . $e->getMessage());
-            throw $e;
-        }
-
-        if ($server === []) {
-            $this->log->critical(
-                'The server ' . $address . ' is not in the table `servers`, so the application stops. Add it to the table, set '
-                . 'APP_SERVERS_AUTO_REGISTER=true to let servers add themselves, or APP_SERVERS_TABLE=false to work without this table.',
-                ['ip' => $address, 'hostname' => (string) \gethostname()],
-            );
-            throw new RuntimeException('No data about the server.');
-        }
-
-        $this->log->notice('The server ' . $address . ' was missing in the table `servers` and has been added.', ['id' => $server['id'] ?? null]);
-
-        return $server;
-    }
-
-    /**
-     * @param array<string, mixed> $serversConfig Section `servers` of `config/app.php`
-     * @return string|null Null when a new server must not add itself
-     */
-    private function serverOwner(array $serversConfig): ?string
-    {
-        $cluster = Config::isLoaded('cluster') ? $this->config->get('cluster') : null;
-        if (\is_array($cluster) && self::resolveFlag($cluster['on'] ?? false)) {
-            AtomCluster::assertKeysConfigured($cluster);
-
-            return ($cluster['clusterId'] ?? '') . '|' . ($cluster['node']['id'] ?? '');
-        }
-
-        return self::resolveFlag($serversConfig['autoRegister'] ?? false) ? (string) \gethostname() : null;
     }
 
     private function registerShutdownLifecycle(): void

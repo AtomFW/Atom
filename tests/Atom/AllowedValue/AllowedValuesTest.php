@@ -12,12 +12,12 @@ use Atom\Atom;
 use Atom\DataBase\Database;
 use Atom\DataBase\DbModel;
 use Atom\Form\Form;
-use Atom\Log\LogEvent;
 use Atom\Model;
+use Atom\Modules\AccessGuard\BannedEntity;
 use Atom\Modules\Translation\TranslationCatalog;
 use Atom\Modules\Translation\TranslationSettings;
 use Atom\Modules\Translation\Translator;
-use Atom\Security\BannedEntity;
+use Atom\Modules\VisitorStats\LogEvent;
 use Atom\Security\SafetyDataStructureVariable;
 use Closure;
 use LogicException;
@@ -277,7 +277,7 @@ final class AllowedValuesTest extends TestCase
     public function testEventIsLoggedByNames(string $driver): void
     {
         $this->open($driver);
-        $log = new LogEvent($this->database, $this->app->log, $this->app->datetime, $this->app->safetyDataStructureVariable, serverId: 1, connectionIpId: 1);
+        $log = new LogEvent($this->database, $this->app->log, $this->app->datetime, $this->app->safetyDataStructureVariable, connectionIpId: 1);
         $id = $log->add('server', 'server_reload', 'warning', 'admin', 'Reloaded');
         $row = $this->database->fetchRow('system_events', ['id' => $id]);
         self::assertSame([77, 35, 43], [(int) $row['event_type_id'], (int) $row['severity_id'], (int) $row['actor_type_id']]);

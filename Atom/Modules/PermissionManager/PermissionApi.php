@@ -11,7 +11,7 @@ use Atom\Atpi\RequestFields;
 use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\HttpStatus;
 use Atom\HttpFoundation\Request;
-use Atom\Modules\UserAuth\PasswordConfirmation;
+use Atom\User\PasswordConfirmation;
 use Closure;
 use InvalidArgumentException;
 

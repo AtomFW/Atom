@@ -9,6 +9,7 @@ use Atom\DataBase\Schema\Collation;
 use Atom\DataBase\Schema\MigrationContext;
 use Atom\DataBase\Schema\SchemaBuilder;
 use Atom\DataBase\Schema\SchemaMigrationLoader;
+use Atom\DataBase\Schema\ServerColumn;
 use Atom\DataBase\Schema\TableDefinition;
 use Atom\DateTime\DateTime;
 use PDOStatement;
@@ -76,6 +77,30 @@ final class Migrations
         'keys_users' => true,
         'insert_users' => true,
         'create_password_resets_token' => true,
+    ];
+
+    /**
+     * Migrations of the core that belong now to modules: `servers` to AtomCluster, `connections` and `system_events` to
+     * VisitorStats, `connections_banned` to AccessGuard and `cron_tasks` to Cron. The modules find the existing tables and
+     * only bring them up to date.
+     *
+     * @var array<string, true>
+     */
+    private const array MOVED_TO_MODULES = [
+        'create_servers' => true,
+        'create_connections' => true,
+        'create_connections_banned' => true,
+        'create_system_events' => true,
+        'keys_servers' => true,
+        'keys_connections' => true,
+        'keys_connections_banned' => true,
+        'keys_system_events' => true,
+        'insert_servers' => true,
+        'constraint_connections' => true,
+        'constraint_connections_banned' => true,
+        'constraint_system_events' => true,
+        'create_cron_tasks' => true,
+        'servers_and_bans_of_one_user' => true,
     ];
 
     /** @var array<string, mixed> */
@@ -197,16 +222,10 @@ final class Migrations
                         throw new RuntimeException("Cannot downgrade missing migration '{$name}'.");
                     }
 
-                    if ($this->downTouchesServersTable($name, $catalog[$name])) {
-                        $this->dropServerForeignKeyIfExists();
-                    }
-
                     $this->executeDown($name, $catalog[$name]);
                     $this->deleteMigrationRecord($name);
                     $rolledBack[] = $name;
                 }
-
-                $this->ensureServerForeignKeyIfReady();
 
                 return $rolledBack;
             },
@@ -214,7 +233,7 @@ final class Migrations
     }
 
     /**
-     * Rolls back an explicit ordered list of migration identifiers (used by `Atom\Updater\UpdateManager`
+     * Rolls back an explicit ordered list of migration identifiers (used by `Atom\Modules\Updater\UpdateManager`
      * to surgically downgrade only migrations applied within a specific update checkpoint).
      *
      * @param list<string> $migrationNames
@@ -256,17 +275,11 @@ final class Migrations
                         throw new RuntimeException("Cannot downgrade missing migration '{$name}'.");
                     }
 
-                    if ($this->downTouchesServersTable($name, $catalog[$name])) {
-                        $this->dropServerForeignKeyIfExists();
-                    }
-
                     $this->executeDown($name, $catalog[$name]);
                     $this->deleteMigrationRecord($name);
                     unset($appliedSet[$name]);
                     $rolledBack[] = $name;
                 }
-
-                $this->ensureServerForeignKeyIfReady();
 
                 return $rolledBack;
             },
@@ -571,11 +584,28 @@ final class Migrations
             $table->string('migration')->collation(Collation::Ascii)->comment('migration name file');
             $table->string('migration_hash_file', 128)->collation(Collation::Ascii)->comment('to verify existing migrations');
             $table->flag('withdrawn')->default(0)->comment('0 = used, 1 = withdrawn');
-            $table->mediumInteger('server_id')->unsigned()->comment('from which server it was added | id from servers table');
+            ServerColumn::add($table);
             $table->dateTime('updated_at')->useCurrent()->useCurrentOnUpdate()->comment('time when the data was updated');
             $table->dateTime('created_at')->useCurrent()->comment('time when migration was added');
         });
-        $schema->addIndex('migrations', ['server_id'], '{{prefix}}idx_migrations_server_id');
+        ServerColumn::replaceServerId($schema, 'migrations', '{{prefix}}idx_migrations_server_id');
+        $this->withdrawMovedMigrations();
+    }
+
+    /**
+     * A migration that moved to a module is no longer in the history of the core, so it cannot be rolled back from here.
+     */
+    private function withdrawMovedMigrations(): void
+    {
+        $applied = \array_fill_keys($this->getAppliedMigrations(), true);
+        foreach (\array_keys($applied) as $name) {
+            if (
+                \preg_match('/^(?:at|a|m)?\d{4}_([a-z0-9_]+)(?:\.php)?$/i', $name, $match) === 1
+                && isset(self::MOVED_TO_MODULES[\strtolower($match[1])])
+            ) {
+                $this->withdrawMigrationRecord($name, $applied);
+            }
+        }
     }
 
     /**
@@ -622,12 +652,10 @@ final class Migrations
             $store->insertRow('migrations', [
                 'migration' => $migration['name'],
                 ...$data,
-                'server_id' => 1,
+                'server_uuid' => $this->context()->serverUuid(),
                 'created_at' => $now,
-            ]);
+            ], ['server_uuid' => 'binary']);
         }
-
-        $this->ensureServerForeignKeyIfReady();
     }
 
     /**
@@ -694,45 +722,6 @@ final class Migrations
                 $this->withdrawMigrationRecord($appliedName, $appliedSet);
             }
         }
-    }
-
-    /**
-     * Attaches `migrations.server_id -> servers.id` foreign key only once the `servers` table exists AND contains
-     * matching parent rows for all recorded migrations (including the default server `id = 1` seeded by
-     * `at0011_insert_servers`). SQLite cannot add it to an existing table and works without it.
-     */
-    private function ensureServerForeignKeyIfReady(): void
-    {
-        $schema = $this->schema();
-        if ($schema->hasTable('servers') && $this->store()->exists('servers', ['id' => 1])) {
-            $schema->addForeignKey('migrations', 'server_id', 'servers', 'id', '{{prefix}}migrations_ibfk_1');
-        }
-    }
-
-    private function dropServerForeignKeyIfExists(): void
-    {
-        $this->schema()->dropForeignKeysOfColumn('migrations', 'server_id');
-    }
-
-    /**
-     * @param array{upSql: ?string, downSql: ?string, phpFile: ?string, schemaFile: ?string, hash: string} $spec
-     */
-    private function downTouchesServersTable(string $name, array $spec): bool
-    {
-        if ($spec['phpFile'] !== null) {
-            return true;
-        }
-
-        if ($spec['schemaFile'] !== null) {
-            return \str_contains($name, 'servers');
-        }
-
-        $downSql = $spec['downSql'] ?? '';
-        $serversTable = $this->safePrefix() . 'servers';
-
-        return \str_contains($downSql, '{{prefix}}servers')
-            || \str_contains($downSql, $serversTable)
-            || \str_contains($name, 'servers');
     }
 
     private function deleteMigrationRecord(string $migrationName): void

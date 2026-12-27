@@ -23,7 +23,7 @@ use Time\Duration;
  * BEFORE database connections, sessions, view engines, or controllers are executed.
  *
  * Backends:
- * - Distributed Redis (`RedisAdapterInterface`: `ext-redis` or PHP 8.6 `\Io\Poll` RESP2 sockets) for multi-node clusters.
+ * - Distributed Redis (`RedisAdapterInterface`: `ext-redis` or RESP2 sockets) for multi-node clusters.
  * - Adaptive local shared RAM (`MemoryCacheManager`: `APCu` -> `SysV` IPC) as zero-hop fallback.
  * - Locked files (`SharedCounter`) when a web request has neither, because its own memory ends with the request.
  */
@@ -46,6 +46,9 @@ final class RateLimiter
      * @var array<string, array{maxAttempts: int, decaySeconds: int}>
      */
     private array $policies = [];
+
+    /** @var array<string, string> Names of policies by the path of the request */
+    private array $pathPolicies = [];
 
     private ?RedisAdapterInterface $redis;
     private MemoryCacheManager $memoryCache;
@@ -365,6 +368,9 @@ final class RateLimiter
             }
         }
 
+        if ($policy === 'global') {
+            $policy = $this->pathPolicies[$request->getUrl()] ?? $policy;
+        }
         $decision = $this->checkRequest($request, $policy, $nowEpoch);
         if ($decision->bucketKey !== 'bypass' && $decision->bucketKey !== 'options_preflight') {
             $response->withRateLimitHeaders(
@@ -380,6 +386,16 @@ final class RateLimiter
         }
 
         return $decision;
+    }
+
+    /**
+     * Counts requests to one path separately, so other requests from the same address do not use up its limit.
+     */
+    public function limitPathSeparately(string $path, string $policy, int $maxAttempts, int|Duration $decay): self
+    {
+        $this->pathPolicies[$path] = $policy;
+
+        return $this->registerPolicy($policy, $maxAttempts, $decay);
     }
 
     /**

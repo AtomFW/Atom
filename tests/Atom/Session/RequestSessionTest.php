@@ -71,6 +71,24 @@ final class RequestSessionTest extends TestCase
         self::assertEquals(new DateTimeImmutable('2026-12-24 10:00:00'), $anna->get('since'));
     }
 
+    public function testPagesOfAVisitorWithASessionAreNotCached(): void
+    {
+        $store = $this->store('file');
+        $loginAnswer = Response::createIsolated();
+        $anna = Session::forRequest(self::CONFIG, $store, Request::create(), $loginAnswer);
+        self::assertFalse($loginAnswer->hasHeader('Cache-Control'));
+        $anna->set('user', 42);
+        $anna->save();
+        self::assertStringContainsString('no-store', (string) $loginAnswer->getHeaders()['Cache-Control']);
+
+        $chosen = Response::createIsolated();
+        $chosen->setHeader('Cache-Control', 'public, no-cache');
+        $cookies = [self::CONFIG['sessionName'] => $this->cookieOf($loginAnswer)];
+        $later = Session::forRequest(self::CONFIG, $store, Request::create(cookies: $cookies), $chosen);
+        self::assertSame(42, $later->get('user'));
+        self::assertSame('public, no-cache', $chosen->getHeaders()['Cache-Control']);
+    }
+
     public function testVisitorWhoStoresNothingGetsNoSession(): void
     {
         $answer = Response::createIsolated();

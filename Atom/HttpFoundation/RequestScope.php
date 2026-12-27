@@ -6,10 +6,9 @@ namespace Atom\HttpFoundation;
 
 use Atom\Async\Async;
 use Atom\Controller;
-use Atom\Log\LogEvent;
-use Atom\Modules\UserAuth\UserModel;
 use Atom\Session\Session;
 use Atom\Support\DataRegistry;
+use Atom\User\UserModel;
 use Atom\View;
 use Closure;
 
@@ -29,7 +28,6 @@ final class RequestScope
     public ?Session $session = null;
     public ?Controller $controller = null;
     public ?UserModel $user = null;
-    public ?LogEvent $logEvent = null;
     public ?DataRegistry $data = null;
     public ?View $view = null;
     public string $layout = 'main';
@@ -48,8 +46,32 @@ final class RequestScope
     /** Finds the signed-in user on first use. */
     public ?Closure $userResolver = null;
 
-    /** Prepares the audit log for the visitor on first use. */
-    public ?Closure $logEventResolver = null;
+    /** @var array<string, mixed> Values of modules made for this visitor */
+    private array $values = [];
+
+    /**
+     * @template T
+     * @param Closure(): T $create
+     * @return T
+     */
+    public function remember(string $name, Closure $create): mixed
+    {
+        if (!\array_key_exists($name, $this->values)) {
+            $this->values[$name] = $create();
+        }
+
+        return $this->values[$name];
+    }
+
+    public function hasValue(string $name): bool
+    {
+        return \array_key_exists($name, $this->values);
+    }
+
+    public function forgetValues(): void
+    {
+        $this->values = [];
+    }
 
     /**
      * Creates the scope of a new visitor. Settings made while the application started are kept,

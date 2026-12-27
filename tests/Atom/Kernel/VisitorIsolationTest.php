@@ -10,16 +10,22 @@ use Atom\Async\AsyncEventQueue;
 use Atom\Async\OpenSwooleServer;
 use Atom\Async\RuntimeDetector;
 use Atom\Atom;
+use Atom\Config\Config;
+use Atom\DateTime\DateTime;
+use Atom\FileSystem\FileSystem;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
-use Atom\Log\LogEvent;
 use Atom\Log\T4LOG;
-use Atom\Modules\UserAuth\Account;
-use Atom\Modules\UserAuth\UserModel;
+use Atom\Modules\Modul;
+use Atom\Modules\VisitorStats\LogEvent;
+use Atom\Modules\VisitorStats\VisitorStats;
 use Atom\Router;
+use Atom\Server\ServerIdentity;
 use Atom\Session\Session;
 use Atom\Session\Store\FileSessionStore;
 use Atom\Support\DataRegistry;
+use Atom\User\Account;
+use Atom\User\UserModel;
 use Atom\View;
 use Fiber;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -117,6 +123,22 @@ final class VisitorIsolationTest extends TestCase
         self::assertSame('user 42', $next->body);
     }
 
+    public function testServerSeparatesVisitorsAlsoWhenTheSettingsNameAnotherEngine(): void
+    {
+        $this->app->runtime = RuntimeDetector::detect(['stateless' => ['runtimeEngine' => 'fpm']], [], 'cli', [], [], false);
+        self::assertFalse($this->app->runtime->isPersistentWorker());
+
+        $bridge = new OpenSwooleServer($this->app);
+        $login = $this->rawResponse();
+        $bridge->dispatchRequest((object) ['server' => ['request_method' => 'GET', 'request_uri' => '/login/42']], $login);
+        $next = $this->rawResponse();
+        $bridge->dispatchRequest((object) ['server' => ['request_method' => 'GET', 'request_uri' => '/who']], $next);
+
+        self::assertCount(1, $login->cookies);
+        self::assertSame('guest', $next->body);
+        self::assertTrue($this->app->runtime->isPersistentWorker());
+    }
+
     public function testPageSettingsOfOneVisitorDoNotReachTheNextOne(): void
     {
         $app = $this->app;
@@ -144,17 +166,29 @@ final class VisitorIsolationTest extends TestCase
     public function testAuditLogNamesThePersonWhoActed(): void
     {
         $app = $this->app;
-        $log = new LogEvent(database: null, log: $app->log, datetime: new \Atom\DateTime\DateTime(), idUser: 0, noDb: true);
-        $app->logEvent = $log;
-        $actor = static function (LogEvent $event): int {
+        $app->config = new ReflectionClass(Config::class)->newInstanceWithoutConstructor();
+        DateTime::setMacro();
+        $app->datetime = new DateTime();
+        $app->server = ServerIdentity::ofProject($this->directory);
+        $app->modul = new Modul(['VisitorStats'], new FileSystem(), $app->log);
+        $settings = new ReflectionClass(Config::class)->getProperty('from');
+        $previous = $settings->getValue();
+        $settings->setValue(null, ['app' => ['actionEventSaving' => ['on' => true]], 'session' => []]);
+        $actor = static function (): int {
             $class = new ReflectionClass(LogEvent::class);
+            $event = atom_module(VisitorStats::class)->events();
+
             return $class->getProperty('account')->getValue($event) ? 0 : $class->getProperty('idUser')->getValue($event);
         };
-        $app->router->get('/actor', static fn(): string => (string) $actor($app->logEvent ?? $log));
+        $app->router->get('/actor', static fn(): string => (string) $actor());
 
         [, $anna] = $this->visit('/login/42');
-        self::assertSame('42', $this->visit('/actor', $anna)[0]);
-        self::assertSame('0', $this->visit('/actor')[0]);
+        try {
+            self::assertSame('42', $this->visit('/actor', $anna)[0]);
+            self::assertSame('0', $this->visit('/actor')[0]);
+        } finally {
+            $settings->setValue(null, $previous);
+        }
     }
 
     /**

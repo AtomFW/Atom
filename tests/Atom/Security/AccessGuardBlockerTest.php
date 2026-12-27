@@ -156,7 +156,11 @@ final class AccessGuardBlockerTest extends TestCase
 
         $runner = new ModuleMigrationRunner($pdo, 'at_');
         $applied = $runner->migrateUp('AccessGuard');
-        self::assertSame(['AccessGuard:ag0001_create_access_guard_rules'], $applied);
+        self::assertSame([
+            'AccessGuard:ag0001_create_access_guard_rules',
+            'AccessGuard:ag0002_create_connections_banned',
+            'AccessGuard:ag0003_add_server_to_access_guard_rules',
+        ], $applied);
 
         $db = Database::fromExistingPdo($pdo, 'at_');
 
@@ -197,6 +201,6 @@ final class AccessGuardBlockerTest extends TestCase
         self::assertSame('db_ip', $dbVerdict->reason);
 
         $rolledBack = $runner->migrateDown('AccessGuard', 1);
-        self::assertSame(['AccessGuard:ag0001_create_access_guard_rules'], $rolledBack);
+        self::assertSame(['AccessGuard:ag0003_add_server_to_access_guard_rules'], $rolledBack);
     }
 }

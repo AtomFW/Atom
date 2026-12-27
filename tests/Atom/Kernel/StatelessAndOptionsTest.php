@@ -6,13 +6,14 @@ namespace Tests\Atom\Kernel;
 
 use Atom\Atom;
 use Atom\Config\Config;
-use Atom\Cron\CronScheduler;
-use Atom\Cron\CronTaskRecord;
-use Atom\Cron\Store\FileCronStore;
 use Atom\DataBase\DbModel;
 use Atom\Exception\HttpResponseException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
+use Atom\Modules\Cron\CronScheduler;
+use Atom\Modules\Cron\CronTaskRecord;
+use Atom\Modules\Cron\Store\FileCronStore;
+use Atom\Modules\VisitorStats\VisitorStats;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
@@ -104,7 +105,6 @@ final class StatelessAndOptionsTest extends TestCase
             'browserDetector' => false,
             'connectionInformation' => ['on' => false, 'extension' => false],
             'botDetection' => ['on' => false, 'extension' => false],
-            'dom' => ['on' => false],
             'shrink' => [
                 'on' => true,
                 'autoMinify' => false,
@@ -160,10 +160,12 @@ final class StatelessAndOptionsTest extends TestCase
             'filesystem' => ['default' => 'local', 'choices' => ['local' => ['driver' => 'local']]],
             'modul' => [
                 'enabled' => [
-                    'String' => ['on' => true],
+                    'NameGenerator' => ['on' => true],
                     'UserAuth' => ['on' => true],
+                    'Shrink' => ['on' => true],
+                    'VisitorStats' => ['on' => true],
                 ],
-                'required' => ['String'],
+                'required' => ['NameGenerator'],
             ],
             'logger' => [
                 'default' => 'log',
@@ -248,12 +250,14 @@ final class StatelessAndOptionsTest extends TestCase
         self::assertTrue($app->isNoDbMode());
         self::assertFalse($app->isDatabaseEnabled());
         self::assertNull($app->db);
-        self::assertSame('microservice', $app->currentServerData['mode']);
-        self::assertNotNull($app->logEvent);
-        self::assertTrue($app->logEvent->isNoDb());
+        self::assertFileExists($this->sandboxRoot . '/runtime/state/server.json', 'every server has its UUID, also without a database');
+        $app->handle(Request::create(), Response::createIsolated());
+        $app->flushAfterResponse();
+        $events = atom_module(VisitorStats::class)->events();
+        self::assertTrue($events?->isNoDb());
 
         // Event logging writes to standard T4LOG instead of DB
-        self::assertSame(0, $app->logEvent->add('user', 1, 34, 39, 'Stateless microservice action'));
+        self::assertSame(0, $events->add('user', 1, 34, 39, 'Stateless microservice action'));
 
         $logFiles = \glob($this->sandboxRoot . '/runtime/log/*.log') ?: [];
         self::assertNotEmpty($logFiles);

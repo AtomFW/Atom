@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Atom\HttpClient;
 
 use Atom\HttpClient\Exception\BlockedUrlException;
-use Atom\Modules\AccessGuard\ClientFingerprint;
+use Atom\Security\AddressRule;
 use Uri\WhatWg\Url;
 
 /**
@@ -90,7 +90,7 @@ final readonly class UrlGuard
                 return \str_ends_with($host, \substr($rule, 1));
             }
 
-            return \filter_var($host, \FILTER_VALIDATE_IP) !== false && ClientFingerprint::ipMatchesRule($host, $rule);
+            return \filter_var($host, \FILTER_VALIDATE_IP) !== false && AddressRule::matches($host, $rule);
         });
     }
 

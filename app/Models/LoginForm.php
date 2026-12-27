@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace App\Models;
 
 use Atom\Atom;
+use Atom\Language\FrameworkText;
 use Atom\Model;
-use Atom\Modules\Translation\FrameworkText;
-use Atom\Modules\UserAuth\LoginThrottle;
-use Atom\Modules\UserAuth\PasswordConfirmation;
-use Atom\Modules\UserAuth\UserAuth;
+use Atom\User\LoginThrottle;
+use Atom\User\PasswordConfirmation;
+use Atom\User\PasswordHasher;
 
 final class LoginForm extends Model
 {
@@ -77,9 +77,8 @@ final class LoginForm extends Model
         }
 
         $user = User::findOne(['email' => $this->email]);
-        $auth = new UserAuth();
-        $hashing = UserAuth::configuredHashing();
-        $isCorrect = $auth->verifyPassword($this->password, $user instanceof User ? $user->password : '', $hashing);
+        $hasher = PasswordHasher::fromConfig();
+        $isCorrect = $hasher->verify($this->password, $user instanceof User ? $user->password : '');
 
         // One message for both cases, so nobody can check which addresses have an account.
         if (!$user instanceof User || !$isCorrect) {
@@ -93,8 +92,8 @@ final class LoginForm extends Model
             return false;
         }
 
-        if ($auth->needsRehash($user->password, $hashing)) {
-            User::updateWhere(['password_hash' => $auth->hashPassword($this->password, $hashing)], ['id' => $user->id]);
+        if ($hasher->needsRehash($user->password)) {
+            User::updateWhere(['password_hash' => $hasher->hash($this->password)], ['id' => $user->id]);
         }
 
         if (Atom::$app->account === null || !Atom::$app->account->login($user)) {

@@ -16,15 +16,6 @@ return [
      */
     'enabled' => [
         /**
-         * String manipulation utilities module (`Atom/Modules/String`).
-         *
-         * @var array{on: bool}
-         */
-        'String' => [
-            'on' => (bool) env('MODULE_STRING', true),
-        ],
-
-        /**
          * Cryptographically secure identifier and token generator (`Atom/Modules/NameGenerator`).
          *
          * @var array{on: bool}
@@ -154,12 +145,141 @@ return [
         ],
 
         /**
+         * Email through SMTP, sendmail or a log, with settings in `config/mail.php` (`Atom/Modules/Mail`).
+         *
+         * @var array{on: bool}
+         */
+        'Mail' => [
+            'on' => (bool) env('MODULE_MAIL', true),
+        ],
+
+        /**
+         * Changing images and their metadata (`Atom/Modules/Images`).
+         *
+         * @var array{on: bool}
+         */
+        'Images' => [
+            'on' => (bool) env('MODULE_IMAGES', true),
+        ],
+
+        /**
+         * Tasks done later by a worker, kept in Redis or in the database (`Atom/Modules/Queue`).
+         *
+         * @var array{on: bool}
+         */
+        'Queue' => [
+            'on' => (bool) env('MODULE_QUEUE', true),
+        ],
+
+        /**
+         * Messages of the browser (web push), with keys in `config/app.php` (`Atom/Modules/WebPush`).
+         *
+         * @var array{on: bool}
+         */
+        'WebPush' => [
+            'on' => (bool) env('MODULE_WEB_PUSH', true),
+        ],
+
+        /**
+         * Removing dangerous code from HTML written by visitors (`Atom/Modules/HtmlCleaner`).
+         *
+         * @var array{on: bool}
+         */
+        'HtmlCleaner' => [
+            'on' => (bool) env('MODULE_HTML_CLEANER', true),
+        ],
+
+        /**
+         * Receiving files from browsers, also in parts, with a check of their content (`Atom/Modules/Upload`).
+         *
+         * @var array{on: bool}
+         */
+        'Upload' => [
+            'on' => (bool) env('MODULE_UPLOAD', true),
+        ],
+
+        /**
+         * Tasks done at a set time by `cron.php`, with settings in `config/cron.php` (`Atom/Modules/Cron`).
+         *
+         * @var array{on: bool}
+         */
+        'Cron' => [
+            'on' => (bool) env('MODULE_CRON', true),
+        ],
+
+        /**
+         * Updates with migrations, backups and a way back, with settings in `config/updater.php` (`Atom/Modules/Updater`).
+         *
+         * @var array{on: bool}
+         */
+        'Updater' => [
+            'on' => (bool) env('MODULE_UPDATER', true),
+        ],
+
+        /**
+         * Smaller CSS and JavaScript files, with settings `shrink` in `config/app.php` (`Atom/Modules/Shrink`).
+         *
+         * @var array{on: bool}
+         */
+        'Shrink' => [
+            'on' => (bool) env('MODULE_SHRINK', true),
+        ],
+
+        /**
+         * File `manifest.json` for browsers, with settings `webManifest` in `config/app.php` (`Atom/Modules/WebManifest`).
+         *
+         * @var array{on: bool}
+         */
+        'WebManifest' => [
+            'on' => (bool) env('MODULE_WEB_MANIFEST', true),
+        ],
+
+        /**
+         * Data about pages for search engines (JSON-LD), with settings `scheme` in `config/app.php` (`Atom/Modules/SchemaOrg`).
+         *
+         * @var array{on: bool}
+         */
+        'SchemaOrg' => [
+            'on' => (bool) env('MODULE_SCHEMA_ORG', true),
+        ],
+
+        /**
+         * Browser, bot and connection of the visitor, the tables `connections` and `system_events` (`Atom/Modules/VisitorStats`).
+         * Nothing is saved until `connectionSaving` and `actionEventSaving` are on in `config/app.php`.
+         *
+         * @var array{on: bool}
+         */
+        'VisitorStats' => [
+            'on' => (bool) env('MODULE_VISITOR_STATS', true),
+        ],
+
+        /**
+         * Reading and changing HTML with the library Tdom (`Atom/Modules/Dom`). Tdom has its own license: by switching the module on
+         * you accept `Atom/Modules/Dom/Tdom/LICENSE` and agree to follow it.
+         *
+         * @var array{on: bool}
+         */
+        'Dom' => [
+            'on' => (bool) env('MODULE_DOM', false),
+        ],
+
+        /**
          * Texts in many languages, also for JavaScript (`Atom/Modules/Translation`), with settings in `config/translation.php`.
          *
          * @var array{on: bool}
          */
         'Translation' => [
             'on' => (bool) env('MODULE_TRANSLATION', true),
+        ],
+
+        /**
+         * Regular change of the keys shared by applications of Atom, with a test of connections (`Atom/Modules/KeyRotation`).
+         * Its settings are in `config/rotation.php`.
+         *
+         * @var array{on: bool}
+         */
+        'KeyRotation' => [
+            'on' => (bool) env('MODULE_KEY_ROTATION', false),
         ],
     ],
 
@@ -171,9 +291,7 @@ return [
      *
      * @var list<string>
      */
-    'required' => [
-        'String',
-    ],
+    'required' => [],
 
     /**
      * Module-specific options passed to module constructors (`var_export`-safe scalar/array values).
@@ -181,15 +299,6 @@ return [
      * @var array<string, array<string, mixed>>
      */
     'options' => [
-        /**
-         * Options for `String` module.
-         *
-         * @var array<string, mixed>
-         */
-        'String' => [
-            'prefix' => (string) env('MODULE_STRING_PREFIX', ''),
-        ],
-
         /**
          * Options for `ErrorDebugger` module (`-5` / `+5` context lines by default).
          *

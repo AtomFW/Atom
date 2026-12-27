@@ -164,6 +164,7 @@ final class RequestSession
         $this->id = $id;
         $this->values = $stored->values;
         $this->expiresAt = $stored->expiresAt;
+        $this->forbidCaching();
         $this->prolongWhenHalfUsed();
     }
 
@@ -189,6 +190,18 @@ final class RequestSession
         $length = \clamp((int) ($this->config['sidLength'] ?? 48), self::MIN_ID_LENGTH, self::MAX_ID_LENGTH);
         $this->id = new Randomizer()->getBytesFromString(self::ID_ALPHABET, $length);
         $this->sendCookie($this->id, $this->cookieExpiry());
+        $this->forbidCaching();
+    }
+
+    /**
+     * Pages of a visitor with a session must not be kept by a proxy or shown after signing out. Native sessions of PHP
+     * send the same header.
+     */
+    private function forbidCaching(): void
+    {
+        if (!$this->response->hasHeader('Cache-Control')) {
+            $this->response->setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        }
     }
 
     private function cookieExpiry(): int

@@ -15,8 +15,7 @@ use Atom\Config\DotConfig;
 use Atom\Config\EnvironmentVariables;
 use Atom\DataBase\Database;
 use Atom\LiveData\LiveData;
-use Atom\Modules\AccessGuard\AccessGuard;
-use Atom\Modules\AtomExchange\AtomExchange;
+use Atom\Modules\Exception\MissingRequiredModuleException;
 use Atom\Quick\Quick;
 use Atom\Router;
 use Atom\Runner\Runner;
@@ -407,36 +406,18 @@ if (!\function_exists('db_prefix')) {
     }
 }
 
-if (!\function_exists('atom_exchange')) {
+if (!\function_exists('atom_module')) {
     /**
-     * Returns the active `Atom\Modules\AtomExchange\AtomExchange` instance for encrypted inter-Atom data exchange.
+     * Gives a running module by its class: `atom_module(AtomExchange::class)`.
+     *
+     * @template T of object
+     * @param class-string<T> $class
+     * @return T
+     * @throws MissingRequiredModuleException When the module is off
      */
-    function atom_exchange(): AtomExchange
+    function atom_module(string $class): object
     {
-        if (isset(Atom::$app) && isset(Atom::$app->modul)) {
-            $loaded = Atom::$app->modul->get('AtomExchange');
-            if ($loaded instanceof AtomExchange) {
-                return $loaded;
-            }
-        }
-
-        $cfg = DotConfig::get('exchange', []);
-        return new AtomExchange(\is_array($cfg) ? $cfg : []);
-    }
-}
-
-if (!\function_exists('atom_access_guard')) {
-    /**
-     * Returns the active `Atom\Modules\AccessGuard\AccessGuard` IP/Fingerprint/Country blocker instance.
-     */
-    function atom_access_guard(): AccessGuard
-    {
-        if (isset(Atom::$app) && isset(Atom::$app->accessGuard)) {
-            return Atom::$app->accessGuard;
-        }
-
-        $blockerCfg = DotConfig::get('app.security.blocker', []);
-        return new AccessGuard(\is_array($blockerCfg) ? $blockerCfg : []);
+        return Atom::$app->modul->module($class);
     }
 }
 

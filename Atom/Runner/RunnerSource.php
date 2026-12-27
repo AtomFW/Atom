@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Runner;
 
 use Atom\Head\PageHead;
+use Atom\Support\ShortText;
 use InvalidArgumentException;
 use PhpToken;
 
@@ -345,7 +346,7 @@ final readonly class RunnerSource
             return null;
         }
 
-        return self::code(\mb_strimwidth(\html_entity_decode($text, \ENT_QUOTES | \ENT_HTML5, 'UTF-8'), 0, 160, '…', 'UTF-8'));
+        return self::code(ShortText::of(\html_entity_decode($text, \ENT_QUOTES | \ENT_HTML5, 'UTF-8'), 160, '…'));
     }
 
     private function lineOf(int $position): int

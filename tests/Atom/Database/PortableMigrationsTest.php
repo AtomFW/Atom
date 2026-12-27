@@ -41,11 +41,11 @@ final class PortableMigrationsTest extends TestCase
         $modules = new ModuleMigrationRunner($db, $db->tablePrefix);
 
         $core = $db->getMigrations()->applyCoreMigrations();
-        self::assertCount(18, $core);
-        self::assertCount(27, $modules->migrateUp());
+        self::assertCount(4, $core);
+        self::assertCount(34, $modules->migrateUp());
         $structure = self::structure($db);
         self::assertSame(123, $db->countRows('allowed_values'));
-        self::assertSame(1, $db->countRows('servers'));
+        self::assertSame(0, $db->countRows('servers'), 'servers add themselves when the module AtomCluster is on');
 
         self::assertSame([], $db->getMigrations()->applyCoreMigrations());
         self::assertSame([], $modules->migrateUp());
@@ -55,15 +55,15 @@ final class PortableMigrationsTest extends TestCase
             'table_name' => 'x', 'column_name' => 'y', 'value_key' => 'z', 'value_label' => 'own',
         ]));
 
-        self::assertCount(27, $modules->migrateDown(steps: 27));
-        self::assertCount(18, $db->getMigrations()->rollbackMigrations(steps: 18));
+        self::assertCount(34, $modules->migrateDown(steps: 34));
+        self::assertCount(4, $db->getMigrations()->rollbackMigrations(steps: 4));
         self::assertSame([], \array_values(\array_filter(
             self::ownTables($db),
             static fn(string $table): bool => !\str_ends_with($table, 'migrations'),
         )));
 
-        self::assertCount(18, $db->getMigrations()->applyCoreMigrations());
-        self::assertCount(27, $modules->migrateUp());
+        self::assertCount(4, $db->getMigrations()->applyCoreMigrations());
+        self::assertCount(34, $modules->migrateUp());
         self::assertSame($structure, self::structure($db));
     }
 

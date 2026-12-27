@@ -25,6 +25,7 @@ use Atom\Router;
 use Atom\Security\RateLimiter;
 use Atom\Security\ReplayGuard;
 use Atom\Uuid\UidFactory;
+use Closure;
 use JsonSerializable;
 use SensitiveParameter;
 use Throwable;
@@ -67,7 +68,8 @@ final class Atpi
     private bool $corsAllowCredentials;
 
     private string $apiKeyHeader;
-    private string $hmacSecret;
+    /** @var Closure(): list<string> The current secret, then others that are still accepted */
+    private Closure $secrets;
     private string $signatureHeader;
     private string $timestampHeader;
     private int $maxSignatureSkewSeconds;
@@ -127,7 +129,8 @@ final class Atpi
 
         $authCfg = \is_array($config['auth'] ?? null) ? $config['auth'] : [];
         $this->apiKeyHeader = (string) ($authCfg['apiKeyHeader'] ?? 'X-API-Key');
-        $this->hmacSecret = (string) ($authCfg['hmacSecret'] ?? '');
+        $configured = (string) ($authCfg['hmacSecret'] ?? '');
+        $this->secrets = static fn(): array => $configured !== '' ? [$configured] : [];
         $this->signatureHeader = (string) ($authCfg['signatureHeader'] ?? 'X-ATPI-Signature');
         $this->timestampHeader = (string) ($authCfg['timestampHeader'] ?? 'X-ATPI-Timestamp');
         $this->maxSignatureSkewSeconds = \clamp((int) ($authCfg['maxSignatureSkewSeconds'] ?? 300), 5, 86_400);
@@ -717,6 +720,16 @@ final class Atpi
     }
 
     /**
+     * Takes the secret for signatures from this function every time, so it may change while the process works.
+     *
+     * @param Closure(): list<string> $secrets The current secret, then others that are still accepted
+     */
+    public function useSecrets(Closure $secrets): void
+    {
+        $this->secrets = $secrets;
+    }
+
+    /**
      * Signs a request to another Atom application: its time, method, address with the query string, body and a random
      * identifier, thanks to which the same request is accepted only once.
      *
@@ -731,7 +744,7 @@ final class Atpi
         #[SensitiveParameter]
         ?string $secretOverride = null,
     ): array {
-        $secret = $secretOverride ?? $this->hmacSecret;
+        $secret = $secretOverride ?? ($this->secrets)()[0] ?? '';
         if ($secret === '') {
             throw new AtpiException(AtpiErrorCode::InternalError, 'ATPI HMAC secret is not configured.');
         }
@@ -769,8 +782,8 @@ final class Atpi
         ?string $secretOverride = null,
         ?int $nowEpoch = null,
     ): bool {
-        $secret = $secretOverride ?? $this->hmacSecret;
-        if ($secret === '') {
+        $secrets = $secretOverride !== null ? \array_filter([$secretOverride]) : ($this->secrets)();
+        if ($secrets === []) {
             return false;
         }
 
@@ -790,16 +803,16 @@ final class Atpi
         if (\preg_match('/^v2\.([0-9a-f]{32})\.[0-9a-f]{64}$/D', $providedSig, $match) === 1) {
             $query = $request->getQueryString();
             $target = $request->getUrl() . ($query !== '' ? '?' . $query : '');
-            $expectedSig = 'v2.' . $match[1] . '.'
+            $expected = static fn(#[SensitiveParameter] string $secret): string => 'v2.' . $match[1] . '.'
                 . self::signatureV2($ts, $match[1], $request->getMethod(), $target, $request->getRawBody(), $secret);
         } elseif ($this->acceptLegacySignature) {
             $canonical = $ts . '.' . \strtoupper($request->getMethod()) . '.' . $request->getUrl() . '.' . $request->getRawBody();
-            $expectedSig = \hash_hmac('sha256', $canonical, $secret);
+            $expected = static fn(#[SensitiveParameter] string $secret): string => \hash_hmac('sha256', $canonical, $secret);
         } else {
             return false;
         }
 
-        if (!\hash_equals($expectedSig, $providedSig)) {
+        if (!\array_any($secrets, static fn(#[SensitiveParameter] string $secret): bool => \hash_equals($expected($secret), $providedSig))) {
             return false;
         }
 

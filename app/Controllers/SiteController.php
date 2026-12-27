@@ -7,13 +7,15 @@ namespace App\Controllers;
 use App\Models\LoginForm;
 use App\Models\User;
 use Atom\Atom;
-use Atom\Component\WebPush\PushSubscriptionStore;
-use Atom\Component\WebPush\WebPushAdapter;
 use Atom\Controller;
-use Atom\FileSystem\BrowserUploadManager;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
+use Atom\Modules\Upload\BrowserUploadManager;
+use Atom\Modules\Upload\Upload;
 use Atom\Modules\UserAuth\Middlewares\AuthMiddleware;
+use Atom\Modules\WebPush\PushSubscriptionStore;
+use Atom\Modules\WebPush\WebPush;
+use Atom\Modules\WebPush\WebPushAdapter;
 use InvalidArgumentException;
 
 final class SiteController extends Controller
@@ -175,16 +177,7 @@ final class SiteController extends Controller
             return self::json($response, ['success' => false, 'error' => 'No subscriptions registered.'], 404);
         }
 
-        $appCfg = Atom::$app->config->get('app');
-        $webPushCfg = \is_array($appCfg['webPush'] ?? null) ? $appCfg['webPush'] : [];
-        $webPush = new WebPushAdapter([
-            'VAPID' => [
-                'subject' => (string) ($webPushCfg['mail'] ?? ''),
-                'publicKey' => (string) ($webPushCfg['publicKey'] ?? ''),
-                'privateKey' => (string) ($webPushCfg['privateKey'] ?? ''),
-            ],
-        ]);
-
+        $webPush = atom_module(WebPush::class)->sender();
         foreach ($subscriptions as $subscription) {
             $webPush->queueText(
                 WebPushAdapter::subscription($subscription),
@@ -223,11 +216,7 @@ final class SiteController extends Controller
      */
     private static function uploader(array $options): BrowserUploadManager
     {
-        $runtime = \dirname(__DIR__, 2) . '/runtime';
-
-        return new BrowserUploadManager([
-            'upload_dir' => $runtime . '/tempUpload',
-            'temp_dir' => $runtime . '/temp',
+        return atom_module(Upload::class)->receiver([
             'max_file_size' => 20 * 1024 * 1024,
             'max_total_size' => 50 * 1024 * 1024,
             'allowed_extensions' => ['jpg', 'jpeg', 'png', 'pdf', 'zip'],
@@ -238,7 +227,7 @@ final class SiteController extends Controller
 
     private static function subscriptions(): PushSubscriptionStore
     {
-        return new PushSubscriptionStore(\dirname(__DIR__, 2) . '/runtime/temp/subscriptions.json');
+        return atom_module(WebPush::class)->subscriptions();
     }
 
     private static function currentUserId(): string

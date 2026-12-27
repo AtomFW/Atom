@@ -7,7 +7,7 @@ namespace Atom\Quick;
 use Atom\Atom;
 use Atom\Config\Config;
 use Atom\Config\DotConfig;
-use Atom\Modules\Translation\Translator;
+use Atom\Language\TranslatorInterface;
 use Atom\Support\DataRegistry;
 use BackedEnum;
 use DateTimeInterface;
@@ -369,7 +369,7 @@ final readonly class Quick
         };
     }
 
-    private static function translator(): ?Translator
+    private static function translator(): ?TranslatorInterface
     {
         return isset(Atom::$app) ? Atom::$app->translator : null;
     }

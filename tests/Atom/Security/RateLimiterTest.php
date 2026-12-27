@@ -135,6 +135,22 @@ final class RateLimiterTest extends TestCase
         }
     }
 
+    public function testPathWithItsOwnLimitIsNotStoppedByOtherRequests(): void
+    {
+        $limiter = self::limiter(5)->limitPathSeparately('/_atom/keys', 'keys', 3, 60);
+        $isAllowed = static function (string $path) use ($limiter): bool {
+            $request = Request::create(server: ['REQUEST_URI' => $path, 'REMOTE_ADDR' => '203.0.113.5']);
+            try {
+                return $limiter->enforceRequest($request, Response::createIsolated(), nowEpoch: 1_700_000_010)->allowed;
+            } catch (TooManyRequestsException) {
+                return false;
+            }
+        };
+
+        self::assertSame([true, true, true, true, true, false], \array_map($isAllowed, \array_fill(0, 6, '/shop')));
+        self::assertSame([true, true, true, false], \array_map($isAllowed, \array_fill(0, 4, '/_atom/keys')));
+    }
+
     public function testOneTokenHasOneQuotaOnManyAddresses(): void
     {
         $limiter = self::limiter(5);

@@ -132,10 +132,12 @@ final readonly class SchemaCompiler
      */
     public function addColumn(string $table, ColumnDefinition $column, Collation $collation = Collation::Binary): array
     {
-        $declaration = $this->platform->getColumnDeclarationSQL(
-            $this->quote($column->name),
-            $this->column($column, $collation)->toArray(true),
-        );
+        $description = $this->column($column, $collation)->toArray(true);
+        if ($this->platform instanceof SQLitePlatform) {
+            // SQLite keeps this text as a part of the table, and a comment at its end hides the closing bracket.
+            $description['comment'] = '';
+        }
+        $declaration = $this->platform->getColumnDeclarationSQL($this->quote($column->name), $description);
         $statements = ["ALTER TABLE {$this->quote($this->tableName($table))} ADD {$declaration}"];
         if ($column->comment !== '' && $this->platform->supportsCommentOnStatement()) {
             $statements[] = $this->platform->getCommentOnColumnSQL(

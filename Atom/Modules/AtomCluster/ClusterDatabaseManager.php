@@ -96,6 +96,7 @@ final class ClusterDatabaseManager
             'prefix' => (string) ($this->remoteConfig['prefix'] ?? ''),
             'options' => $options,
             'uri' => $uri,
+            'pool' => \is_array($this->remoteConfig['pool'] ?? null) ? $this->remoteConfig['pool'] : [],
         ]);
 
         return $this->database;

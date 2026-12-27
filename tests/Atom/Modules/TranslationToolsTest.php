@@ -9,13 +9,13 @@ use Atom\DataBase\Database;
 use Atom\DataBase\DbModel;
 use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
+use Atom\Language\FrameworkText;
 use Atom\Model;
 use Atom\Modules\Translation\ContentTranslations;
-use Atom\Modules\Translation\FrameworkText;
 use Atom\Modules\Translation\HasTranslations;
 use Atom\Modules\Translation\Translation;
-use Atom\Modules\Translation\TranslationExchange;
 use Atom\Modules\Translation\TranslationException;
+use Atom\Modules\Translation\TranslationExchange;
 use Atom\Modules\Translation\TranslationUsage;
 use Atom\Modules\Translation\Translator;
 use Atom\Terminal\Terminal;
@@ -212,7 +212,7 @@ final class TranslationToolsTest extends TestCase
         self::assertSame('jabłka, gruszki i śliwki', $pl->list(['jabłka', 'gruszki', 'śliwki']));
 
         // PHP works in UTC, but people see the time zone of the application.
-        self::assertSame(\defined('ATOM_TIMEZONE') ? \ATOM_TIMEZONE : 'UTC', \Atom\Modules\Translation\LocaleFormat::zoneToShow(''));
+        self::assertSame(\defined('ATOM_TIMEZONE') ? \ATOM_TIMEZONE : 'UTC', \Atom\Language\LocaleFormat::zoneToShow(''));
         self::assertSame('Europe/Warsaw', $this->translator()->forScript(['cart'])['timeZone']);
 
         $now = 1_800_000_000;

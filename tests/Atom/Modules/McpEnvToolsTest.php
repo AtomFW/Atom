@@ -109,7 +109,7 @@ final class McpEnvToolsTest extends TestCase
         $calls = [
             ['Atom\\Config\\Config', 'get', ['database']], ['\\atom\\config\\DotConfig', 'get', ['database.password']],
             ['Atom\\Config\\Env\\EnvFile', 'load', ['x']], ['Atom\\View', 'renderViewOnly', ['x']],
-            ['Atom\\Quick\\Quick', 'render', ['x']], ['Atom\\Updater\\BackupManager', 'restoreBackup', ['x']],
+            ['Atom\\Quick\\Quick', 'render', ['x']], ['Atom\\Modules\\Updater\\BackupManager', 'restoreBackup', ['x']],
             ['Atom\\Modules\\NameGenerator\\Name', 'generate', ['../.env']],
         ];
         foreach ($calls as [$class, $method, $arguments]) {

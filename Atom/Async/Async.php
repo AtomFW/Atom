@@ -41,6 +41,9 @@ final class Async
     /** @var array<string, Semaphore> Bounded named mutex map */
     private array $namedLocks = [];
 
+    /** @var (Closure(): void)|null */
+    private ?Closure $beforeWaiting = null;
+
     public function __construct(
         AsyncDriver|string $driver = AsyncDriver::Auto,
         int $defaultConcurrency = 32,
@@ -62,6 +65,17 @@ final class Async
         $this->maxNamedLocks = \clamp($maxNamedLocks, 16, 65_536);
         $this->enableSwooleCliRun = $enableSwooleCliRun;
         $this->scheduler = new FiberScheduler($pollTickMs, $maxActiveFibers);
+    }
+
+    /**
+     * Runs this function in a coroutine of Swoole / OpenSwoole that is about to wait for the result of another one, so it
+     * can give back what the other one may need, such as a connection to the database.
+     *
+     * @param Closure(): void $callback
+     */
+    public function beforeWaiting(Closure $callback): void
+    {
+        $this->beforeWaiting = $callback;
     }
 
     /**
@@ -116,6 +130,18 @@ final class Async
         }
 
         return (int) $cls::getCid() > 0;
+    }
+
+    /**
+     * Place for things that belong to the current coroutine and disappear when it ends.
+     *
+     * @return \ArrayAccess<string, mixed>|null Null outside coroutines of Swoole / OpenSwoole
+     */
+    public static function currentSwooleContext(): ?\ArrayAccess
+    {
+        $context = self::isInSwooleCoroutine() ? self::resolveSwooleCoroutineClass()::getContext() : null;
+
+        return $context instanceof \ArrayAccess ? $context : null;
     }
 
     /**
@@ -1138,6 +1164,8 @@ final class Async
         $box = new \ArrayObject(['result' => null, 'caught' => null]);
 
         $runner = function () use ($entrypoint, $box): void {
+            // The scheduler turns all hooks on, also those for files, which break locks, `fsync()` and loading of classes.
+            OpenSwooleServer::enableCoroutineRuntimeHooks();
             try {
                 $box['result'] = $entrypoint($this);
             } catch (Throwable $e) {
@@ -1186,10 +1214,11 @@ final class Async
         /** @var Future<T> $future */
         $future = new Future();
         $future->bindCallbacks(
-            awaiter: static function (?Duration $timeout) use ($doneChannel, $future): mixed {
+            awaiter: function (?Duration $timeout) use ($doneChannel, $future): mixed {
                 if ($future->isSettled()) {
                     return null;
                 }
+                $this->beforeWaiting?->__invoke();
                 $sec = $timeout !== null ? ($timeout->seconds + ($timeout->nanoseconds / 1_000_000_000)) : -1.0;
                 $signal = $doneChannel->pop($sec);
                 if ($signal === false && $timeout !== null && $future->isPending()) {
@@ -1228,10 +1257,11 @@ final class Async
                 $signalChan = new $chanCls(1);
                 $f = new Future();
                 $f->bindCallbacks(
-                    awaiter: static function (?Duration $timeout) use ($signalChan, $f): mixed {
+                    awaiter: function (?Duration $timeout) use ($signalChan, $f): mixed {
                         if ($f->isSettled()) {
                             return null;
                         }
+                        $this->beforeWaiting?->__invoke();
                         $sec = $timeout !== null ? ($timeout->seconds + ($timeout->nanoseconds / 1_000_000_000)) : -1.0;
                         $ok = $signalChan->pop($sec);
                         if ($ok === false && $timeout !== null && $f->isPending()) {

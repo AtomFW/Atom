@@ -37,6 +37,8 @@ php atom.php migrate
 php atom.php module:migrate
 ```
 
+   Run them also after every update of Atom.
+
 5. Point the web server at `public/`, see [Web Server](#web-server).
 
 ## Web Server
@@ -131,19 +133,32 @@ config('shop.currency.code');
 
 With `CACHE_DRIVER=redis`, `$app->cache()` uses Redis. When Redis does not answer, files are used and the log gets a warning.
 
-## Table `servers`
+## Identity of the Server
 
-At startup Atom looks for its own server in the table `servers`, by the address of the server.
+Every server has a constant UUID, so many servers can share one database and logs. Atom draws it at the first start and keeps it in
+`runtime/state/server.json`; read it in code from `$app->server->uuid`. It is saved with migrations, scheduled tasks, messages of the queue,
+connections, events, bans, and in the JSON log. It does not change with the address or the name of the machine.
+
+```bash
+php atom.php server:id            # show the UUID
+php atom.php server:id --renew    # give a new one to a project copied from another server
+```
+
+When `runtime/` does not survive a restart (for example a container without a volume), set `APP_SERVER_UUID` in `.env`. The log gets a
+warning when the project is started on a machine with another name, or when the UUID cannot be saved.
+
+### Table `servers`
+
+The list of all servers belongs to the module `AtomCluster` and is used when `CLUSTER_ON=true`. To have the list without the rest of the
+cluster, set `MODULE_ATOM_CLUSTER=true` and `CLUSTER_SERVERS_TABLE=true`. A server finds its row by its UUID and keeps its name, system,
+address and last activity up to date: `atom_module(AtomCluster::class)->servers()?->ofServer($app->server->uuid)`.
 
 | Situation | What happens |
 | --- | --- |
-| The server is in the table | Its row is used. |
-| The server is missing | A `CRIT` entry in the log and the application stops. |
-| It is missing and `CLUSTER_ON=true` | Atom checks that the keys of the cluster are set, then adds the server. |
-| It is missing and `APP_SERVERS_AUTO_REGISTER=true` | Atom adds the server. |
-| `APP_SERVERS_TABLE=false` | The table is never asked. Atom describes the server itself and keeps that in its cache, with the same keys as a row. |
-
-Without the table, saved connections and events use the id from `APP_SERVER_ID` (default 1, the row created by the migrations).
+| The server is missing in the table | It adds itself, with a `NOTICE` in the log. |
+| It is missing and `CLUSTER_SERVERS_AUTO_REGISTER=false` | A `CRIT` entry in the log and the application stops. |
+| The keys of the cluster are not set | A `CRIT` entry in the log and the application stops. |
+| The table does not exist | The application stops with a hint to run `php atom.php migrate`. |
 
 ## Databases
 
@@ -192,16 +207,18 @@ Table names get the configured prefix by themselves. Read it from `$app->db->pre
 - **Rich Auto-Mapping & Validation (`Atom\DataBase\AutoMapped` / `Atom\Filter\TypeCaster`)**: Out-of-the-box bidirectional mapping between Database, PHP 8.6 models, and HTTP forms (`email`, `slug`, `phone`, `mac`, `hex_color`, `semver`, `ip`/`ip_bin`/`ipv4_int`, `uri`/`url`, `csv`, `set`, `int_list`, `gzjson`, `money`/`cents`, `percent`, `timestamp`, `duration`, `point`, `uuid_bin`, `ulid_bin`, enums, and custom callback validators in `Atom\Model`).
 - **Extensible Module System (`Atom\Modules\Modul`)**: Configuration-driven modules in `Atom/Modules/` (`config/modul.php`) with required-module verification, kernel `boot()` hooks, custom CLI commands, per-module `migration/` SQL/PHP `up` & `down` runners, and automatic discovery of per-module `tests/` suites.
 - **Graphical Debug Error Inspector (`Atom\Modules\ErrorDebugger`)**: Interactive dark-mode error diagnostics active strictly when `APP_DEBUG=true`, displaying `-5` / `+5` source context lines, full file path + line + column/verse, complete causal & lifecycle event tree, and `#[\SensitiveParameter]`-redacted arguments.
-- **Atom CLI Terminal (`Atom\Terminal\Terminal` / `atom.php`)**: Interactive REPL and command runner with Atom ASCII banner, TSR/ZTS status, ANSI colors, `ProgressBar`, tab-completion (`bash`/`zsh`/`pwsh`), automatic CSS/JS minification (`minify`), module migrations, and dynamic invocation of any `Atom\*` class (`call`).
+- **Atom CLI Terminal (`Atom\Terminal\Terminal` / `atom.php`)**: Interactive REPL and command runner with Atom ASCII banner, TSR/ZTS status, ANSI colors, `ProgressBar`, tab-completion (`bash`/`zsh`/`pwsh`), module commands such as `minify`, module migrations, and dynamic invocation of any `Atom\*` class (`call`).
 
 - **Async Engine (`Atom\Async`)**: Swoole / OpenSwoole coroutines when available, otherwise native `\Fiber` + `\Io\Poll\Context` scheduling on FPM, CLI, FrankenPHP, and Windows, with runtime detection.
+- **Database under Swoole / OpenSwoole**: every coroutine works on its own connection with its own transaction, taken from a pool and given back at the end of the request. `DB_POOL_MAX` (10) is the limit of one worker: multiplied by the number of workers it must fit in `max_connections` of the database. Do not keep `$app->db->pdo` in a property, because it belongs to the current coroutine; keep `$app->db`. Before a long wait call `$app->db->releaseConnection()`.
+- **Sessions**: `SESSION_DRIVER=redis` keeps them in Redis on every server (nginx, Apache, OpenSwoole), so many servers may share them; `database` in the table `SESSION_DB_TABLE`, created on first use; `file` uses `SESSION_FILE_PATH`, `cookie` the native sessions of PHP. While Redis or the table cannot be used, sessions are kept in `runtime/sessions` and a warning is logged.
 - **HTTP Client & Webhooks (`Atom\HttpClient`)**: Native asynchronous client (`Atom::$app->http`) running hundreds of requests at once on cURL multi, with HTTP/2, reused connections, streams, retries, SSRF protection, and signed webhooks. See [HTTP Client](#http-client--webhooks).
 - **ATPI (`Atom\Atpi`)**: Pure-data API routing with versioned groups, resources, SSE, per-route output formats (JSON, XML, Problem JSON, NDJSON, text, binary), CORS, rate limiting, and HMAC-SHA256 request signing between Atom instances.
 - **LiveData (`Atom\LiveData`)**: Server-Sent Events with `Last-Event-ID` catch-up and keep-alive heartbeats, usable in single routes or as a dedicated microservice (`APP_ATOM_ROLE=livedata`).
-- **Cron Scheduler (`Atom\Cron`)**: One entry point (`cron.php` or `cron:run`) for all tasks, with database, Redis, file, and memory stores and distributed per-task locks.
-- **Updater & Backups (`Atom\Updater`)**: Checkpointed migration upgrades and downgrades, plus verifiable backups with optional AEAD encryption.
+- **Cron Scheduler (`Atom\Modules\Cron`)**: One entry point (`cron.php` or `cron:run`) for all tasks, with database, Redis, file, and memory stores and distributed per-task locks.
+- **Updater & Backups (`Atom\Modules\Updater`)**: Checkpointed migration upgrades and downgrades, plus verifiable backups with optional AEAD encryption.
 - **Templates (`Atom\Runner`)**: Directives, layouts and components similar to Blade, with checks of unsafe places. See [Runner](#runner-templates).
-- **HTML Documents (`Atom\Dom\Dom`)**: Reading and changing HTML with CSS selectors through the built-in library Tdom: `$app->dom->loadHtml($html)->find('a.link', 0)->text()`. Off by default; by setting `APP_DOM=true` you accept the [license of Tdom](#license).
+- **HTML Documents (`Atom\Modules\Dom\HtmlDocument`)**: Reading and changing HTML with CSS selectors through the built-in library Tdom: `atom_module(Dom::class)->html($html)->find('a.link', 0)?->text()`. Off by default; by setting `MODULE_DOM=true` you accept the [license of Tdom](#license).
 - **Identifiers (`Atom\Uuid`)**: UUID v1/v4/v6/v7/v8, ULID, TypeID, NanoID, KSUID, and Snowflake, configured in `config/uid.php`.
 
 ## Built-in Modules
@@ -210,15 +227,28 @@ Modules are switched on and off in `config/modul.php` or through `.env`. Default
 
 | Module | Purpose | Default |
 | --- | --- | --- |
-| `String` | String utilities (required) | on |
 | `NameGenerator` | Name generation | on |
 | `ErrorDebugger` | Graphical error diagnostics when `APP_DEBUG=true` | on |
 | `UserAuth` | User login, accounts, and password hashing | on |
 | `OAuth` | OAuth 2.0 + PKCE authorization | on |
 | `AtomExchange` | Encrypted, authenticated data exchange between Atom nodes | on |
+| `KeyRotation` | Regular change of the keys shared by applications of Atom, see [Changing Keys](#changing-keys-between-applications) | off |
 | `AccessGuard` | Early blocking by IP/CIDR, fingerprint, and country | on |
 | `Translation` | Texts in many languages, also for JavaScript | on |
 | `AllowedValueScript` | Lists from `allowed_values` for JavaScript; opens an address only for lists you name | on |
+| `Mail` | Sending emails | on |
+| `Images` | Changing images and their metadata | on |
+| `Queue` | Tasks done later by a worker, kept in Redis or in the database | on |
+| `WebPush` | Notifications in browsers | on |
+| `HtmlCleaner` | Removing dangerous code from HTML written by visitors | on |
+| `Upload` | Receiving files, also in parts, and checking their content | on |
+| `Cron` | Scheduled tasks (`cron.php`, `cron:run`) | on |
+| `Updater` | Updates with a way back, and backups | on |
+| `Shrink` | Smaller CSS and JavaScript files (`minify`) | on |
+| `WebManifest` | File `manifest.json` for installing the page as an application | on |
+| `SchemaOrg` | Data for search engines (JSON-LD) | on |
+| `VisitorStats` | Browser and bot detection, saved connections and events | on |
+| `Dom` | Reading and changing HTML with Tdom, which has its own license | off |
 | `AllowedValueManager` | Safe changes of the lists in the table `allowed_values` | off |
 | `PermissionManager` | Roles and permissions in the database, with tools to manage them safely | off |
 | `AtomCluster` | Load balancing and state synchronization across Atom servers | off |
@@ -226,6 +256,9 @@ Modules are switched on and off in `config/modul.php` or through `.env`. Default
 | `PerformanceProfiler` | CPU, RAM, I/O, and SQL profiling with an HTML dashboard | off |
 | `TrafficInspector` | Inspection of incoming requests and outgoing responses | off |
 | `LogStream` | Read-only, signed log and diagnostics streaming | off |
+
+Take a running module with `atom_module()`, for example `atom_module(Mail::class)->mailer()`. When the module is off, it throws an exception
+that names the module. The core does not use the class of any module, so each of them can be turned off.
 
 ## Project Structure
 
@@ -263,7 +296,8 @@ php atom.php module:downgrade ErrorDebugger --steps=1
 php atom.php migrate:status
 php atom.php migrate:down
 
-# Prepare all views and templates and show mistakes with their file and line
+# Create and edit templates (see "Templates in the Terminal"), and show their mistakes with file and line
+php atom.php view:make shop/cart --title="Your cart"
 php atom.php view:check
 
 # Check .env against the installed Atom version, or look one variable up in the PHP files
@@ -273,6 +307,10 @@ php atom.php env:validate CACHE_DRIVER
 # Start the Swoole / OpenSwoole HTTP worker with the routes from public/index.php, and inspect the runtime
 php atom.php serve
 php atom.php runtime:status
+
+# Change the keys shared with other applications of Atom and test the connections (module KeyRotation)
+php atom.php keys:rotate
+php atom.php keys:test
 
 # List and run scheduled tasks
 php atom.php cron:list
@@ -318,6 +356,42 @@ MCP_ENV_DENY=            # optional list of additionally refused variables
 - Changes and refused attempts are recorded in `runtime/log/env_changes.log`.
 - Agents cannot run `env:*`, `call`, `config:show`, `backup:restore`, or key generation through `atom.terminal.run`.
 - Keep `MCP_ALLOW_CLASS_INVOCATION=false`: running arbitrary PHP methods cannot be fully contained.
+
+## Changing Keys Between Applications
+
+The module `KeyRotation` changes the keys with which applications of Atom sign and encrypt their connections (`ATPI_HMAC_SECRET`,
+`EXCHANGE_SHARED_SECRET` and own ones from `KEY_ROTATION_KEYS`). A key that leaked, for example to an AI agent, stops working at the
+next change. One application is the coordinator, the others are members. Set `MODULE_KEY_ROTATION=true` in all of them, then:
+
+```bash
+# 1. In every application. The command shows the public key of the application.
+php atom.php keys:setup --name=main --coordinator     # in one of them
+php atom.php keys:setup --name=shop --member          # in the others
+
+# 2. Introduce the applications to each other
+php atom.php keys:peer:add shop https://shop.example.com <public key of shop>      # in main
+php atom.php keys:peer:add main https://example.com <public key of main>           # in shop
+
+# 3. In the coordinator: change the keys, then do it every hour from cron
+php atom.php keys:rotate
+php atom.php keys:schedule --every=60
+php atom.php keys:status
+```
+
+- The first change also makes the keys equal, so they do not have to be copied by hand.
+- First everybody accepts the new keys, then everybody uses them, then every connection is tested, and only then the old keys stop
+  working. No request is refused in the meantime and no server has to be restarted. When the test shows different keys, the old ones
+  come back. When an application stops answering in the middle, both keys work until the change is finished by the next attempt.
+- Messages are signed (Ed25519) and new keys are encrypted with keys made for one change only. The keys of the applications
+  themselves are changed as well.
+- The user of the web server and of cron must be allowed to write `.env` and its directory. `KEY_ROTATION_ALLOWED_IPS` in the members
+  should contain the address of the coordinator. Every server of one application needs its own name and entry.
+- Every change removes the cached configuration (`config:cache`), because it contains the old keys.
+- Own keys: read the current one with `atom_module(KeyRotation::class)->ring()->value('SHOP_API_SECRET')` and accept every key from
+  `->accepted('SHOP_API_SECRET')`.
+
+What it does not do: it does not change passwords of the database, Redis or mail, and it does not help against somebody who can still
+read `.env`. Somebody who has just stolen the whole `.env` can pretend to be the application until the next change.
 
 ## HTTP Client & Webhooks
 
@@ -465,7 +539,7 @@ can be mixed: a template may stand in a PHP layout and the other way round. Ever
 | Parts | `@include`, `@includeIf`, `@includeWhen`, `@includeUnless`, `@includeFirst`, `@each('row', $rows, 'row', 'empty')` |
 | Forms | `@csrf`, `@field($model, 'email')`, `@error($model, 'email') {{ $message }} @enderror`, `@flash('saved') {{ $message }} @endflash`, `@allowed('users.status_id', $current)`, `@checked`, `@selected`, `@disabled`, `@readonly`, `@required`, `@class(['big', 'active' => $isActive])` |
 | Texts | `@t('cart.title')`, `@number`, `@percent`, `@money`, `@date`, `@time`, `@dateTime`, `@ago` in the language of the visitor, `@json` |
-| Other | `@head`, `@php … @endphp`, `@use('App\Models\User')`, `@verbatim … @endverbatim`, `@dump`, `{{-- comment --}}`, `@@if` for the text `@if`, `@{{name}}` for a JavaScript template |
+| Other | `@head`, see below, `@php … @endphp`, `@use('App\Models\User')`, `@verbatim … @endverbatim`, `@dump`, `{{-- comment --}}`, `@@if` for the text `@if`, `@{{name}}` for a JavaScript template |
 
 **Components** are templates in `resources/Views/Components/`. `<x-form.input>` or `<x-card>` shows
 `Components/form/input.runner.php` or `Components/card.runner.php`:
@@ -477,6 +551,22 @@ can be mixed: a template may stand in a PHP layout and the other way round. Ever
 
 `@props` names the values of the component; one without a default must be given. Other attributes go to `@attributes`, which joins
 classes. `:name="$php"` passes a PHP value, and `<x-slot:footer>…</x-slot>` fills the variable `$footer`.
+
+**Title and other tags of a page** go to `@head([...])` in the view, and `@head` alone prints them in the `<head>` of the layout,
+together with the tags of the whole site (`APP_HEAD_*`):
+
+```html
+@extends('Layouts.shop')
+@head([
+    'title' => $product->name,
+    'description' => t('product.about'),
+    'image' => $product->photo,
+])
+```
+
+It takes `title`, `description`, `keywords`, `author`, `robots`, `canonical`, `image` and `type`. An empty value is skipped, and a
+value given in the layout is used when the page has none. Layouts written in PHP get them in `$this->title` and
+`Atom::$app->headTag`.
 
 **Own directives** are added before the first view, for example in `public/index.php`:
 
@@ -490,7 +580,34 @@ runner()->if('premium', static fn(User $user): bool => $user->isPremium());     
 - Text typed by visitors is never read as a template, also when it contains `{{…}}`, `@if` or `<x-card>`.
 - Errors show the file and line of the template, not of the prepared file. `php atom.php view:check` prepares all views, so mistakes are found before deployment.
 - Templates are prepared again when their file changes. A change inside a directive added by `runner()` works at once.
+- A template `_error.runner.php` is the page shown after an error, the same as `_error.php`.
 - `@method`, `@style` and components made of PHP classes do not exist. The router reads only the real HTTP method, and CSS built from values is not safe.
+
+### Templates in the Terminal
+
+```bash
+# Create a template from an example; the view gets a title, and a layout when you name one
+php atom.php view:make shop/cart --type=table --extends=shop --title="Your cart" --fields=name,price
+php atom.php view:make shop --type=layout
+php atom.php view:examples          # blank, page, layout, component, form, list, table, details, error, email
+php atom.php view:examples form     # shows the example
+
+# Show, set, or fill in the title and other tags of a page
+php atom.php view:head shop/cart
+php atom.php view:head shop/cart --title=t:cart.title --description="All your products" --robots=noindex
+php atom.php view:head shop/cart --auto --remove=keywords
+
+# Help while writing
+php atom.php view:list              # all views with their layouts and titles
+php atom.php view:show shop/cart    # its parts, and the values it needs from the controller
+php atom.php view:directives loop   # what can be written in a template
+php atom.php view:check             # mistakes, and layouts or components that do not exist
+```
+
+- In `--title` and `--description` write a text, `t:cart.title` for a translated text, or `'$product->name'` for a variable. Use single quotes in the shell, so that it does not read `$product` itself.
+- `--auto` takes a missing title from the first `<h1>` and a missing description from the first paragraph with plain text.
+- `view:make` never replaces a file without `--force`. It also stops when a plain PHP view has the same name, because the template would be shown instead of it.
+- Own examples are files `resources/examples/<name>.runner.php`, used with `--type=<name>`. Write `%title%`, `%name%`, and `%field%` or `%label%` in a line that should be repeated for every field. A file named like a built-in example replaces it.
 
 ## Allowed Values
 
@@ -848,9 +965,9 @@ composer docs
 See [License.md](License.md) (Community License (FCL) 2.0). Atom is provided "as is", without any warranty, and you use it at your own
 risk (section 10 of the license).
 
-The library Tdom in `Atom/Lib/Tdom` has its [own license](Atom/Lib/Tdom/LICENSE). It is off by default. **Any use of
-Tdom, such as `APP_DOM=true` in `.env`, automatically means that you accept its license and must follow it.** It allows free private, educational and non-commercial use;
-commercial use needs written consent of the author and an agreed fee. Unmodified Tdom may be passed on as part of Atom, but not separately. If you do not accept it, leave `APP_DOM=false`.
+The library Tdom in `Atom/Modules/Dom/Tdom` has its [own license](Atom/Modules/Dom/Tdom/LICENSE). It is off by default. **Any use of
+Tdom, such as `MODULE_DOM=true` in `.env`, automatically means that you accept its license and must follow it.** It allows free private, educational and non-commercial use;
+commercial use needs written consent of the author and an agreed fee. Unmodified Tdom may be passed on as part of Atom, but not separately. If you do not accept it, leave `MODULE_DOM=false`.
 
 ## Authors
 

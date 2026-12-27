@@ -237,6 +237,7 @@ class ConfigTest extends TestCase
             'quick',
             'permission',
             'translation',
+            'rotation',
         ];
         
         $this->assertEquals($expected, $result);

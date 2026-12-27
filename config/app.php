@@ -156,36 +156,14 @@ return [
     'noDB' => (bool) env('APP_NO_DB', false),
 
     /**
-     * The table `servers`, in which Atom looks for the server it runs on (by its address).
+     * Constant UUID of this server, saved with migrations, tasks, events and entries in the log.
      *
-     * A server that is not there stops the application with a critical entry in the log. It is added instead when the
-     * cluster is on (`cluster.on`, with the keys of the cluster set) or `autoRegister` is true.
+     * Empty means that Atom draws it once and keeps it in `runtime/state/server.json`. Set it only where this file does not
+     * survive, for example in a container without a volume; every server needs its own.
      *
-     * @var array<string, mixed>
+     * @var string
      */
-    'servers' => [
-        /**
-         * False means that Atom never asks this table: it describes the server itself and keeps that in its cache.
-         *
-         * @var bool
-         */
-        'table' => (bool) env('APP_SERVERS_TABLE', true),
-
-        /**
-         * Whether a server missing in the table adds itself also without a cluster.
-         *
-         * @var bool
-         */
-        'autoRegister' => (bool) env('APP_SERVERS_AUTO_REGISTER', false),
-
-        /**
-         * Id of this server when `table` is false. Saved connections and events point to it, so a row with this id
-         * must exist; the migrations of Atom create the row 1.
-         *
-         * @var int
-         */
-        'id' => (int) env('APP_SERVER_ID', 1),
-    ],
+    'serverUuid' => (string) env('APP_SERVER_UUID', ''),
 
     /**
      * Whether to use get_browser() for browser detection.
@@ -255,35 +233,6 @@ return [
          * @var bool
          */
         'extension' => env('APP_BOT_DETECTION_EXTENSION', false),
-    ],
-
-    /**
-     * DOM settings.
-     *
-     * @var array
-     */
-    'dom' => [
-        /**
-         * Whether to enable DOM parsing.
-         *
-         * When set to true, `Atom::$app->dom` (`Atom\Dom\Dom`, the library Tdom) is ready to parse HTML.
-         * By enabling it you accept the license of Tdom (`Atom/Lib/Tdom/LICENSE`) and agree to follow it.
-         *
-         * Defaults to false.
-         *
-         * @var bool
-         */
-        'on' => env('APP_DOM', false),
-        /**
-         * Whether to fix syntax errors in the parsed HTML.
-         *
-         * When set to true, the application will attempt to fix syntax errors in the parsed HTML.
-         *
-         * Defaults to false.
-         *
-         * @var bool
-         */
-        // 'fixSyntax' => env('APP_DOM_FIX_SYNTAX', false),
     ],
 
     'shrink' => [
@@ -715,7 +664,7 @@ return [
              *
              * @var bool
              */
-            'on' => (bool) env('SECURITY_BLOCKER_ON', true),
+            'on' => (bool) env('SECURITY_BLOCKER_ON', env('MODULE_ACCESS_GUARD', true)),
 
             /**
              * Backing dynamic ban cache driver (`'memory'` or `'redis'`).

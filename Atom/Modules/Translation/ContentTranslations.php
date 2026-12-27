@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\Translation;
 
 use Atom\DataBase\Database;
-use Atom\Modules\UserAuth\UserModel;
+use Atom\User\UserModel;
 use Closure;
 use Doctrine\DBAL\Exception\TableNotFoundException;
 use Generator;

@@ -40,7 +40,8 @@ final class RepeatedEntries
                     'last' => $now,
                     'count' => 0,
                     'level' => $level,
-                    'text' => \mb_strcut($text, 0, self::MAX_TEXT_BYTES),
+                    // The cut may split the last letter; `mb_strcut()` does not exist without the extension mbstring.
+                    'text' => \mb_scrub(\substr($text, 0, self::MAX_TEXT_BYTES), 'UTF-8'),
                 ];
             }
 

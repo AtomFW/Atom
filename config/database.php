@@ -8,6 +8,29 @@ use Pdo\Mysql;
  * Database configuration template
  */
 
+/**
+ * Connections of one worker process of Swoole / OpenSwoole. On other servers one request has one connection and this
+ * setting changes nothing.
+ *
+ * Each visitor served at the same time takes a separate connection, whatever is set here. `on` keeps free connections
+ * for the next visitors; without it a connection is closed when nobody needs it.
+ *
+ * - `minConnections`: free connections kept also when nobody uses them
+ * - `maxConnections`: limit of one worker. Multiplied by the number of workers it must fit in the limit of the database
+ *   (`max_connections`, by default 151 in MySQL and 100 in PostgreSQL)
+ * - `waitTimeoutMs`: how long a visitor waits when all connections are taken
+ * - `maxIdleTimeSeconds`: a connection not used for this long is closed
+ * - `heartbeatIntervalSeconds`: a connection not used for this long is checked before use
+ */
+$pool = [
+    'on' => (bool) env('DB_POOL_ON', true),
+    'minConnections' => (int) env('DB_POOL_MIN', 2),
+    'maxConnections' => (int) env('DB_POOL_MAX', 10),
+    'waitTimeoutMs' => (int) env('DB_POOL_WAIT_TIMEOUT_MS', 5000),
+    'maxIdleTimeSeconds' => (int) env('DB_POOL_MAX_IDLE_SECONDS', 60),
+    'heartbeatIntervalSeconds' => (int) env('DB_POOL_HEARTBEAT_SECONDS', 30),
+];
+
 return [
     /**
      * Disable database connections when running in stateless `noDB` or `microservice` mode.
@@ -97,7 +120,7 @@ return [
                 PDO::ATTR_EMULATE_PREPARES   => env('DB_EMULATE_PREPARES', false),
                 // Returning native types without stringifying numeric values
                 PDO::ATTR_STRINGIFY_FETCHES  => env('DB_STRINGIFY_FETCHES', false),
-                // Permanent connection (keep false under Swoole connection pool)
+                // Permanent connection (not used under Swoole / OpenSwoole, which has its own pool)
                 PDO::ATTR_PERSISTENT         => env('DB_PERSISTENT', false),
                 // Strict connection timeout in seconds
                 PDO::ATTR_TIMEOUT            => (int) env('DB_TIMEOUT', 5),
@@ -115,19 +138,7 @@ return [
             'cluster'   => env('DB_CLUSTER', false),
             'atom_replication' => env('DB_ATOM_REPLICATION', false),
 
-            /**
-             * Connection pool configuration for Swoole / coroutine workers and microservices.
-             *
-             * @var array
-             */
-            'pool' => [
-                'on' => (bool) env('DB_POOL_ON', false),
-                'minConnections' => (int) env('DB_POOL_MIN', 2),
-                'maxConnections' => (int) env('DB_POOL_MAX', 32),
-                'waitTimeoutMs' => (int) env('DB_POOL_WAIT_TIMEOUT_MS', 3000),
-                'maxIdleTimeSeconds' => (int) env('DB_POOL_MAX_IDLE_SECONDS', 60),
-                'heartbeatIntervalSeconds' => (int) env('DB_POOL_HEARTBEAT_SECONDS', 30),
-            ],
+            'pool' => $pool,
         ],
         /**
          * The SQLite database driver (`DB_DRIVER=sqlite`): the whole database is one file, no server is needed.
@@ -146,6 +157,7 @@ return [
                 // Seconds to wait until another process finishes writing
                 PDO::ATTR_TIMEOUT            => (int) env('DB_TIMEOUT', 5),
             ],
+            'pool' => $pool,
         ],
 
         /**
@@ -169,6 +181,7 @@ return [
                 PDO::ATTR_PERSISTENT         => (bool) env('DB_PERSISTENT', false),
                 PDO::ATTR_TIMEOUT            => (int) env('DB_TIMEOUT', 5),
             ],
+            'pool' => $pool,
         ],
 
         /**
@@ -187,6 +200,7 @@ return [
                 PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
                 PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             ],
+            'pool' => $pool,
         ],
 
         /**
@@ -224,9 +238,9 @@ return [
                 PDO::ATTR_TIMEOUT => (int) env('CLUSTER_REMOTE_DB_TIMEOUT', 5),
             ],
             'pool' => [
-                'on' => (bool) env('CLUSTER_REMOTE_DB_POOL_ON', false),
+                'on' => (bool) env('CLUSTER_REMOTE_DB_POOL_ON', true),
                 'minConnections' => (int) env('CLUSTER_REMOTE_DB_POOL_MIN', 2),
-                'maxConnections' => (int) env('CLUSTER_REMOTE_DB_POOL_MAX', 32),
+                'maxConnections' => (int) env('CLUSTER_REMOTE_DB_POOL_MAX', 10),
                 'waitTimeoutMs' => (int) env('CLUSTER_REMOTE_DB_POOL_WAIT_MS', 3000),
                 'maxIdleTimeSeconds' => (int) env('CLUSTER_REMOTE_DB_POOL_IDLE_SEC', 60),
                 'heartbeatIntervalSeconds' => 30,

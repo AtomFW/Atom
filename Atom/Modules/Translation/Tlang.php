@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Translation;
 
+use Atom\Support\ShortText;
+
 /**
  * Format `.tlang`: `key = text`, one under another or in one line with `||` between them. Both ways can be mixed.
  *
@@ -52,7 +54,7 @@ final class Tlang
                     continue;
                 }
                 if (\preg_match(self::ENTRY, $part, $found) !== 1) {
-                    throw new TranslationException("Wrong entry in {$where}: \"" . \mb_strimwidth(\trim($part), 0, 60, '...') . '". Write key = text.');
+                    throw new TranslationException("Wrong entry in {$where}: \"" . ShortText::of(\trim($part), 60) . '". Write key = text.');
                 }
                 if (isset($texts[$found[2]])) {
                     throw new TranslationException("The key \"{$found[2]}\" is written again in {$where}.");

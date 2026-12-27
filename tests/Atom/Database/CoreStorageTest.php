@@ -8,28 +8,34 @@ use App\Models\User;
 use Atom\AllowedValue\AllowedValues;
 use Atom\Atom;
 use Atom\Cache\MemoryCacheManager;
-use Atom\Component\Task\Driver\DoctrineDriver;
-use Atom\Component\Task\QueueManager;
-use Atom\Cron\CronTaskRecord;
-use Atom\Cron\Store\DatabaseCronStore;
 use Atom\DataBase\Database;
 use Atom\DataBase\DbModel;
+use Atom\DataBase\Schema\MigrationContext;
 use Atom\DataBase\Schema\SchemaBuilder;
+use Atom\DataBase\Schema\ServerColumn;
 use Atom\DataBase\Schema\TableDefinition;
 use Atom\DateTime\DateTime;
 use Atom\HttpFoundation\Request;
-use Atom\Log\LogEvent;
 use Atom\Log\T4LOG;
 use Atom\Modules\AccessGuard\AccessGuard;
-use Atom\Security\ConnectionSaving;
+use Atom\Modules\AtomCluster\ServerRegistry;
+use Atom\Modules\Cron\CronTaskRecord;
+use Atom\Modules\Cron\Store\DatabaseCronStore;
+use Atom\Modules\Queue\Driver\DoctrineDriver;
+use Atom\Modules\Queue\QueueManager;
+use Atom\Modules\Queue\TaskInterface;
+use Atom\Modules\Updater\UpdateCheckpoint;
+use Atom\Modules\Updater\UpdateManager;
+use Atom\Modules\VisitorStats\ConnectionSaving;
+use Atom\Modules\VisitorStats\LogEvent;
 use Atom\Security\SafetyDataStructureVariable;
-use Atom\Security\ServerDataVariable;
+use Atom\Server\ServerIdentity;
 use Atom\Types\Point;
-use Atom\Updater\UpdateCheckpoint;
-use Atom\Updater\UpdateManager;
+use Atom\Uuid\Uuid;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\SimpleCache\CacheInterface;
+use Throwable;
 
 /**
  * Every part of the core that stores data works on the migrated tables of each available database.
@@ -38,10 +44,17 @@ final class CoreStorageTest extends TestCase
 {
     use TestDatabases;
 
+    private const string SERVER = '01a0b0c0-d0e0-7f00-8a10-203040506070';
+
     private ?Atom $previousApp = null;
 
     /** @var array<string, mixed> */
     private array $previousServer = [];
+
+    private static function server(): ServerIdentity
+    {
+        return ServerIdentity::ofProject(\sys_get_temp_dir(), self::SERVER);
+    }
 
     protected function setUp(): void
     {
@@ -84,14 +97,31 @@ final class CoreStorageTest extends TestCase
         self::assertTrue($store->acquireLock('report', 'worker-3', 1031, 30));
 
         $store->markExecuted('report', 2000, 2090, 15, false, \str_repeat('ż', 600));
-        $store->markExecuted('report', 2090, 2180, 15, true);
+        $store->markExecuted('report', 2090, 2180, 15, true, server: self::SERVER);
         $task = $store->getTask('report');
         self::assertNotNull($task);
         self::assertSame([2, 'ok', null, 2180], [$task->runCount, $task->lastStatus, $task->lastError, $task->nextDueAt]);
+        self::assertSame(self::SERVER, $task->lastServer);
+        $store->upsertTask($task);
+        self::assertSame(self::SERVER, $store->getTask('report')?->lastServer);
 
         self::assertTrue($store->deleteTask('report'));
         self::assertFalse($store->deleteTask('report'));
         self::assertNull($store->getTask('report'));
+    }
+
+    #[DataProvider('databases')]
+    public function testTableOfTasksFromAnOlderVersionGetsTheServer(string $driver): void
+    {
+        $db = self::openDatabase($driver);
+        SchemaBuilder::forDatabase($db)->createTable('old_jobs', DatabaseCronStore::describeTable(...));
+        SchemaBuilder::forDatabase($db)->dropColumns('old_jobs', 'last_server_uuid');
+
+        $store = new DatabaseCronStore($db, 'old_jobs', $db->tablePrefix);
+        $store->upsertTask(new CronTaskRecord('old', 'App\\Old::run', 60));
+        $store->markExecuted('old', 1, 2, 3, true, server: self::SERVER);
+
+        self::assertSame(self::SERVER, $store->getTask('old')?->lastServer);
     }
 
     #[DataProvider('databases')]
@@ -169,6 +199,34 @@ final class CoreStorageTest extends TestCase
     }
 
     #[DataProvider('databases')]
+    public function testMessageRemembersTheServersThatAddedAndRanIt(string $driver): void
+    {
+        $failures = [];
+        $manager = new QueueManager(
+            [
+                'drivers' => ['default' => [
+                    'dsn' => 'doctrine://default',
+                    'options' => ['pdo' => self::openDatabase($driver), 'table' => 'with_servers'],
+                ]],
+                'retryPolicy' => ['max_retries' => 1, 'delay_ms' => 0],
+            ],
+            onFailure: static function (Throwable $e) use (&$failures): void {
+                $failures[] = $e->getMessage();
+            },
+        );
+        $server = ServerIdentity::current()->uuid;
+        $id = $manager->dispatch(new class implements TaskInterface {});
+        self::assertSame(['added_by' => $server], $manager->getDriver('default')->getMessage($id)['meta'] ?? null);
+
+        $manager->runWorker('default', ['sleep_ms' => 0, 'limit' => 1]);
+        self::assertSame(['added_by' => $server, 'run_by' => $server], $manager->getDriver('default')->getMessage($id)['meta'] ?? null);
+
+        \usleep(2_000);
+        $manager->runWorker('default', ['sleep_ms' => 0, 'limit' => 1]);
+        self::assertStringContainsString("added by the server {$server}, run by {$server}", $failures[0] ?? '');
+    }
+
+    #[DataProvider('databases')]
     public function testConnectionBehindATrustedProxyIsSavedWithTheAddressOfTheVisitor(string $driver): void
     {
         $db = self::migratedDatabase($driver);
@@ -183,9 +241,9 @@ final class CoreStorageTest extends TestCase
             'GEOIP_LONGITUDE' => '19.46',
             'UNIQUE_ID' => 'visit-1',
         ];
-        new ConnectionSaving($db, new DateTime(), 1);
+        $saving = new ConnectionSaving($db, new DateTime(), $this->createStub(T4LOG::class), self::server());
 
-        $id = ConnectionSaving::add(['name' => 'Firefox'], [], ['isBot' => false]);
+        $id = $saving->add(new Request(), ['name' => 'Firefox'], [], ['isBot' => false]);
         $row = $db->fetchRow('connections', ['id' => $id]);
 
         self::assertNotNull($row);
@@ -193,6 +251,7 @@ final class CoreStorageTest extends TestCase
         self::assertSame(['Łódź', "Agent 'x'; --", 'visit-1'], [$row['city'], $row['user_agent'], $row['unique_id']]);
         self::assertEquals(new Point(51.77, 19.46), Point::fromDatabase($row['coordinates']));
         self::assertSame('Firefox', \json_decode((string) $row['raw_details'], true)['browser']['name']);
+        self::assertSame(self::server()->toBinary(), $row['server_uuid']);
     }
 
     #[DataProvider('databases')]
@@ -201,9 +260,9 @@ final class CoreStorageTest extends TestCase
         $db = self::migratedDatabase($driver);
         $connectionId = (int) $db->insertRow('connections', [
             'ip' => '127.0.0.1', 'isp' => '', 'lang' => 'pl', 'city' => '', 'country' => '', 'user_agent' => '',
-            'coordinates' => new Point(0.0, 0.0), 'region' => 0, 'unique_id' => 'event', 'server_id' => 1,
-        ], ['ip' => 'binary']);
-        $log = new LogEvent($db, $this->createStub(T4LOG::class), new DateTime(), null, false, 7, $connectionId, 1);
+            'coordinates' => new Point(0.0, 0.0), 'region' => 0, 'unique_id' => 'event', 'server_uuid' => self::server()->toBinary(),
+        ], ['ip' => 'binary', 'server_uuid' => 'binary']);
+        $log = new LogEvent($db, $this->createStub(T4LOG::class), new DateTime(), null, false, 7, $connectionId, self::server());
 
         $id = $log->add('user', 28, 34, 40, 'Zmiana hasła', 'admin', 5, ['a' => 1], null, ['ip' => 'x']);
         $row = $db->fetchRow('system_events', ['id' => $id]);
@@ -213,20 +272,20 @@ final class CoreStorageTest extends TestCase
         self::assertSame([5, 7, $connectionId], [(int) $row['entity_id'], (int) $row['actor_id'], (int) $row['ip_address_id']]);
         self::assertSame(['a' => 1], \json_decode((string) $row['new_values'], true));
         self::assertNull($row['old_values']);
+        self::assertSame(self::server()->toBinary(), $row['server_uuid']);
     }
 
     #[DataProvider('databases')]
     public function testServerDataIsFoundByAddressAndUpdated(string $driver): void
     {
         $db = self::migratedDatabase($driver);
-        $servers = new ServerDataVariable($db, $this->createStub(CacheInterface::class), new DateTime());
+        $servers = new ServerRegistry($db, $this->createStub(CacheInterface::class), new DateTime());
 
         self::assertFalse($servers->exists('192.0.2.9'));
         self::assertSame([], $servers->get('192.0.2.9'));
 
-        $own = $db->fetchRow('servers', ['id' => 1]);
-        self::assertNotNull($own);
-        $address = $servers->binaryToIp((string) $own['ip_address']);
+        $address = '192.0.2.10';
+        self::assertSame(self::SERVER, $servers->register(self::server(), $address)['server_uuid']);
         self::assertTrue($servers->exists($address));
 
         $updated = $servers->set($address, ['hostname' => 'node-ż', 'cpu_load' => 1.25]);
@@ -260,8 +319,8 @@ final class CoreStorageTest extends TestCase
         $db = self::migratedDatabase($driver);
         $agent = 'BadBot/1.0';
         $ban = static fn(int $type, string $value, ?string $until): int|string => $db->insertRow('connections_banned', [
-            'entity_type_id' => $type, 'entity_value' => $value, 'source' => 'test', 'server_id' => 1, 'expires_at' => $until,
-        ]);
+            'entity_type_id' => $type, 'entity_value' => $value, 'source' => 'test', 'server_uuid' => self::server()->toBinary(), 'expires_at' => $until,
+        ], ['server_uuid' => 'binary']);
         $ban(1, '203.0.113.5', null);
         $ban(1, '203.0.113.6', '2001-01-01 00:00:00');
         $ban(1, '203.0.113.7', '2101-01-01 00:00:00');
@@ -323,8 +382,8 @@ final class CoreStorageTest extends TestCase
     {
         $db = self::migratedDatabase($driver);
         $db->insertRow('connections_banned', [
-            'entity_type_id' => 4, 'entity_value' => '198.18.0.0/16', 'source' => 'test', 'server_id' => 1,
-        ]);
+            'entity_type_id' => 4, 'entity_value' => '198.18.0.0/16', 'source' => 'test', 'server_uuid' => self::server()->toBinary(),
+        ], ['server_uuid' => 'binary']);
         $rule = static fn(string $type, string $value, string $action): int|string => $db->insertRow('access_guard_rules', [
             'rule_type' => $type, 'rule_value' => $value, 'action' => $action, 'reason' => 'test', 'is_active' => 1,
             'created_at' => '2026-12-26 00:00:00',
@@ -352,6 +411,10 @@ final class CoreStorageTest extends TestCase
         $guard->banIp('192.0.2.77', persistToDb: true);
         self::assertSame('blocked_ip', $reason('192.0.2.77'));
         self::assertSame(1, $db->countRows('access_guard_rules', ['rule_value' => '192.0.2.77', 'is_active' => 1]));
+        self::assertSame(
+            ServerIdentity::current()->toBinary(),
+            $db->fetchValue('access_guard_rules', 'server_uuid', ['rule_value' => '192.0.2.77']),
+        );
         $guard->unbanIp('192.0.2.77');
         self::assertSame($allowed, $reason('192.0.2.77'));
 
@@ -366,8 +429,8 @@ final class CoreStorageTest extends TestCase
     {
         $db = self::migratedDatabase($driver);
         $ban = static fn(string $ip): int|string => $db->insertRow('connections_banned', [
-            'entity_type_id' => 1, 'entity_value' => $ip, 'source' => 'test', 'server_id' => 1, 'user_id' => 1,
-        ]);
+            'entity_type_id' => 1, 'entity_value' => $ip, 'source' => 'test', 'server_uuid' => self::server()->toBinary(), 'user_id' => 1,
+        ], ['server_uuid' => 'binary']);
         $ban('203.0.113.201');
         $ban('203.0.113.202');
         self::assertSame(2, $db->countRows('connections_banned', ['user_id' => 1]));
@@ -377,13 +440,49 @@ final class CoreStorageTest extends TestCase
             'location_id' => 13, 'provider_id' => 120, 'environment_id' => 0, 'main_service_type_id' => 120,
             'server_role_id' => 0, 'type_id' => 1,
         ];
-        $db->updateRows('servers', $wrong, ['id' => 1]);
-        $migration = require \dirname(__DIR__, 3) . '/Atom/DataBase/migrations/at0018_servers_and_bans_of_one_user.schema.php';
+        $id = new ServerRegistry($db, $this->createStub(CacheInterface::class), new DateTime())->register(self::server(), '192.0.2.10')['id'];
+        $db->updateRows('servers', ['id' => 1, ...$wrong], ['id' => $id]);
+        $migration = require \dirname(__DIR__, 3) . '/Atom/Modules/AtomCluster/migration/ac0003_create_servers.schema.php';
         $migration->up(SchemaBuilder::forDatabase($db));
         $migration->up(SchemaBuilder::forDatabase($db));
 
         $server = $db->fetchRow('servers', ['id' => 1]) ?? [];
         self::assertSame([0, 123, 16, 114, 19, 94], \array_map(static fn(string $name): int => (int) $server[$name], \array_keys($wrong)));
+    }
+
+    /**
+     * A database made before the servers had constant UUIDs.
+     */
+    #[DataProvider('databases')]
+    public function testNumbersOfServersBecomeTheirUuids(string $driver): void
+    {
+        $db = self::openDatabase($driver);
+        $context = new MigrationContext(serverAddress: '192.0.2.50', hostname: 'this-one', serverUuid: self::server()->toBinary());
+        $schema = SchemaBuilder::forDatabase($db->withPrefix($db->tablePrefix . 'old_'), $context);
+        $old = $schema->database();
+        (require \dirname(__DIR__, 3) . '/Atom/Modules/AtomCluster/migration/ac0003_create_servers.schema.php')->up($schema);
+        $other = Uuid::v7()->toBinary();
+        foreach ([[1, 'THIS-ONE', '127.0.0.1', \random_bytes(16)], [2, 'other', '192.0.2.51', $other]] as [$id, $name, $ip, $uuid]) {
+            $old->insertRow('servers', [
+                'id' => $id, 'server_uuid' => $uuid, 'hostname' => $name, 'os_name' => 'Linux', 'os_version' => '6',
+                'ip_address' => (string) \inet_pton($ip), 'location_id' => 0,
+            ], ['server_uuid' => 'binary', 'ip_address' => 'binary']);
+        }
+        $schema->createTable('visits', static function (TableDefinition $table): void {
+            $table->id();
+            $table->mediumInteger('server_id')->unsigned();
+            $table->index(['server_id'], 'ix_old_visits_server');
+        });
+        foreach ([1, 2, 9] as $server) {
+            $old->insertRow('visits', ['server_id' => $server]);
+        }
+
+        ServerColumn::replaceServerId($schema, 'visits', 'ix_old_visits_server');
+        ServerColumn::replaceServerId($schema, 'visits', 'ix_old_visits_server');
+
+        self::assertFalse($schema->hasColumn('visits', 'server_id'));
+        self::assertSame([self::server()->toBinary(), $other, null], $old->pluck('visits', 'server_uuid', orderBy: 'id'));
+        self::assertSame(self::server()->toBinary(), $old->fetchValue('servers', 'server_uuid', ['id' => 1]), 'the row of this server');
     }
 
     #[DataProvider('databases')]

@@ -54,8 +54,12 @@ final class ClassFactory
 
             $newClasses = \array_values(\array_diff($after, $before));
             if ($newClasses !== []) {
+                // The file may have loaded other files, such as the parent of its class.
                 /** @var class-string $discovered */
-                $discovered = \array_last($newClasses);
+                $discovered = \array_find(
+                    \array_reverse($newClasses),
+                    static fn(string $class): bool => \realpath((string) new ReflectionClass($class)->getFileName()) === $canonicalPath,
+                ) ?? \array_last($newClasses);
                 $className = $discovered;
             } else {
                 $className = self::extractDeclaredClassFromFile($canonicalPath);

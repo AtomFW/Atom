@@ -132,7 +132,7 @@ final class CoreAsyncLifecycleAndShutdownTest extends TestCase
             'mail' => ['default' => 'smtp', 'choices' => ['smtp' => ['driver' => 'smtp']]],
             'auth' => ['default' => ['provider' => 'user'], 'provider' => ['user' => ['driver' => 'native', 'model' => 'App\\Models\\User']]],
             'filesystem' => ['default' => 'local', 'choices' => ['local' => ['driver' => 'local']]],
-            'modul' => ['enabled' => ['String' => ['on' => true]], 'required' => ['String']],
+            'modul' => ['enabled' => ['NameGenerator' => ['on' => true]], 'required' => ['NameGenerator']],
             'logger' => [
                 'default' => 'log',
                 'choices' => ['log' => ['driver' => 'log', 'path' => $this->sandboxRoot . '/runtime/log/']],

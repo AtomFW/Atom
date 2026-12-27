@@ -4,14 +4,17 @@ declare(strict_types=1);
 
 namespace Atom\DataBase;
 
+use Atom\Async\Async;
 use Atom\DataBase\Schema\SchemaTypes;
 use Atom\DateTime\DateTime;
 use Atom\Filter\TypeCaster;
 use Atom\Types\Point;
+use Closure;
 use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Driver as Drivers;
 use Doctrine\DBAL\Driver\Connection as DriverConnection;
+use Doctrine\DBAL\Driver\Exception as DriverFailure;
 use Doctrine\DBAL\Driver\PDO\Connection as PDOConnection;
 use Doctrine\DBAL\Driver\PDO\MySQL\Driver as MySQLDriver;
 use Doctrine\DBAL\Driver\PDO\OCI\Driver as OCIDriver;
@@ -22,6 +25,7 @@ use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Query\QueryBuilder;
+use Doctrine\DBAL\TransactionIsolationLevel;
 use Doctrine\DBAL\Types\Type;
 use Generator;
 use InvalidArgumentException;
@@ -66,13 +70,51 @@ use function ucwords;
 
 /**
  * Database connection & query builder abstraction extending Doctrine DBAL Connection.
+ *
+ * Under Swoole / OpenSwoole one object serves many coroutines at the same time. Each coroutine then works on its own
+ * connection from `ConnectionPool`, taken on first use and given back when the coroutine ends, so queries and
+ * transactions of different visitors never mix.
  */
 class Database extends Connection
 {
-    public PDO $pdo;
+    /** Handle used now. Under Swoole / OpenSwoole it belongs to the current coroutine, so do not keep it for later. */
+    public PDO $pdo {
+        get => $this->getPdo();
+        set(PDO $pdo) {
+            $this->useHandle($pdo);
+        }
+    }
 
-    /** Handle opened outside Doctrine, which has no data to open it again. */
+    /** Handle opened outside Doctrine. */
     private ?PDO $externalPdo = null;
+
+    /** @var (Closure(): PDO)|null Opens another connection to the same database; null when this is not possible */
+    private ?Closure $opener = null;
+
+    private ?ConnectionPool $pool = null;
+
+    /** @var array<int, self> Connections taken by coroutines, by the number of the coroutine */
+    private array $leases = [];
+
+    /** @var array<int, true> Coroutines that will give their connection back when they end */
+    private array $watched = [];
+
+    /** Connection that a view made by `withPrefix()` works on. */
+    private ?self $base = null;
+
+    /** True for a connection taken from the pool by one coroutine. */
+    private bool $isLease = false;
+
+    /** The connection was lost, so the next query of its coroutine takes another one. */
+    private bool $isSpoiled = false;
+
+    /** The connection works, but its settings were changed, so it is closed instead of going back to the pool. */
+    private bool $isAltered = false;
+
+    /** Queries of this connection read row by row, not finished yet. */
+    private int $openStreams = 0;
+
+    private ?string $driverName = null;
 
     /** @var array<string, mixed> */
     private array $config = [];
@@ -144,11 +186,21 @@ class Database extends Connection
         $options = isset($dbConfig['options']) && is_array($dbConfig['options']) ? $dbConfig['options'] : [];
 
         self::createSqliteDirectory($dbDsn);
-        $this->pdo = new PDO($dbDsn, $username, $password, $options);
-        $this->pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $open = static function (array $changedOptions = []) use ($dbDsn, $username, $password, $options): PDO {
+            $pdo = new PDO($dbDsn, $username, $password, $changedOptions + $options);
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-        parent::__construct(['pdo' => $this->pdo], self::driverFor($this->pdo), $config);
-        $this->externalPdo = $this->pdo;
+            return $pdo;
+        };
+        $pdo = $open();
+
+        // Doctrine would keep the handle in its parameters, so `close()` could not close it.
+        parent::__construct([], self::driverFor($pdo), $config);
+        $this->externalPdo = $pdo;
+        if (!self::isInMemory($dbDsn)) {
+            // PDO would give the same persistent connection to every coroutine.
+            $this->opener = static fn(): PDO => $open([PDO::ATTR_PERSISTENT => false]);
+        }
         $this->connect();
         $this->smartConnection = $this;
 
@@ -190,6 +242,10 @@ class Database extends Connection
         /** @var static $connection */
         $connection = DriverManager::getConnection($params, $dbalConfig);
         $connection->smartConnection = $connection;
+        if (\str_contains($connection->driver::class, '\\PDO\\') && !self::isInMemory($params)) {
+            $connection->config = $config;
+            $connection->opener = $connection->openWithDriver(...);
+        }
 
         return $connection->boot($config);
     }
@@ -309,7 +365,15 @@ class Database extends Connection
             return $this;
         }
 
-        return self::fromExistingPdo($this->getPdo(), $sanitized);
+        SchemaTypes::register();
+        $base = $this->base ?? $this;
+        $view = new static($base->getParams(), $base->driver, new Configuration());
+        $view->base = $base;
+        $view->tablePrefix = $sanitized;
+        $view->config['prefix'] = $sanitized;
+        $view->smartConnection = $view;
+
+        return $view;
     }
 
     public function enableAutoTypeTranslation(bool $enabled = true): static
@@ -488,7 +552,6 @@ class Database extends Connection
         $instance = new static(['pdo' => $pdo], self::driverFor($pdo), new Configuration());
         $instance->tablePrefix = self::sanitizePrefix($prefix);
         $instance->config['prefix'] = $instance->tablePrefix;
-        $instance->pdo = $pdo;
         $instance->externalPdo = $pdo;
         $instance->smartConnection = $instance;
         $instance->connect();
@@ -523,32 +586,309 @@ class Database extends Connection
         };
     }
 
+    /**
+     * @param string|array<string, mixed> $target Address of the database or parameters of Doctrine
+     */
+    private static function isInMemory(#[\SensitiveParameter] string|array $target): bool
+    {
+        if (is_array($target)) {
+            return !empty($target['memory']) || str_starts_with((string) ($target['path'] ?? ''), ':memory:') || isset($target['pdo']);
+        }
+
+        return preg_match('/^sqlite:(?::memory:|$|.*\bmode=memory\b)/', $target) === 1;
+    }
+
+    private function openWithDriver(): PDO
+    {
+        $params = $this->getParams();
+        $params['persistent'] = false;
+        try {
+            $native = $this->driver->connect($params)->getNativeConnection();
+        } catch (DriverFailure $e) {
+            throw $this->convertException($e);
+        }
+
+        return $native instanceof PDO
+            ? $native
+            : throw new RuntimeException('Underlying PDO connection is not available on this Database instance.');
+    }
+
+    private function useHandle(PDO $pdo): void
+    {
+        if ($pdo === $this->externalPdo) {
+            return;
+        }
+
+        $this->base = null;
+        $this->opener = null;
+        $this->pool = null;
+        $this->driverName = null;
+        $this->externalPdo = $pdo;
+        parent::close();
+    }
+
+    /**
+     * Object whose connection and transaction are used now: of the current coroutine, or the only one outside coroutines.
+     *
+     * @param bool $isNeeded When `false`, a coroutine that has no connection yet does not take one
+     */
+    private function active(bool $isNeeded = true): self
+    {
+        $base = $this->base ?? $this;
+        if ($base->opener === null) {
+            return $base;
+        }
+
+        $coroutine = Async::resolveSwooleCoroutineClass();
+        $id = $coroutine !== null ? (int) $coroutine::getCid() : 0;
+        if ($coroutine === null || $id <= 0 || !\method_exists($coroutine, 'defer')) {
+            return $base;
+        }
+
+        $lease = $base->leases[$id] ?? null;
+        if ($lease !== null && !$lease->isSpoiled) {
+            return $lease;
+        }
+        if (!$isNeeded) {
+            return $lease ?? $base;
+        }
+
+        return $base->lease($coroutine, $id);
+    }
+
+    private function lease(string $coroutine, int $id): self
+    {
+        $this->endLease($id);
+        $this->pool ??= ConnectionPool::fromConfig(
+            $this->opener ?? throw new RuntimeException('This database cannot be opened again.'),
+            is_array($this->config['pool'] ?? null) ? $this->config['pool'] : [],
+        );
+
+        $lease = self::fromExistingPdo($this->pool->take(), $this->tablePrefix);
+        $lease->isLease = true;
+        $this->leases[$id] = $lease;
+
+        if (!isset($this->watched[$id])) {
+            $this->watched[$id] = true;
+            $coroutine::defer(function () use ($id): void {
+                unset($this->watched[$id]);
+                $this->endLease($id);
+            });
+        }
+
+        return $lease;
+    }
+
+    private function endLease(int $id): void
+    {
+        $lease = $this->leases[$id] ?? null;
+        if ($lease === null || $lease->externalPdo === null) {
+            return;
+        }
+
+        unset($this->leases[$id]);
+        $pdo = $lease->externalPdo;
+        $isUsable = !$lease->isSpoiled && !$lease->isAltered;
+        if ($isUsable) {
+            try {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+            } catch (\Throwable) {
+                $isUsable = false;
+            }
+        }
+
+        $isUsable ? $this->pool?->give($pdo) : $this->pool?->drop(wasLost: $lease->isSpoiled);
+    }
+
+    /**
+     * Gives the connection of the current coroutine back before a long wait, so others can use it. The next query takes
+     * a connection again. Does nothing during a transaction, while rows are read one by one, and outside coroutines.
+     *
+     * @param bool $isAbandoned The work was interrupted by an exception, so an open transaction is rolled back
+     */
+    public function releaseConnection(bool $isAbandoned = false): void
+    {
+        $active = $this->active(false);
+        if (!$active->isLease) {
+            return;
+        }
+        if (!$isAbandoned && ($active->openStreams > 0 || $active->externalPdo?->inTransaction() === true)) {
+            return;
+        }
+
+        $base = $this->base ?? $this;
+        $id = \array_search($active, $base->leases, true);
+        if (is_int($id)) {
+            $base->endLease($id);
+        }
+    }
+
+    /**
+     * State of the connections used by coroutines, or `null` when no coroutine has used the database yet.
+     *
+     * @return array{open: int, free: int, waiting: int, max: int}|null
+     */
+    public function poolState(): ?array
+    {
+        return ($this->base ?? $this)->pool?->state();
+    }
+
     #[\Override]
     protected function connect(): DriverConnection
     {
-        if ($this->_conn === null && $this->externalPdo !== null) {
-            $this->_conn = new PDOConnection($this->externalPdo);
+        $active = $this->active();
+        if ($active !== $this) {
+            return $active->connect();
+        }
+
+        if ($this->_conn === null) {
+            $this->externalPdo ??= $this->isLease || $this->opener === null ? null : ($this->opener)();
+            if ($this->externalPdo !== null) {
+                $this->_conn = new PDOConnection($this->externalPdo);
+            }
         }
 
         return parent::connect();
     }
 
     /**
+     * Closes the connection. The next query opens a new one, except for a database that lives only in memory.
+     */
+    #[\Override]
+    public function close(): void
+    {
+        $active = $this->active(false);
+        if ($active !== $this) {
+            $active->close();
+            return;
+        }
+
+        parent::close();
+        if ($this->isLease) {
+            $this->isSpoiled = true;
+        } elseif ($this->opener !== null) {
+            $this->externalPdo = null;
+        }
+    }
+
+    #[\Override]
+    public function isConnected(): bool
+    {
+        $active = $this->active(false);
+
+        return $active === $this ? parent::isConnected() : $active->isConnected();
+    }
+
+    #[\Override]
+    public function beginTransaction(): void
+    {
+        $active = $this->active();
+        $active === $this ? parent::beginTransaction() : $active->beginTransaction();
+    }
+
+    #[\Override]
+    public function commit(): void
+    {
+        $active = $this->active(false);
+        $active === $this ? parent::commit() : $active->commit();
+    }
+
+    #[\Override]
+    public function rollBack(): void
+    {
+        $active = $this->active(false);
+        $active === $this ? parent::rollBack() : $active->rollBack();
+    }
+
+    #[\Override]
+    public function isTransactionActive(): bool
+    {
+        $active = $this->active(false);
+
+        return $active === $this ? parent::isTransactionActive() : $active->isTransactionActive();
+    }
+
+    #[\Override]
+    public function getTransactionNestingLevel(): int
+    {
+        $active = $this->active(false);
+
+        return $active === $this ? parent::getTransactionNestingLevel() : $active->getTransactionNestingLevel();
+    }
+
+    #[\Override]
+    public function setRollbackOnly(): void
+    {
+        $active = $this->active(false);
+        $active === $this ? parent::setRollbackOnly() : $active->setRollbackOnly();
+    }
+
+    #[\Override]
+    public function isRollbackOnly(): bool
+    {
+        $active = $this->active(false);
+
+        return $active === $this ? parent::isRollbackOnly() : $active->isRollbackOnly();
+    }
+
+    #[\Override]
+    public function isAutoCommit(): bool
+    {
+        $active = $this->active(false);
+
+        return $active === $this ? parent::isAutoCommit() : $active->isAutoCommit();
+    }
+
+    #[\Override]
+    public function setAutoCommit(bool $autoCommit): void
+    {
+        $active = $this->active();
+        $active === $this ? parent::setAutoCommit($autoCommit) : $active->setAutoCommit($autoCommit);
+    }
+
+    #[\Override]
+    public function getTransactionIsolation(): TransactionIsolationLevel
+    {
+        $active = $this->active();
+
+        return $active === $this ? parent::getTransactionIsolation() : $active->getTransactionIsolation();
+    }
+
+    #[\Override]
+    public function setTransactionIsolation(TransactionIsolationLevel $level): void
+    {
+        $active = $this->active();
+        if ($active !== $this) {
+            $active->setTransactionIsolation($level);
+            return;
+        }
+
+        parent::setTransactionIsolation($level);
+        $this->isAltered = $this->isLease;
+    }
+
+    /**
      * Returns the underlying PDO handle regardless of whether `Database` was booted via DSN, PDO, or DBAL config.
+     *
+     * Under Swoole / OpenSwoole the handle belongs to the current coroutine, so do not keep it for later.
      */
     public function getPdo(): PDO
     {
-        if (isset($this->pdo)) {
-            return $this->pdo;
+        $active = $this->active();
+        if ($active !== $this) {
+            return $active->getPdo();
+        }
+        if ($this->externalPdo !== null) {
+            return $this->externalPdo;
         }
 
-        $native = $this->activeDbal()->getNativeConnection();
-        if ($native instanceof PDO) {
-            $this->pdo = $native;
-            return $native;
-        }
+        $native = $this->getNativeConnection();
 
-        throw new RuntimeException('Underlying PDO connection is not available on this Database instance.');
+        return $native instanceof PDO
+            ? $native
+            : throw new RuntimeException('Underlying PDO connection is not available on this Database instance.');
     }
 
     /**
@@ -556,17 +896,19 @@ class Database extends Connection
      */
     public function driverName(): string
     {
-        if (isset($this->pdo)) {
-            return strtolower((string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME));
-        }
+        $base = $this->base ?? $this;
 
-        $native = $this->activeDbal()->getNativeConnection();
+        return $base->driverName ??= $base->findDriverName();
+    }
+
+    private function findDriverName(): string
+    {
+        $native = $this->externalPdo ?? $this->getNativeConnection();
         if ($native instanceof PDO) {
-            $this->pdo = $native;
             return strtolower((string) $native->getAttribute(PDO::ATTR_DRIVER_NAME));
         }
 
-        $platformClass = strtolower($this->activeDbal()->getDatabasePlatform()::class);
+        $platformClass = strtolower($this->getDatabasePlatform()::class);
         return match (true) {
             \str_contains($platformClass, 'sqlite') => 'sqlite',
             \str_contains($platformClass, 'postgres'), \str_contains($platformClass, 'pgsql') => 'pgsql',
@@ -676,6 +1018,8 @@ class Database extends Connection
     {
         $returnsStreams = $this->returnsStreams();
         $result = $this->activeDbal()->executeQuery($sql, $params, $types);
+        $connection = $this->active();
+        $connection->openStreams++;
 
         try {
             $index = 0;
@@ -684,6 +1028,7 @@ class Database extends Connection
                 $index++;
             }
         } finally {
+            $connection->openStreams--;
             $result->free();
         }
     }

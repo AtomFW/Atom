@@ -19,7 +19,8 @@
     <exclude-pattern>public/*</exclude-pattern>
     <exclude-pattern>resources/*</exclude-pattern>
     <exclude-pattern>*/config/*</exclude-pattern>
-    <exclude-pattern>*/Lib/*</exclude-pattern>
+    <exclude-pattern>Atom/Modules/Dom/Tdom/*</exclude-pattern>
+    <exclude-pattern>Atom/Modules/VisitorStats/Is_bot/*</exclude-pattern>
     <exclude-pattern>doctum.config.php</exclude-pattern>
     <arg name="colors"/>  
     <arg value="p"/>

@@ -4,21 +4,34 @@ declare(strict_types=1);
 
 namespace Atom\Cache;
 
+use Atom\Async\Async;
+use Atom\Async\Semaphore;
 use Atom\Cache\Contract\RedisAdapterInterface;
-use Io\Poll\Context as PollContext;
-use Io\Poll\Event as PollEvent;
 use Override;
 use SensitiveParameter;
-use StreamPollHandle;
 use Throwable;
 use Time\Duration;
 
 /**
  * Ultra-lightweight Redis adapter supporting BOTH native `ext-redis` (`\Redis`) when installed
- * AND a pure PHP 8.6 non-blocking RESP2 TCP socket client powered by `\Io\Poll\Context` + `\Time\Duration`.
+ * AND a pure PHP RESP2 TCP socket client with time limits.
+ *
+ * The socket waits by itself, because Swoole / OpenSwoole can then serve other coroutines in the meantime; its sockets
+ * do not work with `\Io\Poll\Context`.
  */
 final class RespRedisAdapter implements RedisAdapterInterface
 {
+    /** Connections used at the same time in one worker, because the number of open files is limited */
+    private const int MAX_CONNECTIONS = 64;
+    private const int WAIT_SECONDS = 15;
+
+    private const string ERROR_REPLY = 'Redis error: ';
+
+    /** Commands that must not be sent again when it is not known whether Redis has done them */
+    private const array ONCE = ['INCR', 'RPUSH', 'LPOP', 'GETDEL', 'PUBLISH'];
+
+    private static ?Semaphore $turns = null;
+
     private string $host;
     private int $port;
     private ?string $username;
@@ -28,6 +41,9 @@ final class RespRedisAdapter implements RedisAdapterInterface
     private Duration $connectTimeout;
     private Duration $ioTimeout;
     private bool $enabled;
+
+    /** Everything that makes two connections different, without a readable password */
+    private string $server;
 
     /**
      * @param array<string, mixed> $config
@@ -47,6 +63,7 @@ final class RespRedisAdapter implements RedisAdapterInterface
             : null;
         $this->database = \clamp((int) ($config['database'] ?? 0), 0, 64);
         $this->prefix = (string) ($config['prefix'] ?? 'atom:');
+        $this->server = \hash('sha256', \implode("\0", [$this->host, $this->port, $this->username, $this->password, $this->database]));
         // `config/cache.php` gives these times in seconds, the other files in milliseconds.
         $connectMs = \clamp((int) ($config['timeoutMs'] ?? 1000 * (float) ($config['timeout'] ?? 0.4)), 25, 30_000);
         $readMs = \clamp((int) ($config['readTimeoutMs'] ?? (isset($config['readTimeout']) ? 1000 * (float) $config['readTimeout'] : $connectMs)), 25, 30_000);
@@ -281,8 +298,7 @@ final class RespRedisAdapter implements RedisAdapterInterface
     }
 
     /**
-     * Executes a single RESP2 command over a non-blocking TCP stream multiplexed with PHP 8.6 `\Io\Poll\Context`,
-     * guaranteeing deterministic socket closure in `finally`.
+     * Executes a single RESP2 command over a TCP stream.
      *
      * @param list<string> $args
      */
@@ -292,6 +308,59 @@ final class RespRedisAdapter implements RedisAdapterInterface
             throw new \RuntimeException('Redis adapter is disabled.');
         }
 
+        if (!Async::isInSwooleCoroutine()) {
+            return $this->sendCommand($args);
+        }
+
+        self::$turns ??= new Semaphore(self::MAX_CONNECTIONS);
+
+        return self::$turns->run(fn(): mixed => $this->sendCommand($args), Duration::fromSeconds(self::WAIT_SECONDS));
+    }
+
+    /**
+     * @param list<string> $args
+     */
+    private function sendCommand(array $args): mixed
+    {
+        $used = RespConnections::take($this->server);
+        if ($used !== null) {
+            try {
+                return $this->sendOver($used, $args);
+            } catch (\RuntimeException $e) {
+                // Redis may have been restarted since the last command. An answer with an error is not a broken connection.
+                if (\in_array($args[0], self::ONCE, true) || \in_array('NX', $args, true) || \str_starts_with($e->getMessage(), self::ERROR_REPLY)) {
+                    throw $e;
+                }
+            }
+        }
+
+        return $this->sendOver($this->connect(), $args);
+    }
+
+    /**
+     * @param resource $socket
+     * @param list<string> $args
+     */
+    private function sendOver(mixed $socket, array $args): mixed
+    {
+        $isReusable = false;
+        try {
+            \stream_set_timeout($socket, $this->ioTimeout->seconds, \intdiv($this->ioTimeout->nanoseconds, 1000));
+            $reply = $this->sendAndReadResp($socket, $args);
+            $isReusable = true;
+
+            return $reply;
+        } finally {
+            // After a failure an answer may still come and would be taken for the answer to the next command.
+            $isReusable ? RespConnections::giveBack($this->server, $socket) : \fclose($socket);
+        }
+    }
+
+    /**
+     * @return resource
+     */
+    private function connect(): mixed
+    {
         $timeoutFloat = $this->connectTimeout->seconds + ($this->connectTimeout->nanoseconds / 1_000_000_000);
         $errNo = 0;
         $errStr = '';
@@ -314,7 +383,8 @@ final class RespRedisAdapter implements RedisAdapterInterface
         }
 
         try {
-            \stream_set_blocking($socket, false);
+            \stream_set_blocking($socket, true);
+            \stream_set_timeout($socket, $this->ioTimeout->seconds, \intdiv($this->ioTimeout->nanoseconds, 1000));
 
             if ($this->password !== null) {
                 $authArgs = $this->username !== null
@@ -326,11 +396,13 @@ final class RespRedisAdapter implements RedisAdapterInterface
             if ($this->database > 0) {
                 $this->sendAndReadResp($socket, ['SELECT', (string) $this->database]);
             }
-
-            return $this->sendAndReadResp($socket, $args);
-        } finally {
+        } catch (\RuntimeException $e) {
             \fclose($socket);
+
+            throw $e;
         }
+
+        return $socket;
     }
 
     /**
@@ -344,40 +416,25 @@ final class RespRedisAdapter implements RedisAdapterInterface
             $frame .= '$' . \strlen($arg) . "\r\n" . $arg . "\r\n";
         }
 
-        $poll = new PollContext();
-        $handle = new StreamPollHandle($socket);
-        $watcher = $poll->add($handle, [PollEvent::Write]);
-
-        try {
-            $written = 0;
-            $total = \strlen($frame);
-            while ($written < $total) {
-                $ready = $poll->wait($this->ioTimeout, 1);
-                if ($ready === []) {
-                    throw new \RuntimeException('Redis write timed out.');
-                }
-                $chunk = \fwrite($socket, \substr($frame, $written));
-                if ($chunk === false || $chunk === 0) {
-                    throw new \RuntimeException('Redis socket write failed.');
-                }
-                $written += $chunk;
+        $written = 0;
+        $total = \strlen($frame);
+        while ($written < $total) {
+            $chunk = \fwrite($socket, \substr($frame, $written));
+            if ($chunk === false || $chunk === 0) {
+                throw new \RuntimeException('Redis socket write failed.');
             }
-
-            $watcher->modifyEvents([PollEvent::Read]);
-            return $this->readRespValue($socket, $poll);
-        } finally {
-            if ($watcher->isActive()) {
-                $watcher->remove();
-            }
+            $written += $chunk;
         }
+
+        return $this->readRespValue($socket);
     }
 
     /**
      * @param resource $socket
      */
-    private function readRespValue(mixed $socket, PollContext $poll): mixed
+    private function readRespValue(mixed $socket): mixed
     {
-        $line = $this->readLineWithPoll($socket, $poll);
+        $line = $this->readLine($socket);
         if ($line === '') {
             throw new \RuntimeException('Empty RESP reply from Redis.');
         }
@@ -387,10 +444,10 @@ final class RespRedisAdapter implements RedisAdapterInterface
 
         return match ($prefix) {
             '+' => $payload,
-            '-' => throw new \RuntimeException('Redis error: ' . $payload),
+            '-' => throw new \RuntimeException(self::ERROR_REPLY . $payload),
             ':' => (int) $payload,
-            '$' => $this->readBulkString($socket, $poll, (int) $payload),
-            '*' => $this->readArrayReply($socket, $poll, (int) $payload),
+            '$' => $this->readBulkString($socket, (int) $payload),
+            '*' => $this->readArrayReply($socket, (int) $payload),
             default => $line,
         };
     }
@@ -398,7 +455,7 @@ final class RespRedisAdapter implements RedisAdapterInterface
     /**
      * @param resource $socket
      */
-    private function readBulkString(mixed $socket, PollContext $poll, int $length): ?string
+    private function readBulkString(mixed $socket, int $length): ?string
     {
         if ($length < 0) {
             return null;
@@ -408,15 +465,8 @@ final class RespRedisAdapter implements RedisAdapterInterface
         $buffer = '';
         while (\strlen($buffer) < $remaining) {
             $chunk = \fread($socket, $remaining - \strlen($buffer));
-            if ($chunk === false) {
-                throw new \RuntimeException('Failed reading RESP bulk payload.');
-            }
-            if ($chunk === '') {
-                $ready = $poll->wait($this->ioTimeout, 1);
-                if ($ready === []) {
-                    throw new \RuntimeException('Timed out reading RESP bulk payload.');
-                }
-                continue;
+            if ($chunk === false || $chunk === '') {
+                throw new \RuntimeException('Redis closed the connection or timed out while sending a value.');
             }
             $buffer .= $chunk;
         }
@@ -428,7 +478,7 @@ final class RespRedisAdapter implements RedisAdapterInterface
      * @param resource $socket
      * @return list<mixed>|null
      */
-    private function readArrayReply(mixed $socket, PollContext $poll, int $count): ?array
+    private function readArrayReply(mixed $socket, int $count): ?array
     {
         if ($count < 0) {
             return null;
@@ -436,7 +486,7 @@ final class RespRedisAdapter implements RedisAdapterInterface
 
         $items = [];
         for ($i = 0; $i < $count; $i++) {
-            $items[] = $this->readRespValue($socket, $poll);
+            $items[] = $this->readRespValue($socket);
         }
 
         return $items;
@@ -445,17 +495,13 @@ final class RespRedisAdapter implements RedisAdapterInterface
     /**
      * @param resource $socket
      */
-    private function readLineWithPoll(mixed $socket, PollContext $poll): string
+    private function readLine(mixed $socket): string
     {
         $line = '';
         while (!\str_ends_with($line, "\r\n")) {
             $part = \fgets($socket, 4096);
             if ($part === false || $part === '') {
-                $ready = $poll->wait($this->ioTimeout, 1);
-                if ($ready === []) {
-                    throw new \RuntimeException('Redis read timed out.');
-                }
-                continue;
+                throw new \RuntimeException('Redis closed the connection or timed out.');
             }
             $line .= $part;
         }

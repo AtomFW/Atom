@@ -11,11 +11,11 @@ use Atom\DataBase\Database;
 use Atom\Exception\ForbiddenException;
 use Atom\Exception\UnauthorizedException;
 use Atom\Modules\Contract\AtomModuleInterface;
-use Atom\Modules\UserAuth\UserModel;
 use Atom\Permission\ConfigPermissionSource;
 use Atom\Permission\RoleBook;
 use Atom\Security\SafetyDataStructureVariable;
 use Atom\Terminal\Terminal;
+use Atom\User\UserModel;
 use LogicException;
 use Override;
 

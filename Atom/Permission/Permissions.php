@@ -7,7 +7,7 @@ namespace Atom\Permission;
 use Atom\AllowedValue\AllowedList;
 use Atom\Atom;
 use Atom\Exception\ForbiddenException;
-use Atom\Modules\UserAuth\UserModel;
+use Atom\User\UserModel;
 use Closure;
 use LogicException;
 use WeakMap;

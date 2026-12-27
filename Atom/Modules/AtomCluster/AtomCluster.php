@@ -14,6 +14,7 @@ use Atom\Modules\AtomExchange\ExchangeCipher;
 use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Support\DataRegistry;
 use Atom\Terminal\Terminal;
+use Doctrine\DBAL\Exception\TableNotFoundException;
 use Override;
 use Random\Engine\Secure;
 use Random\Randomizer;
@@ -29,6 +30,7 @@ use Time\Duration;
  * - Continuous real-time synchronization of node telemetry AND custom developer state/events
  * - Redis-first ultra-fast mode: when Redis is enabled & online, 100% of cluster sync and traffic routes via Redis
  * - End-to-end AEAD encryption (`XChaCha20-Poly1305`) for all Redis & direct cluster traffic
+ * - The table `servers` with a row for every server, found by its constant UUID (`$cluster->servers()`)
  * - Unified remote cluster SQL `Database` interface (`$cluster->database()`)
  * - Cryptographically enforced `ClusterSupervisor` (only Supervisor updates config) + automatic `backup_supervisor` failover
  */
@@ -91,6 +93,8 @@ final class AtomCluster implements AtomModuleInterface
     private mixed $peerTrafficExecutor = null;
 
     private int $activeInflightRequests = 0;
+
+    private ?ServerRegistry $servers = null;
 
     /**
      * @param array<string, mixed> $options
@@ -257,11 +261,102 @@ final class AtomCluster implements AtomModuleInterface
     public function boot(Atom $app): void
     {
         $clusterCfg = $app->config->get('cluster');
-        if (!\is_array($clusterCfg) || empty($clusterCfg['on'])) {
+        if (!\is_array($clusterCfg)) {
             return;
         }
 
-        self::assertKeysConfigured($clusterCfg);
+        $isClusterOn = Atom::resolveFlag($clusterCfg['on'] ?? false);
+        if ($isClusterOn) {
+            $this->joinCluster($app, $clusterCfg);
+        }
+
+        // After joining, because the cluster may have its own database, common for all servers.
+        $servers = \is_array($clusterCfg['servers'] ?? null) ? $clusterCfg['servers'] : [];
+        if (Atom::resolveFlag($servers['on'] ?? $isClusterOn) && $app->db !== null && $app->isDatabaseEnabled()) {
+            $this->useServersTable($app, $app->db, Atom::resolveFlag($servers['autoRegister'] ?? true));
+        }
+    }
+
+    /**
+     * The table `servers`. Null when this server does not use it (`servers.on` in `config/cluster.php`) or works without
+     * a database.
+     */
+    public function servers(): ?ServerRegistry
+    {
+        return $this->servers;
+    }
+
+    /**
+     * Finds the row of this server or adds it, and then keeps it marked as active.
+     */
+    private function useServersTable(Atom $app, Database $database, bool $mayRegister): void
+    {
+        $servers = new ServerRegistry($database, $app->getCache(), $app->datetime);
+        $address = self::addressOf($app);
+
+        try {
+            if ($servers->checkIn($app->server, $address) === []) {
+                $this->addMissingServer($app, $servers, $address, $mayRegister);
+            }
+        } catch (TableNotFoundException $e) {
+            $message = 'The database has no table `servers` yet. Create it with: php atom.php migrate';
+            $app->log->critical($message);
+            throw new RuntimeException($message, 0, $e);
+        }
+        $this->servers = $servers;
+
+        $app->on(Atom::EVENT_AFTER_REQUEST, static function () use ($app, $servers): void {
+            $address = self::addressOf($app);
+            $checkIn = static function () use ($app, $servers, $address): void {
+                try {
+                    $servers->checkIn($app->server, $address);
+                } catch (Throwable $e) {
+                    // The page is ready, so the visitor should get it.
+                    $app->log->error('The server cannot be marked as active: ' . $e->getMessage(), ['exception' => $e]);
+                }
+            };
+            if ($app->runtime->canReturnResponseAndContinue()) {
+                $app->afterResponse($checkIn, name: 'cluster.check_in');
+            } else {
+                $checkIn();
+            }
+        });
+    }
+
+    private function addMissingServer(Atom $app, ServerRegistry $servers, string $address, bool $mayRegister): void
+    {
+        $context = ['uuid' => $app->server->uuid, 'hostname' => $app->server->hostname, 'ip' => $address];
+        if (!$mayRegister) {
+            $app->log->critical(
+                'This server is not in the table `servers`, so the application stops. Add it to the table, set '
+                . 'CLUSTER_SERVERS_AUTO_REGISTER=true to let servers add themselves, or CLUSTER_SERVERS_TABLE=false to work without this table.',
+                $context,
+            );
+            throw new RuntimeException('No data about the server.');
+        }
+
+        $row = $servers->register($app->server, $address);
+        $app->log->notice('This server was missing in the table `servers` and has been added.', [...$context, 'id' => $row['id'] ?? null]);
+    }
+
+    private static function addressOf(Atom $app): string
+    {
+        $address = (string) ($app->request->getServerParams()['SERVER_ADDR'] ?? '');
+
+        return \filter_var($address, \FILTER_VALIDATE_IP) !== false ? $address : '127.0.0.1';
+    }
+
+    /**
+     * @param array<string, mixed> $clusterCfg
+     */
+    private function joinCluster(Atom $app, #[SensitiveParameter] array $clusterCfg): void
+    {
+        try {
+            self::assertKeysConfigured($clusterCfg);
+        } catch (RuntimeException $e) {
+            $app->log->critical($e->getMessage());
+            throw $e;
+        }
 
         // Re-initialize from full `config/cluster.php` when booted inside Atom kernel
         $reconfigured = new self($clusterCfg, $this->redisAdapter);

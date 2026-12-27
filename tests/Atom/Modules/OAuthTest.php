@@ -6,14 +6,14 @@ namespace Tests\Atom\Modules;
 
 use Atom\Atom;
 use Atom\Cache\InMemoryRedisAdapter;
+use Atom\HttpFoundation\Request;
 use Atom\Log\T4LOG;
 use Atom\Modules\ModuleMigrationRunner;
-use Atom\HttpFoundation\Request;
 use Atom\Modules\OAuth\OAuth;
 use Atom\Modules\OAuth\OAuthPkce;
-use Atom\Modules\UserAuth\Account;
-use Atom\Modules\UserAuth\UserModel;
 use Atom\Session\Session;
+use Atom\User\Account;
+use Atom\User\UserModel;
 use PDO;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;

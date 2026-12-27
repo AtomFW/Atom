@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\AtomExchange;
 
 use Atom\Security\ReplayGuard;
+use Closure;
 use Generator;
 use InvalidArgumentException;
 use Random\Engine\Secure;
@@ -28,9 +29,15 @@ final class ExchangeCipher
     private const int FLAG_SODIUM = 0x04;
     private const int FLAG_SIGNED = 0x08;
 
-    private string $derivedKey;
-    private string $macKey;
-    private string $tokenKey;
+    /** @var non-empty-list<array{aead: string, mac: string, token: string}> The current keys, then others that are still accepted */
+    private array $keys;
+
+    /** @var (Closure(): list<string>)|null */
+    private ?Closure $secrets = null;
+
+    /** @var list<string> */
+    private array $knownSecrets = [];
+
     private string $keyId;
     private bool $encryptEnabled;
     private bool $compressEnabled;
@@ -79,9 +86,7 @@ final class ExchangeCipher
 
         $seed = $sharedSecret !== '' ? $sharedSecret : 'atom-unencrypted-frame-key';
         $this->keyId = $keyId !== '' ? $keyId : 'atmx-k1';
-        $this->derivedKey = \hash_hkdf('sha256', $seed, 32, 'atom-exchange-aead|' . $this->keyId);
-        $this->macKey = \hash_hkdf('sha256', $seed, 32, 'atom-exchange-mac|' . $this->keyId);
-        $this->tokenKey = \hash_hkdf('sha256', $seed, 32, 'atom-exchange-token|' . $this->keyId);
+        $this->keys = [$this->deriveKeys($seed)];
         $this->encryptEnabled = $encryptEnabled;
         $this->compressEnabled = $compressEnabled;
         $this->compressionCodec = self::normalizeCodec($compressionCodec);
@@ -98,6 +103,44 @@ final class ExchangeCipher
         if (\trim($signingSecretKeyHex) !== '') {
             $this->setSigningSecretKey($signingSecretKeyHex);
         }
+    }
+
+    /**
+     * Takes the shared secret from this function every time, so it may change while the process works.
+     *
+     * @param Closure(): list<string> $secrets The current secret, then others that are still accepted
+     */
+    public function useSecrets(Closure $secrets): self
+    {
+        $this->secrets = $secrets;
+
+        return $this;
+    }
+
+    /**
+     * @return non-empty-list<array{aead: string, mac: string, token: string}>
+     */
+    private function keys(): array
+    {
+        $secrets = $this->secrets !== null ? ($this->secrets)() : [];
+        if ($secrets !== [] && $secrets !== $this->knownSecrets) {
+            $this->keys = \array_map($this->deriveKeys(...), $secrets);
+            $this->knownSecrets = $secrets;
+        }
+
+        return $this->keys;
+    }
+
+    /**
+     * @return array{aead: string, mac: string, token: string}
+     */
+    private function deriveKeys(#[SensitiveParameter] string $secret): array
+    {
+        return [
+            'aead' => \hash_hkdf('sha256', $secret, 32, 'atom-exchange-aead|' . $this->keyId),
+            'mac' => \hash_hkdf('sha256', $secret, 32, 'atom-exchange-mac|' . $this->keyId),
+            'token' => \hash_hkdf('sha256', $secret, 32, 'atom-exchange-token|' . $this->keyId),
+        ];
     }
 
     /**
@@ -462,12 +505,12 @@ final class ExchangeCipher
             if ($useSodium) {
                 $nonce = $this->randomizer->getBytes(\SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);
                 $aad = self::MAGIC . '|' . $headerMeta;
-                $cipherText = \sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($body, $aad, $nonce, $this->derivedKey);
+                $cipherText = \sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($body, $aad, $nonce, $this->keys()[0]['aead']);
             } else {
                 $nonce = $this->randomizer->getBytes(12);
                 $tag = '';
                 $aad = self::MAGIC . '|' . $headerMeta;
-                $encrypted = \openssl_encrypt($body, 'aes-256-gcm', $this->derivedKey, \OPENSSL_RAW_DATA, $nonce, $tag, $aad, 16);
+                $encrypted = \openssl_encrypt($body, 'aes-256-gcm', $this->keys()[0]['aead'], \OPENSSL_RAW_DATA, $nonce, $tag, $aad, 16);
                 if ($encrypted === false) {
                     throw new RuntimeException('OpenSSL AES-256-GCM frame encryption failed.');
                 }
@@ -475,7 +518,7 @@ final class ExchangeCipher
             }
         } else {
             $nonce = $this->randomizer->getBytes(16);
-            $mac = \hash_hmac('sha256', self::MAGIC . '|' . $headerMeta . '|' . $nonce . '|' . $body, $this->macKey, true);
+            $mac = \hash_hmac('sha256', self::MAGIC . '|' . $headerMeta . '|' . $nonce . '|' . $body, $this->keys()[0]['mac'], true);
             $cipherText = $mac . $body;
         }
 
@@ -554,7 +597,7 @@ final class ExchangeCipher
         if ($isEncrypted) {
             $aad = self::MAGIC . '|' . $headerMeta;
             if (($flags & self::FLAG_SODIUM) !== 0) {
-                $plain = \sodium_crypto_aead_xchacha20poly1305_ietf_decrypt($cipherText, $aad, $nonce, $this->derivedKey);
+                $plain = $this->firstOpened(static fn(array $keys): string|false => \sodium_crypto_aead_xchacha20poly1305_ietf_decrypt($cipherText, $aad, $nonce, $keys['aead']));
                 if ($plain === false) {
                     throw new RuntimeException('AtomExchange AEAD authentication failed.');
                 }
@@ -564,7 +607,7 @@ final class ExchangeCipher
                 }
                 $tag = \substr($cipherText, -16);
                 $encBody = \substr($cipherText, 0, -16);
-                $plain = \openssl_decrypt($encBody, 'aes-256-gcm', $this->derivedKey, \OPENSSL_RAW_DATA, $nonce, $tag, $aad);
+                $plain = $this->firstOpened(static fn(array $keys): string|false => \openssl_decrypt($encBody, 'aes-256-gcm', $keys['aead'], \OPENSSL_RAW_DATA, $nonce, $tag, $aad));
                 if ($plain === false) {
                     throw new RuntimeException('AtomExchange AES-GCM authentication failed.');
                 }
@@ -575,8 +618,8 @@ final class ExchangeCipher
             }
             $providedMac = \substr($cipherText, 0, 32);
             $plain = \substr($cipherText, 32);
-            $expectedMac = \hash_hmac('sha256', self::MAGIC . '|' . $headerMeta . '|' . $nonce . '|' . $plain, $this->macKey, true);
-            if (!\hash_equals($expectedMac, $providedMac)) {
+            $signed = self::MAGIC . '|' . $headerMeta . '|' . $nonce . '|' . $plain;
+            if (!\array_any($this->keys(), static fn(array $keys): bool => \hash_equals(\hash_hmac('sha256', $signed, $keys['mac'], true), $providedMac))) {
                 throw new RuntimeException('AtomExchange frame HMAC verification failed.');
             }
         }
@@ -723,7 +766,7 @@ final class ExchangeCipher
         ];
 
         $body = \rtrim(\strtr(\base64_encode(\json_encode($claims, \JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
-        $mac = \rtrim(\strtr(\base64_encode(\hash_hmac('sha256', 'ATMXTOK1.' . $body, $this->tokenKey, true)), '+/', '-_'), '=');
+        $mac = \rtrim(\strtr(\base64_encode(\hash_hmac('sha256', 'ATMXTOK1.' . $body, $this->keys()[0]['token'], true)), '+/', '-_'), '=');
 
         return 'ATMXTOK1.' . $body . '.' . $mac;
     }
@@ -744,8 +787,11 @@ final class ExchangeCipher
             throw new RuntimeException('Invalid AtomExchange authorization token format.');
         }
 
-        $expectedMac = \rtrim(\strtr(\base64_encode(\hash_hmac('sha256', 'ATMXTOK1.' . $parts[1], $this->tokenKey, true)), '+/', '-_'), '=');
-        if (!\hash_equals($expectedMac, $parts[2])) {
+        $isSigned = \array_any($this->keys(), static fn(array $keys): bool => \hash_equals(
+            \rtrim(\strtr(\base64_encode(\hash_hmac('sha256', 'ATMXTOK1.' . $parts[1], $keys['token'], true)), '+/', '-_'), '='),
+            $parts[2],
+        ));
+        if (!$isSigned) {
             throw new RuntimeException('AtomExchange authorization token signature verification failed.');
         }
 
@@ -776,6 +822,21 @@ final class ExchangeCipher
         }
 
         return $claims;
+    }
+
+    /**
+     * @param Closure(array{aead: string, mac: string, token: string}): (string|false) $open
+     */
+    private function firstOpened(Closure $open): string|false
+    {
+        foreach ($this->keys() as $keys) {
+            $plain = $open($keys);
+            if ($plain !== false) {
+                return $plain;
+            }
+        }
+
+        return false;
     }
 
     private static function normalizeCodec(string $codec): string

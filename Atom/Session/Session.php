@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Session;
 
+use Atom\Config\Settings;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Session\Store\SessionStoreInterface;
@@ -75,7 +76,7 @@ final class Session
         if (\PHP_SAPI === 'cli' || \headers_sent()) {
             $this->useMemoryFallback = true;
             if (isset($_SESSION)) {
-                $this->memoryStore = $_SESSION;
+                $this->memoryStore = Settings::of($_SESSION)->all();
             }
             return;
         }
@@ -106,7 +107,7 @@ final class Session
     private function settings(): array
     {
         return isset($this->config['driver']) && \is_array($this->config['driver'])
-            ? [...$this->config, ...$this->config['driver']]
+            ? Settings::of([...$this->config, ...$this->config['driver']])->all()
             : $this->config;
     }
 
@@ -115,7 +116,7 @@ final class Session
      */
     private static function cookieName(array $cfg): string
     {
-        return (string) ($cfg['sessionName'] ?? 'ATOM_SESSION');
+        return Settings::of($cfg)->string('sessionName', 'ATOM_SESSION');
     }
 
     /**
@@ -124,17 +125,18 @@ final class Session
      */
     private static function nativeOptions(array $cfg): array
     {
-        $lifetime = \clamp((int) ($cfg['lifetime'] ?? self::DEFAULT_LIFETIME_MINUTES), 1, 5_256_000) * 60;
+        $settings = Settings::of($cfg);
+        $lifetime = \clamp($settings->int('lifetime', self::DEFAULT_LIFETIME_MINUTES), 1, 5_256_000) * 60;
 
         return [
             'cookie_lifetime' => empty($cfg['expireOnClose']) ? $lifetime : 0,
             'gc_maxlifetime' => $lifetime,
-            'cookie_path' => (string) ($cfg['path'] ?? '/'),
-            'cookie_domain' => (string) ($cfg['domain'] ?? ''),
-            'cookie_secure' => (bool) ($cfg['secure'] ?? true),
-            'cookie_httponly' => (bool) ($cfg['httpOnly'] ?? true),
-            'cookie_samesite' => (string) ($cfg['sameSite'] ?? 'Lax'),
-            'use_strict_mode' => (bool) ($cfg['useStrictMode'] ?? true),
+            'cookie_path' => $settings->string('path', '/'),
+            'cookie_domain' => $settings->string('domain'),
+            'cookie_secure' => $settings->bool('secure', true),
+            'cookie_httponly' => $settings->bool('httpOnly', true),
+            'cookie_samesite' => $settings->string('sameSite', 'Lax'),
+            'use_strict_mode' => $settings->bool('useStrictMode', true),
         ];
     }
 
@@ -186,9 +188,14 @@ final class Session
     private function readFlash(): array
     {
         $this->ensureSessionStarted();
-        $messages = $this->readRaw(self::FLASH_KEY);
+        $messages = [];
+        foreach (Settings::of($this->readRaw(self::FLASH_KEY))->all() as $key => $message) {
+            if (\is_array($message)) {
+                $messages[$key] = Settings::of($message)->all();
+            }
+        }
 
-        return \is_array($messages) ? \array_filter($messages, \is_array(...)) : [];
+        return $messages;
     }
 
     /**

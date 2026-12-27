@@ -6,6 +6,7 @@ namespace Atom\HttpFoundation;
 
 use ArrayAccess;
 use ArrayIterator;
+use Atom\Config\Settings;
 use Countable;
 use InvalidArgumentException;
 use IteratorAggregate;
@@ -64,8 +65,8 @@ final class Header implements ArrayAccess, IteratorAggregate, Countable
         }
 
         $raw = (\PHP_SAPI !== 'cli' && \function_exists('getallheaders'))
-            ? (array) \getallheaders()
-            : self::fromServerArray($_SERVER);
+            ? \array_filter(Settings::of(\getallheaders())->all(), \is_string(...))
+            : self::fromServerArray(Settings::of($_SERVER)->all());
 
         return new self($raw, $immutable);
     }
@@ -118,7 +119,7 @@ final class Header implements ArrayAccess, IteratorAggregate, Countable
 
     private static function sanitizeValue(mixed $value): string
     {
-        $str = (string) $value;
+        $str = Settings::text($value);
         if (\str_contains($str, "\r") || \str_contains($str, "\n") || \str_contains($str, "\0")) {
             throw new InvalidArgumentException('Invalid CRLF/null character in HTTP header value.');
         }
@@ -258,7 +259,7 @@ final class Header implements ArrayAccess, IteratorAggregate, Countable
             throw new InvalidArgumentException('Header value must be a string or array of strings');
         }
 
-        $this->set($offset, $value);
+        $this->set($offset, \is_array($value) ? Settings::texts($value) : $value);
     }
 
     #[Override]

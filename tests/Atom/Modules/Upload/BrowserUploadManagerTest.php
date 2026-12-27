@@ -498,4 +498,24 @@ class BrowserUploadManagerTest extends TestCase
         $this->assertTrue($result['ok']);
         $this->assertEquals(['test' => 'data'], $result['data']);
     }
+
+    public function test_wrong_form_values_are_refused_or_replaced(): void
+    {
+        $manager = new BrowserUploadManager($this->config);
+        $path = $this->tempDir . '/source.txt';
+        file_put_contents($path, 'text');
+        $file = ['name' => 'notes.txt', 'type' => 'text/plain', 'tmp_name' => $path, 'error' => UPLOAD_ERR_OK, 'size' => 4];
+
+        // A list is not the chunk number 1
+        $chunk = $manager->saveChunkFromRequest('id', ['chunk_index' => ['0']], ['file' => $file]);
+        $this->assertSame('No chunk_index.', $chunk['error']);
+
+        // Fields named files[a][b] give lists instead of names
+        $nested = $manager->uploadMultiple(['name' => [['a.txt']], 'tmp_name' => [[$path]], 'error' => [[0]], 'size' => [[4]]]);
+        $this->assertSame('No file selected.', $nested['error']);
+
+        $saved = $manager->uploadSingle($file, ['title' => ['a list']]);
+        $this->assertTrue($saved['ok']);
+        $this->assertSame('notes', $saved['data']['files'][0]['title']);
+    }
 }

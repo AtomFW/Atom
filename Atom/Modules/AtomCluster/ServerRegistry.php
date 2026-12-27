@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Atom\Modules\AtomCluster;
 
+use Atom\Config\Settings;
 use Atom\DataBase\AutoMapped;
 use Atom\DataBase\Database;
+use Atom\DataBase\Row;
 use Atom\DateTime\DateTime;
 use Atom\Server\ServerIdentity;
 use Atom\Uuid\Uuid;
@@ -66,7 +68,7 @@ final class ServerRegistry
         if (!$forceRefresh) {
             $cached = $this->cache->get($cacheKey);
             if (\is_array($cached)) {
-                return $cached;
+                return Settings::of($cached)->all();
             }
         }
 
@@ -87,7 +89,7 @@ final class ServerRegistry
     {
         $cached = $forceRefresh ? null : $this->cache->get(self::uuidKey($uuid));
         if (\is_array($cached)) {
-            return $cached;
+            return Settings::of($cached)->all();
         }
 
         $row = $this->connection->fetchRow(
@@ -101,7 +103,7 @@ final class ServerRegistry
             return [];
         }
 
-        $row = $this->normalizeFetchedRow($this->mapDataValues($row), (string) $row[$this->ipBinaryColumn]);
+        $row = $this->normalizeFetchedRow($this->mapDataValues($row), Row::toString($row[$this->ipBinaryColumn]));
         $this->cache->set(self::uuidKey($uuid), $row, self::CACHE_TTL_SECONDS);
 
         return $row;
@@ -321,13 +323,13 @@ final class ServerRegistry
     {
         $changes = \array_filter(
             self::describeMachine($server),
-            static fn(string $value, string $column): bool => (string) ($row[$column] ?? '') !== $value,
+            static fn(string $value, string $column): bool => Row::toString($row[$column] ?? '') !== $value,
             \ARRAY_FILTER_USE_BOTH,
         );
 
         $isLoopback = \str_starts_with($ip, '127.') || $ip === '::1';
         $address = $this->ipToBinary($ip);
-        if (!$isLoopback && $address !== $this->ipToBinary((string) $row[$this->ipOutputKey])) {
+        if (!$isLoopback && $address !== $this->ipToBinary(Row::toString($row[$this->ipOutputKey]))) {
             $changes[$this->ipBinaryColumn] = $address;
         }
 
@@ -340,7 +342,7 @@ final class ServerRegistry
     private function wasActiveRecently(array $row): bool
     {
         $utc = new DateTimeZone('UTC');
-        $seen = new DateTimeImmutable((string) $row[$this->lastActiveAtColumn], $utc)->getTimestamp();
+        $seen = new DateTimeImmutable(Row::toString($row[$this->lastActiveAtColumn]), $utc)->getTimestamp();
 
         return \abs(new DateTimeImmutable($this->now(), $utc)->getTimestamp() - $seen) < self::ACTIVITY_SECONDS;
     }

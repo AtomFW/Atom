@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\PermissionManager;
 
 use Atom\DataBase\Database;
+use Atom\DataBase\Row;
 use SensitiveParameter;
 
 /**
@@ -48,14 +49,18 @@ final readonly class ApiKeys
      */
     public function of(int $userId): array
     {
-        return \array_map(static fn(array $row): array => [
-            'id' => (int) $row['id'],
-            'name' => (string) $row['name'],
-            'permissions' => \explode(',', (string) $row['permissions']),
-            'created_at' => (int) $row['created_at'],
-            'expires_at' => $row['expires_at'] === null ? null : (int) $row['expires_at'],
-            'last_used_at' => $row['last_used_at'] === null ? null : (int) $row['last_used_at'],
-        ], $this->database->fetchRows(self::TABLE, ['user_id' => $userId], orderBy: 'id', limit: 0));
+        return \array_map(static function (array $row): array {
+            $saved = new Row($row);
+
+            return [
+                'id' => $saved->int('id'),
+                'name' => $saved->string('name'),
+                'permissions' => \explode(',', $saved->string('permissions')),
+                'created_at' => $saved->int('created_at'),
+                'expires_at' => $saved->intOrNull('expires_at'),
+                'last_used_at' => $saved->intOrNull('last_used_at'),
+            ];
+        }, $this->database->fetchRows(self::TABLE, ['user_id' => $userId], orderBy: 'id', limit: 0));
     }
 
     public function remove(int $userId, int $id): bool
@@ -74,17 +79,22 @@ final readonly class ApiKeys
             return null;
         }
         $row = $this->database->fetchRow(self::TABLE, ['id' => (int) $parts[1]]);
-        if ($row === null || !\hash_equals((string) $row['key_hash'], \hash('sha256', $parts[2]))) {
+        if ($row === null) {
+            return null;
+        }
+        $saved = new Row($row);
+        if (!\hash_equals($saved->string('key_hash'), \hash('sha256', $parts[2]))) {
             return null;
         }
         $now = \time();
-        if ($row['expires_at'] !== null && (int) $row['expires_at'] <= $now) {
+        $expiresAt = $saved->intOrNull('expires_at');
+        if ($expiresAt !== null && $expiresAt <= $now) {
             return null;
         }
-        if ((int) $row['last_used_at'] <= $now - self::USE_NOTED_EVERY) {
-            $this->database->updateRows(self::TABLE, ['last_used_at' => $now], ['id' => (int) $row['id']]);
+        if ($saved->int('last_used_at') <= $now - self::USE_NOTED_EVERY) {
+            $this->database->updateRows(self::TABLE, ['last_used_at' => $now], ['id' => $saved->int('id')]);
         }
 
-        return ['user_id' => (int) $row['user_id'], 'permissions' => \explode(',', (string) $row['permissions'])];
+        return ['user_id' => $saved->int('user_id'), 'permissions' => \explode(',', $saved->string('permissions'))];
     }
 }

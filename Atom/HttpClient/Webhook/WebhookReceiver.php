@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\HttpClient\Webhook;
 
+use Atom\Config\Settings;
 use Atom\HttpClient\Exception\HttpClientException;
 use Atom\HttpClient\Exception\WebhookException;
 use Atom\HttpFoundation\Request;
@@ -60,18 +61,19 @@ final readonly class WebhookReceiver
         ?Closure $defer = null,
         ?SharedCounter $claims = null,
     ): self {
-        $scheme = WebhookScheme::tryFrom((string) ($config['scheme'] ?? 'standard'))
+        $settings = Settings::of($config);
+        $scheme = WebhookScheme::tryFrom(Settings::text($config['scheme'] ?? 'standard'))
             ?? throw new HttpClientException("The webhook source '{$source}' has an unknown scheme.");
         $secrets = \is_array($config['secret'] ?? null) ? $config['secret'] : [$config['secret'] ?? ''];
-        $secrets = \array_map(static fn(mixed $secret): string => \trim((string) $secret), $secrets);
+        $secrets = \array_map(\trim(...), Settings::texts($secrets));
 
         return new self(
             source: $source,
             scheme: $scheme,
             secrets: \array_values(\array_filter($secrets, static fn(string $secret): bool => $secret !== '')),
-            tolerance: \max(1, (int) ($config['tolerance'] ?? 300)),
-            header: (string) ($config['header'] ?? 'X-Signature'),
-            maxBytes: \max(1, (int) ($config['maxBytes'] ?? 1_048_576)),
+            tolerance: \max(1, $settings->int('tolerance', 300)),
+            header: $settings->string('header', 'X-Signature'),
+            maxBytes: \max(1, $settings->int('maxBytes', 1_048_576)),
             cache: $cache,
             defer: $defer,
             claims: $claims,
@@ -182,7 +184,7 @@ final readonly class WebhookReceiver
         $this->requireMatch($given, static fn(string $secret): string => \hash_hmac('sha256', $timestamp . '.' . $body, $secret));
         $this->requireFresh((int) $timestamp);
 
-        $id = \json_decode($body, true)['id'] ?? null;
+        $id = Settings::of(\json_decode($body, true))->all()['id'] ?? null;
 
         return \is_string($id) && $id !== '' ? $id : \hash('sha256', $body);
     }

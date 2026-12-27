@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Permission;
 
 use Atom\AllowedValue\AllowedList;
+use Atom\DataBase\Row;
 use Atom\User\UserModel;
 use Closure;
 use LogicException;
@@ -78,14 +79,15 @@ final readonly class ConfigPermissionSource implements PermissionSourceInterface
             if ($id === null) {
                 continue;
             }
+            $id = Row::toInt($id);
             $values = $this->list($list) ?? throw new LogicException('"automaticRoles" in config/permission.php need a database.');
             // A misspelt name and a number from outside the list throw an exception, because a refusal could be lost.
             foreach ($byValue as $name => $role) {
-                if ($values->id($name) === (int) $id) {
+                if ($values->id($name) === $id) {
                     $roles[] = $role;
                 }
             }
-            $values->key((int) $id);
+            $values->key($id);
         }
 
         return \array_values(\array_unique([...$roles, $this->book->signedInRole]));

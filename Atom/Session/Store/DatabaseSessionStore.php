@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Session\Store;
 
 use Atom\DataBase\Database;
+use Atom\DataBase\Row;
 use Atom\DataBase\Schema\Collation;
 use Atom\DataBase\Schema\SchemaBuilder;
 use Atom\DataBase\Schema\TableDefinition;
@@ -121,7 +122,7 @@ final readonly class DatabaseSessionStore implements SessionStoreInterface
         $values = ['payload' => \base64_encode($data->encode()), 'expires_at' => $data->expiresAt];
 
         if ($row !== null) {
-            $revision = (int) $row['revision'];
+            $revision = Row::toInt($row['revision']);
 
             return $this->database->updateRows(
                 $this->table,
@@ -144,8 +145,8 @@ final readonly class DatabaseSessionStore implements SessionStoreInterface
      */
     private static function decode(array $row): ?StoredSessionData
     {
-        return (int) $row['expires_at'] > \time()
-            ? StoredSessionData::decode((string) \base64_decode((string) $row['payload'], true))
+        return Row::toInt($row['expires_at']) > \time()
+            ? StoredSessionData::decode((string) \base64_decode(Row::toString($row['payload']), true))
             : null;
     }
 }

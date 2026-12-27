@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\AllowedValue;
 
 use Atom\Atom;
+use Atom\DataBase\Row;
 use Atom\Security\SafetyDataStructureVariable;
 use Closure;
 use WeakReference;
@@ -126,7 +127,7 @@ final class AllowedValues
 
         $values = [];
         foreach ($rows as $row) {
-            $values[(string) $row['table_name']][(string) $row['column_name']][] = AllowedValue::fromRow($row);
+            $values[Row::toString($row['table_name'])][Row::toString($row['column_name'])][] = AllowedValue::fromRow($row);
         }
         $lists = [];
         foreach ($values as $table => $columns) {

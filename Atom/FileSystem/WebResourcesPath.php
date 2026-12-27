@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\FileSystem;
 
+use Atom\Config\Settings;
 use Stringable;
 
 /**
@@ -65,9 +66,9 @@ final class WebResourcesPath implements Stringable
             return;
         }
 
-        $cfg = $this->configShrink ?? [];
-        $rootCssDir = (string) ($cfg['rootCssDirName'] ?? $cfg['rootCssDir'] ?? '');
-        $rootJsDir = (string) ($cfg['rootJsDirName'] ?? $cfg['rootDir'] ?? '');
+        $settings = Settings::of($this->configShrink);
+        $rootCssDir = $settings->string('rootCssDirName', $settings->string('rootCssDir'));
+        $rootJsDir = $settings->string('rootJsDirName', $settings->string('rootDir'));
 
         $baseUri = \rtrim($this->path, '/');
         self::$resources = $baseUri . '/resources/';
@@ -93,10 +94,10 @@ final class WebResourcesPath implements Stringable
 
         self::$webManifest = self::$assets . self::$webManifest;
 
-        if (!empty($cfg['on'])) {
-            if (!empty($cfg['singleFile'])) {
-                self::$cssPath = self::$assetsCssRootMainPath . (string) ($cfg['cssSingleFileName'] ?? 'app') . '.min.css';
-                self::$jsPath = self::$assetsJsRootMainPath . (string) ($cfg['jsSingleFileName'] ?? 'app') . '.min.js';
+        if ($settings->bool('on')) {
+            if ($settings->bool('singleFile')) {
+                self::$cssPath = self::$assetsCssRootMainPath . $settings->string('cssSingleFileName', 'app') . '.min.css';
+                self::$jsPath = self::$assetsJsRootMainPath . $settings->string('jsSingleFileName', 'app') . '.min.js';
             } else {
                 self::$cssPath = self::$assetsCssDirPath;
                 self::$jsPath = self::$assetsJsDirPath;

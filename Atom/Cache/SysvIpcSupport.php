@@ -36,25 +36,32 @@ final readonly class SysvIpcSupport
             return false;
         }
 
-        return (int) $expiresAt <= \time();
+        return !\is_numeric($expiresAt) || (float) $expiresAt <= \microtime(true);
     }
 
-    public static function computeExpiresAt(int|Duration|null $ttl, int|Duration $defaultTtl = 0): ?int
+    /**
+     * @return float|null Unix time with a fraction, or null when the entry never expires
+     */
+    public static function computeExpiresAt(int|Duration|null $ttl, int|Duration $defaultTtl = 0): ?float
     {
         $effective = $ttl ?? $defaultTtl;
         $seconds = $effective instanceof Duration
-            ? ($effective->negative ? 0 : $effective->seconds)
+            ? ($effective->negative ? 0 : $effective->seconds + $effective->nanoseconds / 1_000_000_000)
             : $effective;
 
         if ($seconds <= 0) {
             return null;
         }
 
-        return \time() + $seconds;
+        return \microtime(true) + $seconds;
     }
 
     /**
      * Executes a native SysV IPC function while capturing warnings cleanly without @.
+     *
+     * @template T
+     * @param callable(): T $operation
+     * @return T
      */
     public static function callQuietly(callable $operation): mixed
     {

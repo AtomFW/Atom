@@ -220,4 +220,10 @@ final class PermissionRulesTest extends TestCase
         self::assertTrue(new PermissionGrants(isSuper: true)->covers(new PermissionGrants(isSuper: true)));
         self::assertFalse(new PermissionGrants([], ['*' => ''])->covers(new PermissionGrants(isSuper: true)));
     }
+
+    public function testListInAPlaceOfOneRoleIsRefused(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        RoleBook::fromConfig(['guestRole' => ['guest', 'user']]);
+    }
 }

@@ -12,6 +12,7 @@ use Atom\Config\Config;
 use Atom\Config\Env\EnvManager;
 use Atom\Config\Env\EnvTerminalCommands;
 use Atom\Config\LoadEnvironmentVariables;
+use Atom\Config\Settings;
 use Atom\DataBase\Database;
 use Atom\DataBase\Migrations;
 use Atom\DateTime\DateTime;
@@ -141,7 +142,7 @@ final class Terminal
     private ?string $customTablePrefix = null;
 
     /**
-     * @param array<string, callable> $commands Custom command map (`fn(list<string> $args): int`)
+     * @param array<string, callable(list<string>, self): mixed> $commands Custom command map (`fn(list<string> $args): int`)
      * @param resource|false|null $outputStream Stream for CLI output (`null` defaults to STDOUT in CLI, `false` buffers silently)
      */
     public function __construct(
@@ -235,6 +236,7 @@ final class Terminal
     /**
      * Returns a new `Terminal` instance with the given command registered.
      *
+     * @param callable(list<string>, self): mixed $handler Its number is the exit code; anything else means success
      * @param (callable(self): list<string>)|null $completer Gives what can be written after the name of the command
      */
     public function withCommand(string $name, callable $handler, string $description = 'Custom command', ?callable $completer = null): self
@@ -440,9 +442,9 @@ final class Terminal
     public function renderBanner(): string
     {
         $about = $this->loadAboutMetadata();
-        $atomVersion = (string) ($about['version'] ?? self::UNKNOWN_VERSION);
-        $author = (string) ($about['author'] ?? 'Timonix');
-        $description = (string) ($about['description'] ?? 'Atom high-performance stateless PHP 8.6+ framework');
+        $atomVersion = $about->string('version', self::UNKNOWN_VERSION);
+        $author = $about->string('author', 'Timonix');
+        $description = $about->string('description', 'Atom high-performance stateless PHP 8.6+ framework');
         $tsrStatus = \PHP_ZTS === 1 ? 'ZTS Enabled (TSR Thread-Safe)' : 'NTS (Single-Thread SAPI)';
         $jitStatus = self::isOpcacheJitActive()
             ? 'JIT Active'
@@ -623,17 +625,9 @@ final class Terminal
         $reflection = new ReflectionClass($fqcn);
 
         if ($method === null || trim($method) === '') {
-            $methods = array_map(
-                static fn(ReflectionMethod $m): string => $m->getName(),
-                array_filter(
-                    $reflection->getMethods(ReflectionMethod::IS_PUBLIC),
-                    static fn(ReflectionMethod $m): bool => !$m->isConstructor() && !$m->isDestructor(),
-                ),
-            );
-
             $info = [
                 'class' => $fqcn,
-                'public_methods' => array_values($methods),
+                'public_methods' => self::publicMethodsOf($reflection),
             ];
             $this->lastReturnValue = $info;
             return $info;
@@ -674,6 +668,34 @@ final class Terminal
 
         $this->lastReturnValue = $result;
         return $result;
+    }
+
+    /**
+     * @param ReflectionClass<object> $class
+     * @return list<string> Without the constructor and the destructor
+     */
+    private static function publicMethodsOf(ReflectionClass $class): array
+    {
+        $names = [];
+        foreach ($class->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
+            if (!$method->isConstructor() && !$method->isDestructor()) {
+                $names[] = $method->getName();
+            }
+        }
+
+        return $names;
+    }
+
+    /**
+     * Text of a value for a table.
+     */
+    private static function textOf(mixed $value): string
+    {
+        return match (true) {
+            $value === null => '',
+            is_scalar($value), $value instanceof \Stringable => (string) $value,
+            default => (string) json_encode($value, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE),
+        };
     }
 
     public function getLastReturnValue(): mixed
@@ -862,13 +884,16 @@ BASH,
         };
     }
 
+    /**
+     * @param callable(list<string>, self): mixed $handler
+     */
     private function bindCommand(string $name, callable $handler, string $description): void
     {
         $ref = new \ReflectionFunction(\Closure::fromCallable($handler));
         $paramCount = $ref->getNumberOfParameters();
 
-        $this->commands[$name] = static function (array $args, self $term) use ($handler, $paramCount): int {
-            $res = $paramCount >= 2 ? $handler($args, $term) : $handler($args);
+        $this->commands[$name] = static function (array $args, self $term) use ($ref, $paramCount): int {
+            $res = $ref->invokeArgs($paramCount >= 2 ? [$args, $term] : [$args]);
             return is_int($res) ? $res : 0;
         };
         $this->descriptions[$name] = $description;
@@ -898,8 +923,8 @@ BASH,
             $about = $this->loadAboutMetadata();
             $cache = new MemoryCacheManager();
             $rows = [
-                ['Framework', (string) ($about['name'] ?? 'Atom') . ' v' . (string) ($about['version'] ?? self::UNKNOWN_VERSION)],
-                ['Author', (string) ($about['author'] ?? 'Timonix')],
+                ['Framework', $about->string('name', 'Atom') . ' v' . $about->string('version', self::UNKNOWN_VERSION)],
+                ['Author', $about->string('author', 'Timonix')],
                 ['PHP Engine', \PHP_VERSION . ' (' . (\PHP_ZTS === 1 ? 'ZTS / TSR Active' : 'NTS') . ')'],
                 ['Operating System', \PHP_OS_FAMILY . ' (' . \php_uname('s') . ' ' . \php_uname('r') . ')'],
                 ['Active RAM Cache', $cache->getDriverName() . ' (available: ' . implode(', ', MemoryCacheManager::availableDrivers()) . ')'],
@@ -916,14 +941,15 @@ BASH,
         $this->bindCommand('async:status', function (): int {
             $async = new Async();
             $diag = $async->diagnostics();
+            $shown = Settings::of($diag);
             $this->table(
                 ['Property', 'Value'],
                 [
-                    ['Effective Driver', (string) $diag['effectiveDriver']],
+                    ['Effective Driver', $shown->string('effectiveDriver')],
                     ['Swoole / OpenSwoole', $diag['swooleAvailable'] ? 'Available (Native C Coroutines)' : 'Not Installed (Using PHP 8.6 Fibers + Io\\Poll)'],
-                    ['Io\\Poll Backend', (string) $diag['ioPollBackend']],
-                    ['Default Concurrency', (string) $diag['defaultConcurrency']],
-                    ['Stream Chunk Size', (string) $diag['streamChunkBytes'] . ' bytes'],
+                    ['Io\\Poll Backend', $shown->string('ioPollBackend')],
+                    ['Default Concurrency', $shown->string('defaultConcurrency')],
+                    ['Stream Chunk Size', $shown->string('streamChunkBytes') . ' bytes'],
                 ],
             );
             $this->lastReturnValue = $diag;
@@ -941,12 +967,13 @@ BASH,
 
             $rt = RuntimeDetector::detect();
             $info = $rt->toArray();
+            $shown = Settings::of($info);
             $this->table(
                 ['Property', 'Value'],
                 [
-                    ['Engine', (string) $info['engine']],
-                    ['SAPI', (string) $info['sapi']],
-                    ['Execution Strategy', (string) $info['strategy']],
+                    ['Engine', $shown->string('engine')],
+                    ['SAPI', $shown->string('sapi')],
+                    ['Execution Strategy', $shown->string('strategy')],
                     ['Can Return & Continue', $info['canReturnResponseAndContinue'] ? 'YES (Post-response async enabled)' : 'NO (Immediate execution)'],
                     ['FPM / FastCGI', ($info['isFpm'] ? 'FPM' : ($info['isFastCgi'] ? 'FastCGI' : 'no'))],
                     ['OpenSwoole Mode', $info['isOpenSwooleMode'] ? 'ACTIVE / CONFIGURED' : 'no'],
@@ -1032,7 +1059,7 @@ BASH,
             $stats = $manager->stats();
             $rows = [];
             foreach ($stats as $k => $v) {
-                $rows[] = [$k, is_array($v) ? implode(', ', $v) : (string) $v];
+                $rows[] = [$k, is_array($v) ? implode(', ', array_map(self::textOf(...), $v)) : self::textOf($v)];
             }
             $this->table(['Metric', 'Value'], $rows);
             $this->lastReturnValue = $stats;
@@ -1409,9 +1436,10 @@ BASH,
         if ($filter !== '') {
             $candidateFqcn = $this->resolveAtomClassName($filter);
             if (class_exists($candidateFqcn)) {
-                $info = $this->invokeAtomClass($candidateFqcn, null);
+                $methods = self::publicMethodsOf(new ReflectionClass($candidateFqcn));
+                $this->lastReturnValue = ['class' => $candidateFqcn, 'public_methods' => $methods];
                 $this->info("Public methods on {$candidateFqcn}:");
-                foreach ($info['public_methods'] as $m) {
+                foreach ($methods as $m) {
                     $this->writeln('  - ' . $m . '()');
                 }
                 return 0;
@@ -1526,7 +1554,8 @@ BASH,
         $modulFile = $this->projectRoot . \DIRECTORY_SEPARATOR . 'config' . \DIRECTORY_SEPARATOR . 'modul.php';
         $modulConfig = is_file($modulFile) ? (array) (require $modulFile) : [];
         if ($only !== null) {
-            $options = ($modulConfig['enabled'] ?? $modulConfig)[$only] ?? false;
+            $enabled = $modulConfig['enabled'] ?? $modulConfig;
+            $options = is_array($enabled) ? $enabled[$only] ?? false : false;
             if (!\Atom\Atom::resolveFlag($options)) {
                 return null;
             }
@@ -1562,9 +1591,9 @@ BASH,
         }
 
         if (Config::isLoaded('database')) {
-            $dbCfg = Config::get('database');
-            if (is_array($dbCfg) && is_array($dbCfg['driver'] ?? null)) {
-                return Database::sanitizePrefix((string) ($dbCfg['driver']['prefix'] ?? ''));
+            $prefix = self::loadedTablePrefix();
+            if ($prefix !== null) {
+                return $prefix;
             }
         }
 
@@ -1574,9 +1603,9 @@ BASH,
             if (is_file($envFile)) {
                 try {
                     Config::autoLoad($this->projectRoot, false);
-                    $dbCfg = Config::get('database');
-                    if (is_array($dbCfg) && is_array($dbCfg['driver'] ?? null)) {
-                        return Database::sanitizePrefix((string) ($dbCfg['driver']['prefix'] ?? ''));
+                    $prefix = self::loadedTablePrefix();
+                    if ($prefix !== null) {
+                        return $prefix;
                     }
                 } catch (Throwable) {
                     // Fall back to direct config evaluation when optional env keys are absent
@@ -1586,9 +1615,9 @@ BASH,
             try {
                 $rawDb = require $dbFile;
                 if (is_array($rawDb)) {
-                    $def = (string) ($rawDb['default'] ?? 'mysql');
-                    $choice = is_array($rawDb['choices'][$def] ?? null) ? $rawDb['choices'][$def] : [];
-                    return Database::sanitizePrefix((string) ($choice['prefix'] ?? $rawDb['prefix'] ?? ''));
+                    $settings = Settings::of($rawDb);
+                    $choice = $settings->section('choices')->section($settings->string('default', 'mysql'));
+                    return Database::sanitizePrefix($choice->string('prefix', $settings->string('prefix')));
                 }
             } catch (Throwable) {
                 return '';
@@ -1596,6 +1625,23 @@ BASH,
         }
 
         return '';
+    }
+
+    /**
+     * @return string|null Null when the loaded configuration has no chosen database
+     */
+    private static function loadedTablePrefix(): ?string
+    {
+        $driver = Config::get('database')['driver'] ?? null;
+
+        return is_array($driver) ? Database::sanitizePrefix(Settings::of($driver)->string('prefix')) : null;
+    }
+
+    private static function domainUri(): string
+    {
+        $settings = Settings::of(Config::isLoaded('app') ? Config::get('app') : []);
+
+        return $settings->string('uri', $settings->string('url', 'http://localhost'));
     }
 
     /**
@@ -1607,17 +1653,15 @@ BASH,
 
         if ($this->customPdo !== null) {
             $prefix = $this->resolveConfiguredTablePrefix();
-            $domainUri = Config::isLoaded('app') && is_array($a = Config::get('app'))
-                ? (string) ($a['uri'] ?? $a['url'] ?? 'http://localhost')
-                : 'http://localhost';
+            $domainUri = self::domainUri();
             $db = Database::fromExistingPdo($this->customPdo, $prefix);
 
             return ['db' => $db, 'dt' => $dt, 'prefix' => $prefix, 'domainUri' => $domainUri];
         }
 
         Config::autoLoad($this->projectRoot, false);
-        $appCfg = Config::isLoaded('app') && is_array($a = Config::get('app')) ? $a : [];
-        $dbCfg = is_array($d = Config::get('database')) ? $d : [];
+        $appCfg = Config::isLoaded('app') ? Config::get('app') : [];
+        $dbCfg = Config::get('database');
 
         if (
             $enforceNoDbCheck
@@ -1630,10 +1674,11 @@ BASH,
             return null;
         }
 
-        $prefix = $this->customTablePrefix ?? Database::sanitizePrefix((string) ($dbCfg['driver']['prefix'] ?? ''));
-        $domainUri = (string) ($appCfg['uri'] ?? $appCfg['url'] ?? 'http://localhost');
+        $driver = Settings::of($dbCfg)->section('driver');
+        $prefix = $this->customTablePrefix ?? Database::sanitizePrefix($driver->string('prefix'));
+        $domainUri = self::domainUri();
         $dbClass = Database::resolveWrapperClass($dbCfg);
-        $driverParams = is_array($dbCfg['driver'] ?? null) ? $dbCfg['driver'] : [];
+        $driverParams = $driver->all();
         $driverParams['prefix'] = $prefix;
         $driverParams['uri'] = $domainUri;
         $db = new $dbClass($dt, $driverParams);
@@ -1647,9 +1692,7 @@ BASH,
 
         if ($this->customPdo !== null) {
             $prefix = $this->resolveConfiguredTablePrefix();
-            $domainUri = Config::isLoaded('app') && is_array($a = Config::get('app'))
-                ? (string) ($a['uri'] ?? $a['url'] ?? 'http://localhost')
-                : 'http://localhost';
+            $domainUri = self::domainUri();
 
             return new ModuleMigrationRunner($this->customPdo, $prefix, $modulesDir, $domainUri);
         }
@@ -1669,23 +1712,16 @@ BASH,
     }
 
     /**
-     * @return array<string, mixed>
+     * Name, version and author from `AboutAtom.php`.
      */
-    private function loadAboutMetadata(): array
+    private function loadAboutMetadata(): Settings
     {
         $aboutPath = dirname(__DIR__) . \DIRECTORY_SEPARATOR . 'AboutAtom.php';
         if (is_file($aboutPath)) {
-            $data = require $aboutPath;
-            if (is_array($data)) {
-                return $data;
-            }
+            return Settings::of(require $aboutPath);
         }
 
-        return [
-            'name' => 'Atom',
-            'version' => self::UNKNOWN_VERSION,
-            'author' => 'Timonix',
-        ];
+        return Settings::of([]);
     }
 
     private function resolveAtomClassName(string $rawClass): string
@@ -1768,9 +1804,9 @@ BASH,
             $type = $param->getType();
             if ($type instanceof ReflectionNamedType && $type->isBuiltin() && $val !== null) {
                 $val = match ($type->getName()) {
-                    'int' => (int) $val,
-                    'float' => (float) $val,
-                    'bool' => is_bool($val) ? $val : in_array(strtolower((string) $val), ['1', 'true', 'yes', 'on'], true),
+                    'int' => is_scalar($val) ? (int) $val : $val,
+                    'float' => is_scalar($val) ? (float) $val : $val,
+                    'bool' => is_bool($val) ? $val : is_scalar($val) && in_array(strtolower((string) $val), ['1', 'true', 'yes', 'on'], true),
                     'string' => is_scalar($val) ? (string) $val : (string) json_encode($val),
                     'array' => is_array($val) ? $val : [$val],
                     default => $val,
@@ -1846,7 +1882,7 @@ BASH,
         );
 
         foreach ($iterator as $fileInfo) {
-            if (!$fileInfo->isFile() || $fileInfo->getExtension() !== 'php') {
+            if (!$fileInfo instanceof \SplFileInfo || !$fileInfo->isFile() || $fileInfo->getExtension() !== 'php') {
                 continue;
             }
 
@@ -1910,9 +1946,8 @@ BASH,
         );
 
         foreach ($iterator as $item) {
-            $path = $item->getPathname();
-            if ($item->isFile() && $item->getFilename() !== '.gitignore') {
-                if (unlink($path)) {
+            if ($item instanceof \SplFileInfo && $item->isFile() && $item->getFilename() !== '.gitignore') {
+                if (unlink($item->getPathname())) {
                     $removed++;
                 }
             }
@@ -1983,6 +2018,6 @@ BASH,
             \restore_error_handler();
         }
 
-        return \is_array($st) && !empty($st['jit']['enabled']);
+        return \is_array($st) && \is_array($st['jit'] ?? null) && !empty($st['jit']['enabled']);
     }
 }

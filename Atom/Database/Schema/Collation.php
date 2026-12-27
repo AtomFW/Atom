@@ -36,6 +36,8 @@ enum Collation
      *
      * PostgreSQL has no built-in comparison that ignores letter case, and Oracle needs a server setting for it,
      * so there the text is compared exactly.
+     *
+     * @return non-empty-string|null
      */
     public function nameFor(AbstractPlatform $platform): ?string
     {

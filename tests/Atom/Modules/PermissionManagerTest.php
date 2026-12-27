@@ -39,6 +39,7 @@ use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use ReflectionProperty;
 use Tests\Atom\Database\TestDatabases;
+use Tests\Atom\Kernel\CompleteApplication;
 
 /**
  * Permissions kept in the database: what they give, who may change them, the API and the commands.
@@ -703,7 +704,7 @@ final class PermissionManagerTest extends TestCase
             new \Atom\FileSystem\FileSystem(),
             $app->log,
         );
-        Atom::$app = $app;
+        Atom::$app = CompleteApplication::of($app);
         $manager = $app->modul->get('PermissionManager');
         self::assertInstanceOf(PermissionManager::class, $manager);
         $manager->boot($app);

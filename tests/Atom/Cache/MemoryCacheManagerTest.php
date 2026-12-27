@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Atom\Cache;
 
+use Atom\Atom;
 use Atom\Cache\MemoryCacheManager;
 use Atom\Cache\RamCacheDriver;
 use DateTimeImmutable;
@@ -201,5 +202,58 @@ final class MemoryCacheManagerTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
         $this->cache->get('   ');
+    }
+
+    public function testFullSharedMemoryMakesRoomForNewEntries(): void
+    {
+        if (!MemoryCacheManager::isSysvShmAvailable()) {
+            self::markTestSkipped('sysvshm is not available in this PHP runtime.');
+        }
+
+        $cache = new MemoryCacheManager('full_' . \uniqid(), 300, RamCacheDriver::Sysv, shmSize: 65_536, strict: true);
+        try {
+            for ($i = 0; $i < 700; $i++) {
+                self::assertTrue($cache->set("k{$i}", 'value'));
+            }
+            self::assertSame('value', $cache->get('k699'));
+            self::assertSame(1, $cache->increment('counter'));
+            self::assertSame(2, $cache->increment('counter'));
+
+            $count = $cache->count();
+            self::assertGreaterThan(50, $count);
+            self::assertFalse($cache->set('k699', \str_repeat('x', 70_000)));
+            self::assertNull($cache->get('k699'));
+            self::assertSame($count - 1, $cache->count());
+        } finally {
+            $cache->ipc()?->sharedMemory()->destroy();
+        }
+    }
+
+    public function testApplicationsInDifferentFoldersDoNotShareEntries(): void
+    {
+        if (!MemoryCacheManager::isSysvShmAvailable()) {
+            self::markTestSkipped('sysvshm is not available in this PHP runtime.');
+        }
+
+        $root = Atom::$ROOT_DIR;
+        $folder = \sys_get_temp_dir() . '/other_app_' . \uniqid();
+        \mkdir($folder);
+        $namespace = 'shared_' . \uniqid();
+        $first = new MemoryCacheManager($namespace, 300, RamCacheDriver::Sysv, shmSize: 65_536, strict: true);
+        try {
+            Atom::$ROOT_DIR = $folder . '/';
+            $other = new MemoryCacheManager($namespace, 300, RamCacheDriver::Sysv, shmSize: 65_536, strict: true);
+            Atom::$ROOT_DIR = $root;
+            $sameApplication = new MemoryCacheManager($namespace, 300, RamCacheDriver::Sysv, shmSize: 65_536, strict: true);
+
+            $first->set('counter', 5);
+            self::assertNull($other->get('counter'));
+            self::assertSame(5, $sameApplication->get('counter'));
+            $other->ipc()?->sharedMemory()->destroy();
+        } finally {
+            Atom::$ROOT_DIR = $root;
+            $first->ipc()?->sharedMemory()->destroy();
+            \rmdir($folder);
+        }
     }
 }

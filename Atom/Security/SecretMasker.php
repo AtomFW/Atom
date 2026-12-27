@@ -144,7 +144,7 @@ final readonly class SecretMasker
                 \is_bool($value), $value === null => $value,
                 \is_object($value) => '[' . \get_debug_type($value) . ']',
                 \is_string($value) => $this->maskString((string) $key, $value, $sensitive),
-                default => $sensitive ? $this->mask((string) $value) : $value,
+                default => $sensitive ? $this->mask(\is_scalar($value) ? (string) $value : \get_debug_type($value)) : $value,
             };
         }
 

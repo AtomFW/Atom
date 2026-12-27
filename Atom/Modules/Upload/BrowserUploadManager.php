@@ -6,6 +6,7 @@ namespace Atom\Modules\Upload;
 
 use Atom\Atom;
 use Atom\Config\Config;
+use Atom\Config\Settings;
 
 /**
  * Browser file upload manager (single, multi, and chunked resumable uploads).
@@ -80,38 +81,34 @@ final class BrowserUploadManager
     {
         $runtimeRoot = \dirname(__DIR__, 3) . '/runtime';
 
-        $this->uploadDir = \rtrim((string) ($config['upload_dir'] ?? ($runtimeRoot . '/tempUpload')), '/\\');
-        $this->tempDir = \rtrim((string) ($config['temp_dir'] ?? ($runtimeRoot . '/temp')), '/\\');
+        $settings = Settings::of($config);
+        $this->uploadDir = \rtrim($settings->string('upload_dir', $runtimeRoot . '/tempUpload'), '/\\');
+        $this->tempDir = \rtrim($settings->string('temp_dir', $runtimeRoot . '/temp'), '/\\');
 
         $defaults = self::configuredDefaults();
-        $this->maxFileSize = \clamp((int) ($config['max_file_size'] ?? $defaults['maxSizeBytes'] ?? 50 * 1024 * 1024), 1, \PHP_INT_MAX);
-        $this->maxTotalSize = \clamp((int) ($config['max_total_size'] ?? 200 * 1024 * 1024), 1, \PHP_INT_MAX);
+        $this->maxFileSize = \clamp($settings->int('max_file_size', $defaults->int('maxSizeBytes', 50 * 1024 * 1024)), 1, \PHP_INT_MAX);
+        $this->maxTotalSize = \clamp($settings->int('max_total_size', 200 * 1024 * 1024), 1, \PHP_INT_MAX);
 
-        /** @var array<mixed, string> $rawExts */
-        $rawExts = \is_array($config['allowed_extensions'] ?? null) ? $config['allowed_extensions'] : [];
-        /** @var array<mixed, string> $rawMimes */
-        $rawMimes = \is_array($config['allowed_mime_types'] ?? null) ? $config['allowed_mime_types'] : [];
+        $this->allowedExtensions = \array_map(\strtolower(...), Settings::texts($settings->section('allowed_extensions')->all()));
+        $this->allowedMimeTypes = \array_map(\strtolower(...), Settings::texts($settings->section('allowed_mime_types')->all()));
 
-        $this->allowedExtensions = \array_values(\array_map(\strtolower(...), $rawExts));
-        $this->allowedMimeTypes = \array_values(\array_map(\strtolower(...), $rawMimes));
+        $this->allowMultiple = $settings->bool('allow_multiple', true);
+        $this->maxFiles = \clamp($settings->int('max_files', 10), 1, 10_000);
 
-        $this->allowMultiple = (bool) ($config['allow_multiple'] ?? true);
-        $this->maxFiles = \clamp((int) ($config['max_files'] ?? 10), 1, 10_000);
+        $this->allowChunked = $settings->bool('allow_chunked', true);
+        $this->chunkSize = \clamp($settings->int('chunk_size', 100 * 1024), 1024, \PHP_INT_MAX);
 
-        $this->allowChunked = (bool) ($config['allow_chunked'] ?? true);
-        $this->chunkSize = \clamp((int) ($config['chunk_size'] ?? 100 * 1024), 1024, \PHP_INT_MAX);
+        $this->allowPauseResume = $settings->bool('allow_pause_resume', true);
+        $this->allowCancel = $settings->bool('allow_cancel', true);
 
-        $this->allowPauseResume = (bool) ($config['allow_pause_resume'] ?? true);
-        $this->allowCancel = (bool) ($config['allow_cancel'] ?? true);
+        $this->overwriteExisting = $settings->bool('overwrite_existing');
+        $this->generateRandomNames = $settings->bool('generate_random_names', true);
 
-        $this->overwriteExisting = (bool) ($config['overwrite_existing'] ?? false);
-        $this->generateRandomNames = (bool) ($config['generate_random_names'] ?? true);
-
-        $this->strictMimeCheck = (bool) ($config['strict_mime_check'] ?? $defaults['strictMimeCheck'] ?? true);
-        $this->safetyScan = (bool) ($config['safety_scan'] ?? $defaults['safetyScan'] ?? true);
-        $this->scanChunkBytes = \clamp((int) ($config['scan_chunk_bytes'] ?? $defaults['streamChunkBytes'] ?? 65536), 4096, 8 * 1024 * 1024);
-        $this->sessionTtl = \clamp((int) ($config['session_ttl'] ?? 86400), 60, 30 * 86400);
-        $this->maxOpenSessions = \clamp((int) ($config['max_open_sessions'] ?? 500), 1, 100_000);
+        $this->strictMimeCheck = $settings->bool('strict_mime_check', $defaults->bool('strictMimeCheck', true));
+        $this->safetyScan = $settings->bool('safety_scan', $defaults->bool('safetyScan', true));
+        $this->scanChunkBytes = \clamp($settings->int('scan_chunk_bytes', $defaults->int('streamChunkBytes', 65536)), 4096, 8 * 1024 * 1024);
+        $this->sessionTtl = \clamp($settings->int('session_ttl', 86400), 60, 30 * 86400);
+        $this->maxOpenSessions = \clamp($settings->int('max_open_sessions', 500), 1, 100_000);
 
         $this->ensureDirectory($this->uploadDir);
         $this->ensureDirectory($this->tempDir);
@@ -122,8 +119,9 @@ final class BrowserUploadManager
     /**
      * Removes the paths of the server from a result, so it can be sent to the browser.
      *
-     * @param array<string, mixed> $result
-     * @return array<string, mixed>
+     * @template T of array-key
+     * @param array<T, mixed> $result
+     * @return array<T, mixed>
      */
     public static function withoutServerPaths(array $result): array
     {
@@ -137,18 +135,13 @@ final class BrowserUploadManager
         return $result;
     }
 
-    /**
-     * @return array<string, mixed>
-     */
-    private static function configuredDefaults(): array
+    private static function configuredDefaults(): Settings
     {
         if (!isset(Atom::$app) || !isset(Atom::$app->config) || !Config::isLoaded('filesystem')) {
-            return [];
+            return Settings::of([]);
         }
 
-        $config = Atom::$app->config->get('filesystem');
-
-        return \is_array($config) && \is_array($config['upload'] ?? null) ? $config['upload'] : [];
+        return Settings::of(Atom::$app->config->get('filesystem'))->section('upload');
     }
 
     /**
@@ -198,7 +191,7 @@ final class BrowserUploadManager
             return $this->fail("No field \${$fieldName} in \$_FILES.");
         }
 
-        return $this->uploadSingle($source[$fieldName], $meta);
+        return $this->uploadSingle(Settings::of($source[$fieldName])->all(), $meta);
     }
 
     /**
@@ -213,7 +206,7 @@ final class BrowserUploadManager
             return $this->fail("No field \${$fieldName} in \$_FILES.");
         }
 
-        return $this->uploadMultiple($source[$fieldName], $meta);
+        return $this->uploadMultiple(Settings::of($source[$fieldName])->all(), $meta);
     }
 
     /**
@@ -266,7 +259,7 @@ final class BrowserUploadManager
         $session = [
             'upload_id' => $uploadId,
             'original_name' => $originalName,
-            'title' => $this->validateTitle((string) ($meta['title'] ?? \pathinfo($originalName, \PATHINFO_FILENAME))),
+            'title' => $this->validateTitle(Settings::of($meta)->string('title', \pathinfo($originalName, \PATHINFO_FILENAME))),
             'ext' => $ext,
             'total_size' => $totalSize,
             'total_chunks' => $totalChunks,
@@ -293,16 +286,16 @@ final class BrowserUploadManager
         $post = $postBag ?? $_POST;
         $files = $filesBag ?? $_FILES;
 
-        $chunkIndex = isset($post['chunk_index']) ? (int) $post['chunk_index'] : null;
-        if ($chunkIndex === null) {
+        $chunkIndex = $post['chunk_index'] ?? null;
+        if (!\is_scalar($chunkIndex)) {
             return $this->fail('No chunk_index.');
         }
 
-        if (!isset($files['file']['tmp_name']) || !\is_string($files['file']['tmp_name'])) {
+        $tmpName = Settings::of($files['file'] ?? null)->all()['tmp_name'] ?? null;
+        if (!\is_string($tmpName)) {
             return $this->fail('No chunk data to save.');
         }
 
-        $tmpName = $files['file']['tmp_name'];
         if (!\is_file($tmpName)) {
             return $this->fail('Failed to read chunk data.');
         }
@@ -320,7 +313,7 @@ final class BrowserUploadManager
             return $this->fail('Failed to read chunk data.');
         }
 
-        return $this->saveChunk($uploadId, $chunkIndex, $raw);
+        return $this->saveChunk($uploadId, (int) $chunkIndex, $raw);
     }
 
     /**
@@ -333,7 +326,7 @@ final class BrowserUploadManager
             return $this->fail('No upload session found.');
         }
 
-        $status = (string) ($session['status'] ?? '');
+        $status = Settings::of($session)->string('status');
         if ($status === 'cancelled') {
             return $this->fail('The upload was canceled.');
         }
@@ -344,7 +337,7 @@ final class BrowserUploadManager
             return $this->fail('The upload is now complete.');
         }
 
-        $totalChunks = (int) $session['total_chunks'];
+        $totalChunks = Settings::of($session)->int('total_chunks');
         if ($chunkIndex < 0 || $chunkIndex >= $totalChunks) {
             return $this->fail('Incorrect chunk number.');
         }
@@ -355,7 +348,7 @@ final class BrowserUploadManager
 
         $chunkBytes = \is_array($session['chunk_bytes'] ?? null) ? $session['chunk_bytes'] : [];
         $chunkBytes[$chunkIndex] = \strlen($chunkData);
-        if (\array_sum($chunkBytes) > (int) $session['total_size']) {
+        if (\array_sum($chunkBytes) > Settings::of($session)->int('total_size')) {
             return $this->fail('More data was sent than declared.');
         }
 
@@ -401,7 +394,7 @@ final class BrowserUploadManager
             return $this->fail('The upload was canceled.');
         }
 
-        $totalChunks = (int) $session['total_chunks'];
+        $totalChunks = Settings::of($session)->int('total_chunks');
         $received = \is_array($session['received_chunks'] ?? null) ? $session['received_chunks'] : [];
 
         if (\count($received) !== $totalChunks) {
@@ -455,13 +448,13 @@ final class BrowserUploadManager
             return $this->fail('The file exceeds the maximum size.');
         }
 
-        if ($finalSize !== (int) $session['total_size']) {
+        if ($finalSize !== Settings::of($session)->int('total_size')) {
             $this->safeUnlink($mergedTemp);
             return $this->fail('The file has a different size than declared.');
         }
 
         $mime = $this->detectMime($mergedTemp);
-        $ext = \strtolower((string) $session['ext']);
+        $ext = \strtolower(Settings::of($session)->string('ext'));
 
         $refusal = $this->refusalOf($mergedTemp, $ext, $mime);
         if ($refusal !== null) {
@@ -469,7 +462,7 @@ final class BrowserUploadManager
             return $this->fail($refusal);
         }
 
-        $originalName = (string) $session['original_name'];
+        $originalName = Settings::of($session)->string('original_name');
         $target = $this->buildFinalPath($originalName);
         if (!$this->overwriteExisting && \file_exists($target)) {
             $target = $this->buildUniqueFinalPath($originalName);
@@ -642,7 +635,7 @@ final class BrowserUploadManager
             if (!$check['ok']) {
                 return $check;
             }
-            $totalSize += (int) $file['size'];
+            $totalSize += Settings::of($file)->int('size');
         }
 
         if ($totalSize > $this->maxTotalSize) {
@@ -671,7 +664,7 @@ final class BrowserUploadManager
     private function moveUploadedFile(array $file, array $meta): array
     {
         if (($file['error'] ?? \UPLOAD_ERR_NO_FILE) !== \UPLOAD_ERR_OK) {
-            return $this->fail($this->uploadErrorMessage((int) $file['error']));
+            return $this->fail($this->uploadErrorMessage(Settings::of($file)->int('error', \UPLOAD_ERR_NO_FILE)));
         }
 
         // Unqualified is_uploaded_file / move_uploaded_file so namespace test mocks resolve cleanly
@@ -679,15 +672,15 @@ final class BrowserUploadManager
             return $this->fail('Invalid upload file.');
         }
 
-        $originalName = $this->sanitizeFilename((string) ($file['name'] ?? ''));
+        $originalName = $this->sanitizeFilename(Settings::of($file)->string('name'));
         if ($originalName === '') {
             return $this->fail('Empty filename.');
         }
 
         $ext = \strtolower(\pathinfo($originalName, \PATHINFO_EXTENSION));
-        $size = (int) ($file['size'] ?? 0);
+        $size = Settings::of($file)->int('size');
         $mime = $this->detectMime($file['tmp_name']);
-        $title = $this->validateTitle((string) ($meta['title'] ?? \pathinfo($originalName, \PATHINFO_FILENAME)));
+        $title = $this->validateTitle(Settings::of($meta)->string('title', \pathinfo($originalName, \PATHINFO_FILENAME)));
 
         if ($size <= 0) {
             return $this->fail('The file is empty.');
@@ -731,19 +724,19 @@ final class BrowserUploadManager
     private function validateUploadedFile(array $file, array $meta = []): array
     {
         if (($file['error'] ?? \UPLOAD_ERR_NO_FILE) !== \UPLOAD_ERR_OK) {
-            return $this->fail($this->uploadErrorMessage((int) $file['error']));
+            return $this->fail($this->uploadErrorMessage(Settings::of($file)->int('error', \UPLOAD_ERR_NO_FILE)));
         }
 
         if (!isset($file['tmp_name']) || !\is_string($file['tmp_name']) || !is_uploaded_file($file['tmp_name'])) {
             return $this->fail('Invalid upload file.');
         }
 
-        $originalName = $this->sanitizeFilename((string) ($file['name'] ?? ''));
+        $originalName = $this->sanitizeFilename(Settings::of($file)->string('name'));
         if ($originalName === '') {
             return $this->fail('Invalid file name.');
         }
 
-        $size = (int) ($file['size'] ?? 0);
+        $size = Settings::of($file)->int('size');
         if ($size <= 0) {
             return $this->fail('The file is empty.');
         }
@@ -758,7 +751,7 @@ final class BrowserUploadManager
             return $this->fail($refusal);
         }
 
-        $this->validateTitle((string) ($meta['title'] ?? \pathinfo($originalName, \PATHINFO_FILENAME)));
+        $this->validateTitle(Settings::of($meta)->string('title', \pathinfo($originalName, \PATHINFO_FILENAME)));
 
         return $this->ok([]);
     }
@@ -836,14 +829,20 @@ final class BrowserUploadManager
 
         $normalized = [];
         $count = \count($files['name']);
+        $column = static fn(string $name): array => \is_array($files[$name] ?? null) ? $files[$name] : [];
+        $names = $files['name'];
+        $types = $column('type');
+        $paths = $column('tmp_name');
+        $errors = $column('error');
+        $sizes = $column('size');
 
         for ($i = 0; $i < $count; $i++) {
             $normalized[] = [
-                'name' => $files['name'][$i] ?? '',
-                'type' => $files['type'][$i] ?? '',
-                'tmp_name' => $files['tmp_name'][$i] ?? '',
-                'error' => $files['error'][$i] ?? \UPLOAD_ERR_NO_FILE,
-                'size' => $files['size'][$i] ?? 0,
+                'name' => $names[$i] ?? '',
+                'type' => $types[$i] ?? '',
+                'tmp_name' => $paths[$i] ?? '',
+                'error' => $errors[$i] ?? \UPLOAD_ERR_NO_FILE,
+                'size' => $sizes[$i] ?? 0,
             ];
         }
 
@@ -994,7 +993,7 @@ final class BrowserUploadManager
         }
 
         $data = \json_decode($json, true);
-        return \is_array($data) ? $data : null;
+        return \is_array($data) ? Settings::of($data)->all() : null;
     }
 
     /**
@@ -1047,7 +1046,7 @@ final class BrowserUploadManager
      */
     private function getProgressFromSession(array $session): int
     {
-        $total = (int) ($session['total_chunks'] ?? 0);
+        $total = Settings::of($session)->int('total_chunks');
         if ($total <= 0) {
             return 0;
         }

@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Atom\DateTime;
 
+use Atom\Config\Settings;
 use Carbon\Carbon;
 use Carbon\Month;
 use Carbon\WeekDay;
+use Closure;
 use DateTimeInterface;
 use Override;
 use Stringable;
@@ -39,23 +41,24 @@ final class DateTime extends Carbon implements Stringable
             return;
         }
 
+        $settings = Settings::of(\get_object_vars($config));
         if (!\defined('ATOM_TIMEZONE')) {
-            \define('ATOM_TIMEZONE', (string) $config->timezone);
+            \define('ATOM_TIMEZONE', $settings->string('timezone'));
         }
         if (!\defined('ATOM_DATETIME')) {
-            \define('ATOM_DATETIME', (string) $config->datetime);
+            \define('ATOM_DATETIME', $settings->string('datetime'));
         }
         if (!\defined('ATOM_DATE')) {
-            \define('ATOM_DATE', (string) $config->date);
+            \define('ATOM_DATE', $settings->string('date'));
         }
         if (!\defined('ATOM_TIME')) {
-            \define('ATOM_TIME', (string) $config->time);
+            \define('ATOM_TIME', $settings->string('time'));
         }
         if (!\defined('ATOM_LOCAE')) {
-            \define('ATOM_LOCAE', (string) $config->locale);
+            \define('ATOM_LOCAE', $settings->string('locale'));
         }
         if (!\defined('ATOM_LOCALE')) {
-            \define('ATOM_LOCALE', (string) $config->locale);
+            \define('ATOM_LOCALE', $settings->string('locale'));
         }
 
         self::$isSetDefine = true;
@@ -69,10 +72,7 @@ final class DateTime extends Carbon implements Stringable
 
         \date_default_timezone_set('UTC');
 
-        $locale = \defined('ATOM_LOCALE')
-            ? (string) \ATOM_LOCALE
-            : (\defined('ATOM_LOCAE') ? (string) \ATOM_LOCAE : '');
-
+        $locale = self::globalLocale('');
         if ($locale !== '') {
             parent::setLocale($locale);
         }
@@ -83,17 +83,14 @@ final class DateTime extends Carbon implements Stringable
     public function setDefaultTimezone(): bool
     {
         if (\defined('ATOM_TIMEZONE')) {
-            $locale = \defined('ATOM_LOCALE')
-                ? (string) \ATOM_LOCALE
-                : (\defined('ATOM_LOCAE') ? (string) \ATOM_LOCAE : 'en');
-
-            $this->timezone(\ATOM_TIMEZONE);
+            $timezone = self::globalSetting('ATOM_TIMEZONE', 'UTC');
+            $this->timezone($timezone);
             $this->settings([
-                'toStringFormat' => \defined('ATOM_DATETIME') ? \ATOM_DATETIME : 'Y-m-d H:i:s',
-                'dateFormat' => \defined('ATOM_DATE') ? \ATOM_DATE : 'Y-m-d',
-                'timeFormat' => \defined('ATOM_TIME') ? \ATOM_TIME : 'H:i:s',
-                'locale' => $locale,
-                'timezone' => \ATOM_TIMEZONE,
+                'toStringFormat' => self::globalSetting('ATOM_DATETIME', 'Y-m-d H:i:s'),
+                'dateFormat' => self::globalSetting('ATOM_DATE', 'Y-m-d'),
+                'timeFormat' => self::globalSetting('ATOM_TIME', 'H:i:s'),
+                'locale' => self::globalLocale('en'),
+                'timezone' => $timezone,
             ]);
             return true;
         }
@@ -107,26 +104,17 @@ final class DateTime extends Carbon implements Stringable
             return false;
         }
 
-        $resolveLocale = static fn(): string => \defined('ATOM_LOCALE')
-            ? (string) \ATOM_LOCALE
-            : (\defined('ATOM_LOCAE') ? (string) \ATOM_LOCAE : 'en');
+        $formatter = static function (string $constant, string $default): Closure {
+            return function (DateTimeInterface|WeekDay|Month|string|int|float|null $other = null) use ($constant, $default): string {
+                $date = self::parse($other);
+                $date->locale(self::globalLocale('en'));
 
-        $resolveTimezone = static fn(): string => \defined('ATOM_TIMEZONE') ? (string) \ATOM_TIMEZONE : 'UTC';
-        $resolveDateTimeFmt = static fn(): string => \defined('ATOM_DATETIME') ? (string) \ATOM_DATETIME : 'Y-m-d H:i:s';
-        $resolveDateFmt = static fn(): string => \defined('ATOM_DATE') ? (string) \ATOM_DATE : 'Y-m-d';
-        $resolveTimeFmt = static fn(): string => \defined('ATOM_TIME') ? (string) \ATOM_TIME : 'H:i:s';
-
-        $formatDateTime = function (DateTimeInterface|WeekDay|Month|string|int|float|null $other = null) use ($resolveLocale, $resolveTimezone, $resolveDateTimeFmt): string {
-            return self::parse($other)->locale($resolveLocale())->timezone($resolveTimezone())->format($resolveDateTimeFmt());
+                return $date->timezone(self::globalSetting('ATOM_TIMEZONE', 'UTC'))->format(self::globalSetting($constant, $default));
+            };
         };
-
-        $formatDate = function (DateTimeInterface|WeekDay|Month|string|int|float|null $other = null) use ($resolveLocale, $resolveTimezone, $resolveDateFmt): string {
-            return self::parse($other)->locale($resolveLocale())->timezone($resolveTimezone())->format($resolveDateFmt());
-        };
-
-        $formatTime = function (DateTimeInterface|WeekDay|Month|string|int|float|null $other = null) use ($resolveLocale, $resolveTimezone, $resolveTimeFmt): string {
-            return self::parse($other)->locale($resolveLocale())->timezone($resolveTimezone())->format($resolveTimeFmt());
-        };
+        $formatDateTime = $formatter('ATOM_DATETIME', 'Y-m-d H:i:s');
+        $formatDate = $formatter('ATOM_DATE', 'Y-m-d');
+        $formatTime = $formatter('ATOM_TIME', 'H:i:s');
 
         $formatSql = function (DateTimeInterface|WeekDay|Month|string|int|float|null $other = null): string {
             return self::parse($other)->format('Y-m-d H:i:s.u');
@@ -163,10 +151,19 @@ final class DateTime extends Carbon implements Stringable
     #[Override]
     public function __toString(): string
     {
-        if (\defined('ATOM_DATETIME')) {
-            return $this->format((string) \ATOM_DATETIME);
-        }
+        return $this->format(self::globalSetting('ATOM_DATETIME', 'Y-m-d H:i:s'));
+    }
 
-        return $this->format('Y-m-d H:i:s');
+    /**
+     * Value of a constant made by `setGlobalDefine()`, or the default when it does not exist.
+     */
+    private static function globalSetting(string $constant, string $default): string
+    {
+        return \defined($constant) ? Settings::of([\constant($constant)])->string('0', $default) : $default;
+    }
+
+    private static function globalLocale(string $default): string
+    {
+        return self::globalSetting('ATOM_LOCALE', self::globalSetting('ATOM_LOCAE', $default));
     }
 }

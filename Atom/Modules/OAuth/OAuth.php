@@ -8,6 +8,7 @@ use Atom\Atom;
 use Atom\Cache\Contract\RedisAdapterInterface;
 use Atom\Cache\InMemoryRedisAdapter;
 use Atom\Cache\RespRedisAdapter;
+use Atom\Config\Settings;
 use Atom\HttpFoundation\Request;
 use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Terminal\Terminal;
@@ -62,26 +63,29 @@ final class OAuth implements AtomModuleInterface
         $this->account = $account ?? new Account();
         $this->randomizer = new Randomizer(new Secure());
 
-        $pkceCfg = \is_array($options['pkce'] ?? null) ? $options['pkce'] : [];
-        $this->pkceRequired = (bool) ($pkceCfg['required'] ?? true);
-        $this->allowPlainPkce = (bool) ($pkceCfg['allowPlainMethod'] ?? false);
-        $this->bindStateToSession = (bool) ($pkceCfg['bindStateToSession'] ?? true);
-        $this->stateTtl = Duration::fromSeconds(\clamp((int) ($pkceCfg['stateTtlSeconds'] ?? 600), 30, 7200));
-        $this->authCodeTtl = Duration::fromSeconds(\clamp((int) ($pkceCfg['authCodeTtlSeconds'] ?? 300), 30, 3600));
+        $settings = Settings::of($options);
+        $pkce = $settings->section('pkce');
+        $this->pkceRequired = $pkce->bool('required', true);
+        $this->allowPlainPkce = $pkce->bool('allowPlainMethod');
+        $this->bindStateToSession = $pkce->bool('bindStateToSession', true);
+        $this->stateTtl = Duration::fromSeconds(\clamp($pkce->int('stateTtlSeconds', 600), 30, 7200));
+        $this->authCodeTtl = Duration::fromSeconds(\clamp($pkce->int('authCodeTtlSeconds', 300), 30, 3600));
 
-        $tokCfg = \is_array($options['tokens'] ?? null) ? $options['tokens'] : [];
-        $this->accessTtl = Duration::fromSeconds(\clamp((int) ($tokCfg['accessTtlSeconds'] ?? 3600), 60, 86_400 * 30));
-        $this->refreshTtl = Duration::fromSeconds(\clamp((int) ($tokCfg['refreshTtlSeconds'] ?? 2_592_000), 300, 86_400 * 365));
-        $this->rotateRefreshTokens = (bool) ($tokCfg['rotateRefreshTokens'] ?? true);
+        $tokens = $settings->section('tokens');
+        $this->accessTtl = Duration::fromSeconds(\clamp($tokens->int('accessTtlSeconds', 3600), 60, 86_400 * 30));
+        $this->refreshTtl = Duration::fromSeconds(\clamp($tokens->int('refreshTtlSeconds', 2_592_000), 300, 86_400 * 365));
+        $this->rotateRefreshTokens = $tokens->bool('rotateRefreshTokens', true);
 
-        $uaCfg = \is_array($options['userAuth'] ?? null) ? $options['userAuth'] : [];
-        $this->syncSession = (bool) ($uaCfg['syncSession'] ?? true);
-        $this->hydrateBearerOnRequest = (bool) ($uaCfg['hydrateBearerOnRequest'] ?? true);
-        $this->authHeaderName = (string) ($uaCfg['authorizationHeader'] ?? 'Authorization');
+        $userAuth = $settings->section('userAuth');
+        $this->syncSession = $userAuth->bool('syncSession', true);
+        $this->hydrateBearerOnRequest = $userAuth->bool('hydrateBearerOnRequest', true);
+        $this->authHeaderName = $userAuth->string('authorizationHeader', 'Authorization');
 
-        $redisChoice = \is_array($options['choices']['redis'] ?? null)
-            ? $options['choices']['redis']
-            : (\is_array($options['driver'] ?? null) && ($options['driver']['driver'] ?? '') === 'redis' ? $options['driver'] : []);
+        $choices = $settings->section('choices')->all();
+        $driver = $settings->section('driver')->all();
+        $redisChoice = \is_array($choices['redis'] ?? null)
+            ? Settings::of($choices['redis'])->all()
+            : (($driver['driver'] ?? '') === 'redis' ? $driver : []);
         $redisOn = (bool) ($redisChoice['on'] ?? (($options['default'] ?? 'redis') === 'redis'));
 
         if ($redisAdapter !== null) {
@@ -130,7 +134,7 @@ final class OAuth implements AtomModuleInterface
     public function boot(Atom $app): void
     {
         $oauthCfg = $app->config->get('oauth');
-        if (!\is_array($oauthCfg) || empty($oauthCfg['on'])) {
+        if (empty($oauthCfg['on'])) {
             return;
         }
 
@@ -160,7 +164,7 @@ final class OAuth implements AtomModuleInterface
                 if ($app->user !== null) {
                     return;
                 }
-                $header = $app->request->getHeader($this->authHeaderName);
+                $header = $app->request?->getHeader($this->authHeaderName);
                 if ($header !== null && $header !== '') {
                     $this->authenticateFromHeader($header, $app);
                 }
@@ -193,9 +197,10 @@ final class OAuth implements AtomModuleInterface
         $verifier = OAuthPkce::generateCodeVerifier(32);
         $challenge = OAuthPkce::computeS256Challenge($verifier);
 
+        $chosen = Settings::of($provider);
         $configuredScopes = \is_array($provider['scopes'] ?? null) ? $provider['scopes'] : [];
-        $scopes = \array_values(\array_unique(\array_map(\strval(...), [...$configuredScopes, ...$extraScopes])));
-        $redirectUri = $redirectUriOverride ?? (string) ($provider['redirectUri'] ?? '');
+        $scopes = \array_values(\array_unique(Settings::texts([...$configuredScopes, ...$extraScopes])));
+        $redirectUri = $redirectUriOverride ?? $chosen->string('redirectUri');
 
         $this->store->put('state', $state, [
             'provider' => $providerName,
@@ -206,10 +211,10 @@ final class OAuth implements AtomModuleInterface
             'browser' => $this->browserMark(create: true),
         ], $this->stateTtl);
 
-        $baseUri = new Uri((string) $provider['authorizeUrl']);
+        $baseUri = new Uri($chosen->string('authorizeUrl'));
         $queryString = \http_build_query([
             'response_type' => 'code',
-            'client_id' => (string) $provider['clientId'],
+            'client_id' => $chosen->string('clientId'),
             'redirect_uri' => $redirectUri,
             'scope' => \implode(' ', $scopes),
             'state' => $state,
@@ -244,7 +249,7 @@ final class OAuth implements AtomModuleInterface
             throw new RuntimeException('Invalid, expired, or already-used OAuth state parameter.');
         }
 
-        $browser = (string) ($stored['browser'] ?? '');
+        $browser = Settings::of($stored)->string('browser');
         if ($browser !== '' && !\hash_equals($browser, $this->browserMark(create: false))) {
             throw new RuntimeException('The OAuth state parameter was issued to another browser.');
         }
@@ -346,16 +351,17 @@ final class OAuth implements AtomModuleInterface
             throw new RuntimeException('Invalid, expired, or already redeemed OAuth authorization code.');
         }
 
-        if (!\hash_equals((string) ($codeData['clientId'] ?? ''), $clientId)) {
+        $issued = Settings::of($codeData);
+        if (!\hash_equals($issued->string('clientId'), $clientId)) {
             throw new RuntimeException('OAuth client_id mismatch during code exchange.');
         }
 
-        if (!\hash_equals((string) ($codeData['redirectUri'] ?? ''), $redirectUri)) {
+        if (!\hash_equals($issued->string('redirectUri'), $redirectUri)) {
             throw new RuntimeException('OAuth redirect_uri mismatch during code exchange.');
         }
 
-        $storedChallenge = (string) ($codeData['codeChallenge'] ?? '');
-        $challengeMethod = (string) ($codeData['codeChallengeMethod'] ?? 'S256');
+        $storedChallenge = $issued->string('codeChallenge');
+        $challengeMethod = $issued->string('codeChallengeMethod', 'S256');
 
         if ($this->pkceRequired || $storedChallenge !== '') {
             if (!OAuthPkce::verifyChallenge($codeVerifier, $storedChallenge, $challengeMethod, $this->allowPlainPkce)) {
@@ -365,10 +371,7 @@ final class OAuth implements AtomModuleInterface
 
         /** @var int|string $userId */
         $userId = $codeData['userId'];
-        /** @var list<string> $scopes */
-        $scopes = \is_array($codeData['scopes'] ?? null)
-            ? \array_values(\array_map(\strval(...), $codeData['scopes']))
-            : ['profile'];
+        $scopes = \is_array($codeData['scopes'] ?? null) ? Settings::texts($codeData['scopes']) : ['profile'];
 
         return $this->issueTokenPair($userId, $clientId, $scopes);
     }
@@ -431,11 +434,8 @@ final class OAuth implements AtomModuleInterface
 
         /** @var int|string $userId */
         $userId = $record['userId'];
-        $clientId = (string) ($record['clientId'] ?? 'atom-first-party');
-        /** @var list<string> $scopes */
-        $scopes = \is_array($record['scopes'] ?? null)
-            ? \array_values(\array_map(\strval(...), $record['scopes']))
-            : ['profile'];
+        $clientId = Settings::of($record)->string('clientId', 'atom-first-party');
+        $scopes = \is_array($record['scopes'] ?? null) ? Settings::texts($record['scopes']) : ['profile'];
 
         return $this->issueTokenPair($userId, $clientId, $scopes);
     }
@@ -457,7 +457,7 @@ final class OAuth implements AtomModuleInterface
             return null;
         }
 
-        if (isset($record['expiresAt']) && (int) $record['expiresAt'] < \time()) {
+        if (isset($record['expiresAt']) && Settings::of($record)->int('expiresAt') < \time()) {
             $this->store->delete('access', $accessToken);
             return null;
         }
@@ -533,7 +533,7 @@ final class OAuth implements AtomModuleInterface
                 return null;
             }
             $userAuth = \is_array($this->config['userAuth'] ?? null) ? $this->config['userAuth'] : [];
-            $scopes = \array_map(\strval(...), \array_values((array) ($claims['scopes'] ?? [])));
+            $scopes = Settings::texts((array) ($claims['scopes'] ?? []));
             $isWhole = \in_array('*', $scopes, true) || !($userAuth['permissionsFromScopes'] ?? true);
             $targetApp->permissionLimit = $isWhole ? ['*'] : $scopes;
             // Only for this request. A session would let the visitor stay signed in after the token expires or is revoked.

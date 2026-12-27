@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\KeyRotation;
 
 use Atom\Config\Env\EnvEditor;
+use Atom\Config\Settings;
 use Atom\HttpClient\Exception\HttpClientException;
 use Atom\HttpClient\HttpClient;
 use Closure;
@@ -148,7 +149,7 @@ final readonly class RotationCoordinator
         $box = RotationMessages::encrypt(
             ['keys' => $common, 'identity' => $identity],
             $secret,
-            (string) ($hello['exchange'] ?? ''),
+            Settings::of($hello)->string('exchange'),
             "{$id}|{$this->keys->name()}|{$peer->name}",
         );
         $next = $this->send($peer, 'prepare', $id, ['exchange' => $public, 'box' => $box], attempts: 1)['identity'] ?? '';
@@ -241,10 +242,11 @@ final readonly class RotationCoordinator
         }
 
         $answer = $this->send($peer, 'test', $id, ['challenge' => $challenge, 'proofs' => $proofs]);
+        $received = Settings::of($answer['proofs'] ?? null)->all();
         $results = [];
         foreach (\is_array($answer['same'] ?? null) ? $answer['same'] : [] as $name => $isSame) {
             $results[(string) $name] = $isSame === true && isset($proofs[$name])
-                && RotationProof::isCorrect($answer['proofs'][$name] ?? null, RotationProof::ANSWER, $challenge, (string) $name, $this->keys->current((string) $name));
+                && RotationProof::isCorrect($received[$name] ?? null, RotationProof::ANSWER, $challenge, (string) $name, $this->keys->current((string) $name));
         }
 
         return $results;
@@ -332,7 +334,7 @@ final readonly class RotationCoordinator
             throw new RotationException("The answer does not come from {$peer->name}.");
         }
         if (($answer['data']['ok'] ?? false) !== true) {
-            throw new RotationException("{$peer->name}: " . (string) ($answer['data']['error'] ?? 'unknown error'), ($answer['data']['isMismatch'] ?? false) === true);
+            throw new RotationException("{$peer->name}: " . Settings::of($answer['data'])->string('error', 'unknown error'), ($answer['data']['isMismatch'] ?? false) === true);
         }
 
         return $answer['data'];

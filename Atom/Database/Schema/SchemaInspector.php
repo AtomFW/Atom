@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\DataBase\Schema;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Schema\AbstractSchemaManager;
 use Doctrine\DBAL\Schema\ForeignKeyConstraint;
 use Doctrine\DBAL\Types\StringType;
@@ -51,7 +52,7 @@ final readonly class SchemaInspector implements SchemaInspectorInterface
      */
     public function columnNames(string $table): array
     {
-        if (!$this->tableExists($table)) {
+        if ($table === '' || !$this->tableExists($table)) {
             return [];
         }
 
@@ -68,7 +69,7 @@ final readonly class SchemaInspector implements SchemaInspectorInterface
      */
     public function isTextColumn(string $table, string $column): bool
     {
-        foreach ($this->tableExists($table) ? $this->manager()->introspectTableColumnsByQuotedName($table) : [] as $found) {
+        foreach ($table !== '' && $this->tableExists($table) ? $this->manager()->introspectTableColumnsByQuotedName($table) : [] as $found) {
             if (self::contains([$found->getObjectName()->getIdentifier()->getValue()], $column)) {
                 return $found->getType() instanceof StringType || $found->getType() instanceof TextType;
             }
@@ -90,7 +91,7 @@ final readonly class SchemaInspector implements SchemaInspectorInterface
      */
     public function indexNames(string $table): array
     {
-        if (!$this->tableExists($table)) {
+        if ($table === '' || !$this->tableExists($table)) {
             return [];
         }
 
@@ -207,7 +208,7 @@ final readonly class SchemaInspector implements SchemaInspectorInterface
      */
     private function foreignKeys(string $table): array
     {
-        return $this->tableExists($table)
+        return $table !== '' && $this->tableExists($table)
             ? $this->manager()->introspectTableForeignKeyConstraintsByQuotedName($table)
             : [];
     }
@@ -247,6 +248,9 @@ final readonly class SchemaInspector implements SchemaInspectorInterface
         return $this->connection->quoteSingleIdentifier($identifier);
     }
 
+    /**
+     * @return AbstractSchemaManager<AbstractPlatform>
+     */
     private function manager(): AbstractSchemaManager
     {
         SchemaTypes::teach($this->connection->getDatabasePlatform());

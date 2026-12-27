@@ -351,6 +351,20 @@ final class PermissionApprovalTest extends TestCase
         $run('permission:role-off', 'moderator');
         self::assertStringContainsString('off', $run('permission:roles'));
         $run('permission:role-on', 'moderator');
+
+        $carl = $this->addPerson();
+        $run('permission:assign', (string) $carl, 'moderator');
+        $run('permission:role-deny', 'moderator', 'posts.hide');
+        self::assertFalse($this->mayNow($carl, 'posts.hide'));
+        $run('permission:role-clear', 'moderator', 'posts.hide');
+        self::assertTrue($this->mayNow($carl, 'posts.hide'));
+        $bert = $this->addPerson();
+        $run('permission:allow', (string) $bert, 'posts.hide');
+        self::assertTrue($this->mayNow($bert, 'posts.hide'));
+
+        $refused = (string) $this->toolsOf($this->addPerson('super_admin'))->setMainRole($bert, 'super_admin')->requestId;
+        $run('permission:reject', $refused, '--note=Pomyłka');
+        self::assertStringNotContainsString('setMainRole', $run('permission:requests'));
     }
 
     /**

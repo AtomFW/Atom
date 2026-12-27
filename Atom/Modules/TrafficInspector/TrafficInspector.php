@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\TrafficInspector;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
@@ -94,7 +95,7 @@ final class TrafficInspector implements AtomModuleInterface, RuntimeProbeInterfa
 
     private int $stageCounter = 0;
 
-    /** @var array<string, mixed> */
+    /** @var array{matchedPattern?: ?string, handlerSummary?: string, handlerFile?: ?string, handlerLine?: ?int, routeParams?: array<string, mixed>} */
     private array $activeRouteInfo = [];
 
     /** @var list<array{statusCode: int, reason: string, file: ?string, line: ?int, function: ?string}> */
@@ -139,10 +140,8 @@ final class TrafficInspector implements AtomModuleInterface, RuntimeProbeInterfa
     {
         $this->app = $app;
         $inspCfg = $app->config->get('inspector');
-        if (\is_array($inspCfg)) {
-            $this->config = $inspCfg;
-            $this->applyConfiguration($inspCfg);
-        }
+        $this->config = $inspCfg;
+        $this->applyConfiguration($inspCfg);
 
         // Strict zero-overhead production guard
         if (!$this->enabled) {
@@ -157,14 +156,14 @@ final class TrafficInspector implements AtomModuleInterface, RuntimeProbeInterfa
             $app->router->get($base, #[PublicRoute] function (Request $req, Response $res): string {
                 $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'text/html; charset=utf-8');
-                $traceId = (string) ($req->getQueryParams()['trace'] ?? '');
+                $traceId = Settings::of($req->getQueryParams())->string('trace');
                 return $this->renderVisualInspector($traceId !== '' ? $traceId : null);
             });
 
             $app->router->get($base . '/json', #[PublicRoute] function (Request $req, Response $res): string {
                 $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'application/json; charset=utf-8');
-                $traceId = (string) ($req->getQueryParams()['trace'] ?? '');
+                $traceId = Settings::of($req->getQueryParams())->string('trace');
                 $trace = $traceId !== '' ? $this->getTrace($traceId) : $this->lastTrace();
                 return \json_encode(
                     $trace !== null ? $trace->toArray() : ['empty' => true],
@@ -408,22 +407,26 @@ final class TrafficInspector implements AtomModuleInterface, RuntimeProbeInterfa
      */
     private function applyConfiguration(array $options): void
     {
-        $this->enabled = (bool) ($options['on'] ?? false);
+        $settings = Settings::of($options);
+        $this->enabled = $settings->bool('on');
 
-        $driverCfg = \is_array($options['driver'] ?? null)
-            ? $options['driver']
-            : (\is_array($options['choices']['memory'] ?? null) ? $options['choices']['memory'] : []);
-        $this->maxTraces = \clamp((int) ($driverCfg['maxTraces'] ?? 50), 1, 500);
+        $driver = \is_array($options['driver'] ?? null)
+            ? $settings->section('driver')
+            : $settings->section('choices')->section('memory');
+        $this->maxTraces = \clamp($driver->int('maxTraces', 50), 1, 500);
 
-        $cap = \is_array($options['capture'] ?? null) ? $options['capture'] : [];
-        $this->trackIncludedFiles = (bool) ($cap['trackIncludedFiles'] ?? true);
-        $this->maxBodyPreviewBytes = \clamp((int) ($cap['maxBodyPreviewBytes'] ?? 4096), 256, 131_072);
-        $this->exposeHttpDashboard = (bool) ($cap['exposeHttpDashboard'] ?? true);
-        $this->dashboardPath = (string) ($cap['dashboardPath'] ?? '/_atom/traffic');
-        $this->dashboardGate = new AddressGate((string) ($cap['allowedIps'] ?? AddressGate::LOCAL_ONLY));
+        $capture = $settings->section('capture');
+        $this->trackIncludedFiles = $capture->bool('trackIncludedFiles', true);
+        $this->maxBodyPreviewBytes = \clamp($capture->int('maxBodyPreviewBytes', 4096), 256, 131_072);
+        $this->exposeHttpDashboard = $capture->bool('exposeHttpDashboard', true);
+        $this->dashboardPath = $capture->string('dashboardPath', '/_atom/traffic');
+        $this->dashboardGate = new AddressGate($capture->string('allowedIps', AddressGate::LOCAL_ONLY));
 
-        $redact = $cap['redactKeys'] ?? ['password', 'passwd', 'secret', 'token', 'api_key', 'apikey', 'authorization', 'cookie', 'session', 'sessid', 'private_key', 'card', 'cvv'];
-        $this->redactKeys = \is_array($redact) ? \array_values(\array_map(\strtolower(...), \array_map(\strval(...), $redact))) : [];
+        $redact = $capture->all()['redactKeys'] ?? ['password', 'passwd', 'secret', 'token', 'api_key', 'apikey', 'authorization', 'cookie', 'session', 'sessid', 'private_key', 'card', 'cvv'];
+        $this->redactKeys = \array_map(
+            static fn(string $key): string => \strtolower(\trim($key)),
+            \is_array($redact) ? Settings::texts($redact) : \explode(',', $capture->string('redactKeys')),
+        );
     }
 
     /**
@@ -464,7 +467,7 @@ final class TrafficInspector implements AtomModuleInterface, RuntimeProbeInterfa
         if ($targetApp !== null && $targetApp->user instanceof UserModel) {
             $pk = ($targetApp->user::class)::primaryKey();
             $uid = $targetApp->user->{$pk} ?? '?';
-            $actor = $targetApp->user->getDisplayName() . ' (ID: ' . (string) $uid . ')';
+            $actor = $targetApp->user->getDisplayName() . ' (ID: ' . (\is_scalar($uid) ? (string) $uid : '?') . ')';
         }
 
         $rawBody = $request->getRawBody();
@@ -473,10 +476,10 @@ final class TrafficInspector implements AtomModuleInterface, RuntimeProbeInterfa
         return [
             'method' => $method,
             'url' => $url,
-            'fullUri' => (string) ($server['REQUEST_URI'] ?? $url),
-            'protocol' => (string) ($server['SERVER_PROTOCOL'] ?? 'HTTP/1.1'),
+            'fullUri' => Settings::of($server)->string('REQUEST_URI', $url),
+            'protocol' => Settings::of($server)->string('SERVER_PROTOCOL', 'HTTP/1.1'),
             'scheme' => (!empty($server['HTTPS']) && $server['HTTPS'] !== 'off') ? 'https' : 'http',
-            'host' => $rawHeaders['Host'] ?? (string) ($server['SERVER_NAME'] ?? 'localhost'),
+            'host' => $rawHeaders['Host'] ?? Settings::of($server)->string('SERVER_NAME', 'localhost'),
             'clientIp' => $clientIp,
             'proxyChain' => $proxyChain,
             'clientType' => $clientType,
@@ -675,7 +678,7 @@ final class TrafficInspector implements AtomModuleInterface, RuntimeProbeInterfa
             return \sprintf('Status HTTP %d — %s.', $status, $lastStatusChange['reason']);
         }
 
-        $handler = (string) ($this->activeRouteInfo['handlerSummary'] ?? 'kontroler/widok');
+        $handler = $this->activeRouteInfo['handlerSummary'] ?? 'kontroler/widok';
         return \sprintf('Pomyślne obsłużenie trasy przez %s ze statusem HTTP %d.', $handler, $status);
     }
 

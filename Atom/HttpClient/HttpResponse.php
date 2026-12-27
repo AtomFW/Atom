@@ -292,7 +292,7 @@ final readonly class HttpResponse
     {
         $part = $path . '.' . \bin2hex(\random_bytes(6)) . '.part';
         $written = \file_put_contents($part, $this->body);
-        if ($written !== \strlen($this->body) || !\rename($part, $path)) {
+        if ($written === false || $written !== \strlen($this->body) || !\rename($part, $path)) {
             if (\is_file($part)) {
                 \unlink($part);
             }

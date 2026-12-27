@@ -363,6 +363,12 @@ final class FileSafetyScannerTest extends TestCase
         }
     }
 
+    public function testSignatureWithoutATextIsRefused(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new FileSafetyScanner(['signatures' => ['eval(', ['regexp' => '/x/']]]);
+    }
+
     /**
      * Test is safe with non existent path.
      */

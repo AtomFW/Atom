@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Atom\Modules\SchemaOrg;
 
+use Atom\Config\Settings;
+
 /**
  * Generates Schema.org WebPage JSON-LD metadata safely without undefined property warnings.
  */
@@ -14,11 +16,12 @@ final readonly class SchemeGenerate
      */
     public static function autoGenerate(array $option, object $data): string
     {
-        $uri = \property_exists($data, 'uri') ? (string) ($data->uri ?? '') : '';
-        $imageBase = \property_exists($data, 'image') ? (string) ($data->image ?? '') : '';
-        $iconSuffix = isset($option['iconSvg']) ? (string) $option['iconSvg'] : '';
-        $lang = \property_exists($data, 'lang') ? (string) ($data->lang ?? '') : '';
-        $title = \property_exists($data, 'title') ? (string) ($data->title ?? '') : '';
+        $page = Settings::of(\get_object_vars($data));
+        $uri = $page->string('uri');
+        $imageBase = $page->string('image');
+        $iconSuffix = Settings::of($option)->string('iconSvg');
+        $lang = $page->string('lang');
+        $title = $page->string('title');
 
         $scheme = SchemaWrapper::webPage()
             ->url($uri)

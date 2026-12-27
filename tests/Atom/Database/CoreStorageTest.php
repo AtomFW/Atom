@@ -32,6 +32,7 @@ use Atom\Security\SafetyDataStructureVariable;
 use Atom\Server\ServerIdentity;
 use Atom\Types\Point;
 use Atom\Uuid\Uuid;
+use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\SimpleCache\CacheInterface;
@@ -185,6 +186,37 @@ final class CoreStorageTest extends TestCase
             $db->fetchRow('allowed_values', [...$role, 'value_key' => 'data_protection_officer'])['value_label'] ?? null,
         );
         self::assertFalse($db->exists('allowed_values', [...$role, 'value_key' => 'ovner']));
+    }
+
+    public function testHandlerOfATaskMayBeAMethodOfAnObject(): void
+    {
+        $handler = new class {
+            /** @var list<string> */
+            public array $done = [];
+
+            public function handle(StoredTask $task): void
+            {
+                $this->done[] = $task->name;
+            }
+        };
+        $manager = new QueueManager(
+            ['drivers' => ['default' => [
+                'dsn' => 'doctrine://default',
+                'options' => ['pdo' => self::openDatabase('sqlite'), 'table' => 'with_method'],
+            ]]],
+            [StoredTask::class => [$handler, 'handle']],
+        );
+        $manager->dispatch(new StoredTask('one'));
+        $manager->runWorker('default', ['sleep_ms' => 0, 'limit' => 1]);
+
+        self::assertSame(['one'], $handler->done);
+    }
+
+    public function testMisspeltSettingOfTheQueueIsRefused(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('retry');
+        new QueueManager(['drivers' => [], 'retry' => []]);
     }
 
     public function testQueueManagerTakesTheConnectionOfTheApplication(): void
@@ -584,5 +616,12 @@ final class StoredNote extends DbModel
     public function rules(): array
     {
         return [];
+    }
+}
+
+final readonly class StoredTask implements TaskInterface
+{
+    public function __construct(public string $name = '')
+    {
     }
 }

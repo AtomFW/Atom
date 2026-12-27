@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Session;
 
+use Atom\Config\Settings;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Session\Store\SessionStoreInterface;
@@ -45,9 +46,10 @@ final class RequestSession
         private readonly Response $response,
         private readonly array $config = [],
     ) {
-        $name = \preg_replace('/[^a-zA-Z0-9_\-]/', '', (string) ($config['sessionName'] ?? '')) ?? '';
+        $settings = Settings::of($config);
+        $name = \preg_replace('/[^a-zA-Z0-9_\-]/', '', $settings->string('sessionName')) ?? '';
         $this->cookieName = $name !== '' ? $name : 'ATOM_SESSION';
-        $this->lifetimeSeconds = \clamp((int) ($config['lifetime'] ?? 240), 1, 5_256_000) * 60;
+        $this->lifetimeSeconds = \clamp($settings->int('lifetime', 240), 1, 5_256_000) * 60;
     }
 
     public function get(string $name): mixed
@@ -174,8 +176,9 @@ final class RequestSession
             return;
         }
 
-        $this->sendCookie($this->id, $this->cookieExpiry());
-        $this->store->write(self::storageKey($this->id), [], [], $this->storageSeconds());
+        $id = $this->id;
+        $this->sendCookie($id, $this->cookieExpiry());
+        $this->store->write(self::storageKey($id), [], [], $this->storageSeconds());
     }
 
     private function startWhenMissing(): void
@@ -187,7 +190,7 @@ final class RequestSession
 
     private function start(): void
     {
-        $length = \clamp((int) ($this->config['sidLength'] ?? 48), self::MIN_ID_LENGTH, self::MAX_ID_LENGTH);
+        $length = \clamp(Settings::of($this->config)->int('sidLength', 48), self::MIN_ID_LENGTH, self::MAX_ID_LENGTH);
         $this->id = new Randomizer()->getBytesFromString(self::ID_ALPHABET, $length);
         $this->sendCookie($this->id, $this->cookieExpiry());
         $this->forbidCaching();
@@ -221,15 +224,16 @@ final class RequestSession
 
     private function sendCookie(#[SensitiveParameter] string $value, int $expires): void
     {
+        $settings = Settings::of($this->config);
         $this->response->setCookie(
             name: $this->cookieName,
             value: $value,
             expires: $expires,
-            path: (string) ($this->config['path'] ?? '/'),
-            domain: (string) ($this->config['domain'] ?? ''),
-            secure: (bool) ($this->config['secure'] ?? true),
-            httpOnly: (bool) ($this->config['httpOnly'] ?? true),
-            sameSite: \ucfirst(\strtolower((string) ($this->config['sameSite'] ?? 'Lax'))),
+            path: $settings->string('path', '/'),
+            domain: $settings->string('domain'),
+            secure: $settings->bool('secure', true),
+            httpOnly: $settings->bool('httpOnly', true),
+            sameSite: \ucfirst(\strtolower($settings->string('sameSite', 'Lax'))),
         );
     }
 

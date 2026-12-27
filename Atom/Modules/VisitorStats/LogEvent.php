@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\VisitorStats;
 
 use Atom\AllowedValue\AllowedValues;
+use Atom\Config\Settings;
 use Atom\DataBase\AutoMapped;
 use Atom\DataBase\Database;
 use Atom\DateTime\DateTime;
@@ -246,7 +247,7 @@ final readonly class LogEvent
                 self::SENSITIVE_KEYS,
                 static fn(string $token): bool => str_contains($lowKey, $token)
             );
-            $clean[$key] = $isSensitive ? '[REDACTED]' : (is_array($val) ? self::redactArray($val) : $val);
+            $clean[$key] = $isSensitive ? '[REDACTED]' : (is_array($val) ? self::redactArray(Settings::of($val)->all()) : $val);
         }
 
         return $clean;

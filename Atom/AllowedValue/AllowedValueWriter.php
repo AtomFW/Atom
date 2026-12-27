@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\AllowedValue;
 
 use Atom\DataBase\Database;
+use Atom\DataBase\Row;
 
 /**
  * Adds rows to the table `allowed_values`. It checks nothing; applications use the module `AllowedValueManager`.
@@ -29,7 +30,7 @@ final readonly class AllowedValueWriter
     {
         [$table, $column] = \explode('.', $list, 2);
         $last = $this->database->rawQuery("SELECT MAX(id) AS last_id FROM {$this->database->quotedTable('allowed_values')}")[0]['last_id'] ?? 0;
-        $id = \max(self::FIRST_OWN_ID, (int) $last + 1);
+        $id = \max(self::FIRST_OWN_ID, Row::toInt($last) + 1);
         $this->database->insertRow('allowed_values', [
             'id' => $id,
             'table_name' => $table,

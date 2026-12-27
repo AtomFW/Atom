@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\KeyRotation;
 
+use Atom\Config\Settings;
 use RuntimeException;
 use SensitiveParameter;
 
@@ -27,7 +28,7 @@ final readonly class RotationMemory
     {
         $data = \is_file($this->file) ? \json_decode((string) \file_get_contents($this->file), true) : null;
 
-        return \is_array($data) ? $data : [];
+        return Settings::of($data)->all();
     }
 
     /**

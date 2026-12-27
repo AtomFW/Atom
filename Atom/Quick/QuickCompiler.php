@@ -95,12 +95,13 @@ final class QuickCompiler
             $context?->read($before);
             $marked .= $before;
             $end = $start + \strlen($placeholder);
-            if ($found[1][0] === '@') {
+            $inside = $found[2][0] ?? '';
+            if (($found[1][0] ?? '') === '@') {
                 // It gets no marker, so it reaches the browser as {{key}}.
                 $marked .= \substr($placeholder, 1);
             } else {
-                [$prefix, $key] = Quick::splitPrefix($found[2][0]);
-                $isChecked = $context !== null && $found[2][0] !== '' && $key !== 'content';
+                [$prefix, $key] = Quick::splitPrefix($inside);
+                $isChecked = $context !== null && $inside !== '' && $key !== 'content';
                 $problem = $isChecked ? $context->problem($prefix, $key) : null;
                 if ($problem !== null) {
                     $error = QuickException::because($placeholder, $problem);

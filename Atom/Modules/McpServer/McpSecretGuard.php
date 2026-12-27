@@ -142,9 +142,11 @@ final readonly class McpSecretGuard
      */
     public function cleanMessage(string $message, #[SensitiveParameter] mixed $request = null): string
     {
-        $text = (string) $this->clean($message, $request);
+        $text = $this->clean($message, $request);
 
-        return \preg_replace(\array_keys(self::DATABASE_ERRORS), \array_values(self::DATABASE_ERRORS), $text) ?? self::REDACTED;
+        return \is_string($text)
+            ? \preg_replace(\array_keys(self::DATABASE_ERRORS), \array_values(self::DATABASE_ERRORS), $text) ?? self::REDACTED
+            : self::REDACTED;
     }
 
     private function redactLevel(string $key, mixed $value, bool $isDatabase): mixed

@@ -6,6 +6,7 @@ namespace Atom\Modules\Translation;
 
 use Atom\Cache\MemoryCacheManager;
 use Atom\DataBase\Database;
+use Atom\DataBase\Row;
 use Doctrine\DBAL\Exception\TableNotFoundException;
 use LogicException;
 
@@ -28,7 +29,7 @@ final readonly class TranslationStore
     {
         $cached = $this->isCached() ? $this->cache?->get($this->cacheKey($locale)) : null;
         if (\is_array($cached)) {
-            return $cached;
+            return self::correct($cached);
         }
 
         try {
@@ -42,13 +43,34 @@ final readonly class TranslationStore
 
         $texts = [];
         foreach ($rows as $row) {
-            $value = \json_decode((string) $row['value'], true, 4, \JSON_THROW_ON_ERROR);
-            if (\is_string($value) || \is_array($value)) {
-                $texts[(string) $row['text_key']] = $value;
-            }
+            $texts[Row::toString($row['text_key'])] = \json_decode(Row::toString($row['value']), true, 4, \JSON_THROW_ON_ERROR);
         }
+        $texts = self::correct($texts);
         if ($this->isCached()) {
             $this->cache?->set($this->cacheKey($locale), $texts, $this->cacheSeconds);
+        }
+
+        return $texts;
+    }
+
+    /**
+     * Leaves out whatever is neither a text nor forms of a text, so the text from the file is used.
+     *
+     * @param array<array-key, mixed> $values
+     * @return array<string, string|array<string, string>>
+     */
+    private static function correct(array $values): array
+    {
+        $texts = [];
+        foreach ($values as $key => $value) {
+            $text = match (true) {
+                \is_string($value) => $value,
+                \is_array($value) => TranslationText::forms($value),
+                default => null,
+            };
+            if ($text !== null) {
+                $texts[(string) $key] = $text;
+            }
         }
 
         return $texts;

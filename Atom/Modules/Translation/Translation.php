@@ -6,6 +6,7 @@ namespace Atom\Modules\Translation;
 
 use Atom\Atom;
 use Atom\Config\Config;
+use Atom\Config\Settings;
 use Atom\DataBase\Database;
 use Atom\Exception\NotFoundException;
 use Atom\HttpFoundation\Request;
@@ -99,7 +100,7 @@ final class Translation implements AtomModuleInterface
     private function sendToScript(Request $request, Response $response): string
     {
         $translator = $this->translator();
-        $locale = Locale::tryNormalize((string) $request->getRouteParam('locale'));
+        $locale = Locale::tryNormalize(Settings::text($request->getRouteParam('locale')));
         $allowed = $translator->settings->scriptGroups;
         $wanted = $request->query('groups');
         $groups = \is_string($wanted) && $wanted !== '' ? \array_values(\array_unique(\explode(',', $wanted))) : $allowed;
@@ -124,7 +125,7 @@ final class Translation implements AtomModuleInterface
 
     private static function settings(string $root): TranslationSettings
     {
-        $read = static fn(string $name): array => Config::isLoaded($name) && \is_array($config = Config::get($name)) ? $config : [];
+        $read = static fn(string $name): array => Config::isLoaded($name) ? Config::get($name) : [];
 
         return TranslationSettings::fromConfig($read('translation'), $read('app'), $root);
     }

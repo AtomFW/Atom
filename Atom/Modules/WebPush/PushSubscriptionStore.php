@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\WebPush;
 
+use Atom\Config\Settings;
 use Atom\HttpClient\Exception\BlockedUrlException;
 use Atom\HttpClient\UrlGuard;
 use InvalidArgumentException;
@@ -176,6 +177,8 @@ final readonly class PushSubscriptionStore
     {
         $decoded = \json_decode($raw, true);
 
-        return \is_array($decoded) ? \array_values(\array_filter($decoded, \is_array(...))) : [];
+        return \is_array($decoded)
+            ? \array_map(static fn(array $entry): array => Settings::of($entry)->all(), \array_values(\array_filter($decoded, \is_array(...))))
+            : [];
     }
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Cron;
 
+use Atom\Config\Settings;
 use Time\Duration;
 
 /**
@@ -97,21 +98,25 @@ final readonly class CronTaskRecord
             $payload = [];
         }
 
+        $saved = Settings::of($row);
+        $lastError = $saved->string('last_error');
+        $lastServer = $saved->string('last_server');
+
         return new self(
-            name: (string) ($row['name'] ?? ''),
-            handler: (string) ($row['handler'] ?? ''),
-            intervalSeconds: \clamp((int) ($row['interval_seconds'] ?? 60), 1, 31_536_000),
-            payload: $payload,
-            enabled: (bool) ($row['enabled'] ?? true),
-            runAsync: (bool) ($row['run_async'] ?? true),
-            timeoutSeconds: \clamp((int) ($row['timeout_seconds'] ?? 120), 1, 86_400),
-            lastRunAt: \max(0, (int) ($row['last_run_at'] ?? 0)),
-            nextDueAt: \max(0, (int) ($row['next_due_at'] ?? 0)),
-            lastDurationMs: \max(0, (int) ($row['last_duration_ms'] ?? 0)),
-            runCount: \max(0, (int) ($row['run_count'] ?? 0)),
-            lastStatus: (string) ($row['last_status'] ?? 'pending'),
-            lastError: isset($row['last_error']) && $row['last_error'] !== '' ? (string) $row['last_error'] : null,
-            lastServer: isset($row['last_server']) && $row['last_server'] !== '' ? (string) $row['last_server'] : null,
+            name: $saved->string('name'),
+            handler: $saved->string('handler'),
+            intervalSeconds: \clamp($saved->int('interval_seconds', 60), 1, 31_536_000),
+            payload: Settings::of($payload)->all(),
+            enabled: $saved->bool('enabled', true),
+            runAsync: $saved->bool('run_async', true),
+            timeoutSeconds: \clamp($saved->int('timeout_seconds', 120), 1, 86_400),
+            lastRunAt: \max(0, $saved->int('last_run_at')),
+            nextDueAt: \max(0, $saved->int('next_due_at')),
+            lastDurationMs: \max(0, $saved->int('last_duration_ms')),
+            runCount: \max(0, $saved->int('run_count')),
+            lastStatus: $saved->string('last_status', 'pending'),
+            lastError: $lastError !== '' ? $lastError : null,
+            lastServer: $lastServer !== '' ? $lastServer : null,
         );
     }
 }

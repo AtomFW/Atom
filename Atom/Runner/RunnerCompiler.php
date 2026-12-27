@@ -254,7 +254,7 @@ final class RunnerCompiler
         }
 
         $isShort = \preg_match('/\G' . \substr(Quick::PLACEHOLDER, 1, -1) . '/', $this->html, $found, 0, $this->at) === 1;
-        [$prefix, $inside] = Quick::splitPrefix($isShort ? ($found[3] ?? $found[2]) : '');
+        [$prefix, $inside] = Quick::splitPrefix($isShort ? ($found[3] ?? $found[2] ?? '') : '');
         if ($isShort && !self::isPhp($inside)) {
             if (!$this->isQuickOn && $inside !== 'content') {
                 return false;
@@ -654,7 +654,7 @@ final class RunnerCompiler
         $this->open('switch', ['endswitch'], $line);
         // PHP allows no text before the first case.
         \preg_match('/\G\s*/', $this->html, $space, 0, $this->at);
-        $written .= $this->skip(\strlen($space[0]));
+        $written .= $this->skip(\strlen($space[0] ?? ''));
         if (\preg_match('/\G@(?:case|default|endswitch)\b/', $this->html, $found, 0, $this->at) !== 1) {
             throw new RunnerException('After @switch there can be only @case or @default.', $this->file, $this->line);
         }
@@ -901,7 +901,7 @@ final class RunnerCompiler
             . ')(?=[\s/>])~s';
         while (true) {
             \preg_match('/\G\s*/', $this->html, $space, 0, $this->at);
-            $written .= $this->skip(\strlen($space[0]));
+            $written .= $this->skip(\strlen($space[0] ?? ''));
             if (\preg_match('~\G/?>~', $this->html, $end, 0, $this->at) === 1) {
                 $written .= $this->skip(\strlen($end[0]));
 

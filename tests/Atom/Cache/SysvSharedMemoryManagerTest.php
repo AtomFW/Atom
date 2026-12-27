@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Atom\Cache;
 
 use PHPUnit\Framework\TestCase;
+use Atom\Cache\SysvIpcException;
 use Atom\Cache\SysvSharedMemoryManager as SysvIpc;
 
 /**
@@ -20,7 +21,7 @@ class SysvSharedMemoryManagerTest extends TestCase
             $this->markTestSkipped('sysvshm is not available in this PHP runtime.');
         }
 
-        $this->shm = new SysvIpc(1234, 1024);
+        $this->shm = new SysvIpc(1234, shmSize: 65_536);
     }
 
     protected function tearDown(): void
@@ -70,8 +71,8 @@ class SysvSharedMemoryManagerTest extends TestCase
         $key = 'test_key';
         $this->shm->set($key, 'value');
 
-        $this->assertTrue($this->shm->exists($key));
-        $this->assertFalse($this->shm->exists('non_existent_key'));
+        $this->assertTrue($this->shm->has($key));
+        $this->assertFalse($this->shm->has('non_existent_key'));
     }
 
     /**
@@ -245,13 +246,10 @@ class SysvSharedMemoryManagerTest extends TestCase
     public function testDestroy()
     {
         $this->shm->set('key1', 'value1');
-        if (isset($this->shm)) {
-            $this->shm->destroy();
-        }
-        
-        // This should not throw an exception, but the actual implementation
-        // may vary depending on how shared memory is handled
-        $this->assertTrue(true);
+        $this->shm->destroy();
+
+        $this->shm = new SysvIpc(1234, shmSize: 65_536);
+        $this->assertFalse($this->shm->has('key1'));
     }
 
     /**
@@ -289,5 +287,48 @@ class SysvSharedMemoryManagerTest extends TestCase
         
         $popped = $this->shm->pop($key);
         $this->assertEquals('first', $popped);
+    }
+
+    public function testFullMemoryRefusesNewEntryAndKeepsAllOthers(): void
+    {
+        $small = new SysvIpc(4321, shmSize: 4_096);
+        try {
+            $small->set('important', ['a' => 1]);
+            $saved = 0;
+            try {
+                for (; $saved < 200; $saved++) {
+                    $small->set("k{$saved}", 'v');
+                }
+                self::fail('The memory of 4 KB held 200 entries.');
+            } catch (SysvIpcException $e) {
+                self::assertSame(SysvIpcException::MEMORY_FULL, $e->getCode());
+            }
+            self::assertGreaterThan(3, $saved);
+            self::assertSame(['a' => 1], $small->get('important'));
+            self::assertSame($saved + 1, $small->count());
+
+            try {
+                $small->set('important', \str_repeat('x', 10_000));
+                self::fail('Accepted a value larger than the memory.');
+            } catch (SysvIpcException $e) {
+                self::assertSame(SysvIpcException::VALUE_TOO_LARGE, $e->getCode());
+            }
+            self::assertSame(['a' => 1], $small->get('important'));
+
+            self::assertGreaterThan(0, $small->evictOldest('important'));
+            $small->set('new', 'v');
+            self::assertSame('v', $small->get('new'));
+            self::assertTrue($small->has('important'));
+        } finally {
+            $small->destroy();
+        }
+    }
+
+    public function testEntryExpiresAfterFractionOfSecond(): void
+    {
+        $this->shm->set('short', 1, \Time\Duration::fromMilliseconds(50));
+        self::assertSame(1, $this->shm->get('short'));
+        \usleep(60_000);
+        self::assertNull($this->shm->get('short'));
     }
 }

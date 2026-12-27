@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\DataBase\Schema\Type;
 
+use Atom\DataBase\Row;
 use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Types\PhpIntegerMappingType;
@@ -30,7 +31,7 @@ final class MySqlIntegerType extends Type implements PhpIntegerMappingType
     #[\Override]
     public function convertToPHPValue(mixed $value, AbstractPlatform $platform): ?int
     {
-        return $value === null ? null : (int) $value;
+        return $value === null ? null : Row::toInt($value);
     }
 
     #[\Override]

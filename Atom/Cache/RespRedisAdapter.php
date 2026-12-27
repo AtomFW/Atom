@@ -7,6 +7,7 @@ namespace Atom\Cache;
 use Atom\Async\Async;
 use Atom\Async\Semaphore;
 use Atom\Cache\Contract\RedisAdapterInterface;
+use Atom\Config\Settings;
 use Override;
 use SensitiveParameter;
 use Throwable;
@@ -52,21 +53,22 @@ final class RespRedisAdapter implements RedisAdapterInterface
         #[SensitiveParameter]
         array $config = [],
     ) {
-        $this->enabled = (bool) ($config['on'] ?? true);
-        $this->host = (string) ($config['host'] ?? '127.0.0.1');
-        $this->port = \clamp((int) ($config['port'] ?? 6379), 1, 65535);
+        $settings = Settings::of($config);
+        $this->enabled = $settings->bool('on', true);
+        $this->host = $settings->string('host', '127.0.0.1');
+        $this->port = \clamp($settings->int('port', 6379), 1, 65535);
         $this->username = isset($config['username']) && \is_string($config['username']) && $config['username'] !== ''
             ? $config['username']
             : null;
         $this->password = isset($config['password']) && \is_string($config['password']) && $config['password'] !== ''
             ? $config['password']
             : null;
-        $this->database = \clamp((int) ($config['database'] ?? 0), 0, 64);
-        $this->prefix = (string) ($config['prefix'] ?? 'atom:');
+        $this->database = \clamp($settings->int('database'), 0, 64);
+        $this->prefix = $settings->string('prefix', 'atom:');
         $this->server = \hash('sha256', \implode("\0", [$this->host, $this->port, $this->username, $this->password, $this->database]));
         // `config/cache.php` gives these times in seconds, the other files in milliseconds.
-        $connectMs = \clamp((int) ($config['timeoutMs'] ?? 1000 * (float) ($config['timeout'] ?? 0.4)), 25, 30_000);
-        $readMs = \clamp((int) ($config['readTimeoutMs'] ?? (isset($config['readTimeout']) ? 1000 * (float) $config['readTimeout'] : $connectMs)), 25, 30_000);
+        $connectMs = \clamp($settings->int('timeoutMs', (int) (1000 * $settings->float('timeout', 0.4))), 25, 30_000);
+        $readMs = \clamp($settings->int('readTimeoutMs', isset($config['readTimeout']) ? (int) (1000 * $settings->float('readTimeout')) : $connectMs), 25, 30_000);
         $this->connectTimeout = Duration::fromMilliseconds($connectMs);
         $this->ioTimeout = Duration::fromMilliseconds($readMs);
     }
@@ -148,7 +150,7 @@ final class RespRedisAdapter implements RedisAdapterInterface
         }
 
         try {
-            $prefixedKeys = \array_map($this->prefixed(...), $keys);
+            $prefixedKeys = \array_map($this->prefixed(...), \array_values($keys));
             $res = $this->executeCommand(['DEL', ...$prefixedKeys]);
             return \is_int($res) ? $res : 0;
         } catch (Throwable) {
@@ -161,7 +163,7 @@ final class RespRedisAdapter implements RedisAdapterInterface
     {
         try {
             $k = $this->prefixed($key);
-            $val = (int) $this->executeCommand(['INCR', $k]);
+            $val = self::number($this->executeCommand(['INCR', $k]));
             if ($ttlSeconds !== null && $ttlSeconds > 0 && $val === 1) {
                 $this->executeCommand(['EXPIRE', $k, (string) $ttlSeconds]);
             }
@@ -176,7 +178,7 @@ final class RespRedisAdapter implements RedisAdapterInterface
     {
         try {
             $k = $this->prefixed($key);
-            $len = (int) $this->executeCommand(['RPUSH', $k, $value]);
+            $len = self::number($this->executeCommand(['RPUSH', $k, $value]));
             if ($maxLength > 0 && $len > $maxLength) {
                 $this->executeCommand(['LTRIM', $k, (string) (-$maxLength), '-1']);
                 return $maxLength;
@@ -207,7 +209,7 @@ final class RespRedisAdapter implements RedisAdapterInterface
                 return [];
             }
 
-            return \array_values(\array_map(\strval(...), $res));
+            return Settings::texts($res);
         } catch (Throwable) {
             return [];
         }
@@ -244,18 +246,15 @@ final class RespRedisAdapter implements RedisAdapterInterface
                 return [];
             }
 
+            $texts = Settings::texts($res);
             if (!\array_is_list($res)) {
-                $assoc = [];
-                foreach ($res as $k => $v) {
-                    $assoc[(string) $k] = (string) $v;
-                }
-                return $assoc;
+                return \array_combine(\array_map(\strval(...), \array_keys($res)), $texts);
             }
 
             $out = [];
-            $total = \count($res);
+            $total = \count($texts);
             for ($i = 0; $i + 1 < $total; $i += 2) {
-                $out[(string) $res[$i]] = (string) $res[$i + 1];
+                $out[$texts[$i]] = $texts[$i + 1];
             }
 
             return $out;
@@ -272,7 +271,7 @@ final class RespRedisAdapter implements RedisAdapterInterface
         }
 
         try {
-            $res = $this->executeCommand(['HDEL', $this->prefixed($hashKey), ...$fields]);
+            $res = $this->executeCommand(['HDEL', $this->prefixed($hashKey), ...\array_values($fields)]);
             return \is_int($res) ? $res : 0;
         } catch (Throwable) {
             return 0;
@@ -295,6 +294,11 @@ final class RespRedisAdapter implements RedisAdapterInterface
         return $this->prefix !== '' && !\str_starts_with($key, $this->prefix)
             ? $this->prefix . $key
             : $key;
+    }
+
+    private static function number(mixed $reply): int
+    {
+        return \is_int($reply) ? $reply : throw new \RuntimeException('Redis gave an answer that is not a number.');
     }
 
     /**
@@ -464,7 +468,7 @@ final class RespRedisAdapter implements RedisAdapterInterface
         $remaining = $length + 2;
         $buffer = '';
         while (\strlen($buffer) < $remaining) {
-            $chunk = \fread($socket, $remaining - \strlen($buffer));
+            $chunk = \fread($socket, \max(1, $remaining - \strlen($buffer)));
             if ($chunk === false || $chunk === '') {
                 throw new \RuntimeException('Redis closed the connection or timed out while sending a value.');
             }

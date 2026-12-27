@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Atom\Modules\WebPush;
 
+use Atom\Config\Settings;
 use Minishlink\WebPush\MessageSentReport;
 use Minishlink\WebPush\Subscription;
 use Minishlink\WebPush\VAPID;
 use Minishlink\WebPush\WebPush as NativeWebPush;
+use Psr\Log\LoggerInterface;
 use RuntimeException;
 use SensitiveParameter;
 use Throwable;
@@ -19,9 +21,20 @@ final class WebPushAdapter
 {
     private NativeWebPush $inner;
 
-    public function __construct(#[SensitiveParameter] mixed ...$args)
-    {
-        $this->inner = new NativeWebPush(...$args);
+    /**
+     * @param array<string, mixed> $auth
+     * @param array<string, mixed> $defaultOptions
+     * @param array<string, mixed> $clientOptions Options of the HTTP client
+     */
+    public function __construct(
+        #[SensitiveParameter]
+        array $auth = [],
+        array $defaultOptions = [],
+        ?int $timeout = 30,
+        array $clientOptions = [],
+        ?LoggerInterface $logger = null,
+    ) {
+        $this->inner = new NativeWebPush($auth, $defaultOptions, $timeout, $clientOptions, $logger);
     }
 
     public function getInner(): NativeWebPush
@@ -118,7 +131,9 @@ final class WebPushAdapter
      */
     public static function generateVapidKeys(): array
     {
-        return VAPID::createVapidKeys();
+        $made = Settings::of(VAPID::createVapidKeys());
+
+        return ['publicKey' => $made->string('publicKey'), 'privateKey' => $made->string('privateKey')];
     }
 
     /**

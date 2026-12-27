@@ -65,7 +65,7 @@ final class VisitorIsolationTest extends TestCase
             $id = $app->session->get('user');
             $app->user = $id !== null ? self::person((int) $id) : null;
         });
-        $this->app = $app;
+        $this->app = CompleteApplication::of($app);
         Atom::$app = $app;
 
         $app->router->get('/login/{id}', static function (Request $request) use ($app): string {
@@ -338,5 +338,31 @@ final class VisitorIsolationTest extends TestCase
         if (\is_dir($directory)) {
             \rmdir($directory);
         }
+    }
+
+    public function testServerWithCertificateTellsTheApplicationAboutHttps(): void
+    {
+        $app = $this->app;
+        $app->router->get('/secure', static fn(): string => $app->request->isSecure() ? 'https' : 'http');
+        $request = (object) ['server' => ['request_method' => 'GET', 'request_uri' => '/secure'], 'header' => ['https' => 'on']];
+
+        $plain = $this->rawResponse();
+        new OpenSwooleServer($app)->dispatchRequest($request, $plain);
+        self::assertSame('http', $plain->body);
+
+        $encrypted = $this->rawResponse();
+        $server = new OpenSwooleServer($app, ['sslCertFile' => '/cert.pem', 'sslKeyFile' => '/key.pem']);
+        $server->dispatchRequest($request, $encrypted);
+        self::assertSame('https', $encrypted->body);
+        self::assertTrue($server->configurationSummary()['https']);
+    }
+
+    public function testOptionsOfTheServeCommandKeepTheCertificateFromTheConfiguration(): void
+    {
+        $config = ['stateless' => ['openswoole' => ['on' => true, 'port' => 9501, 'sslCertFile' => '/cert.pem', 'sslKeyFile' => '/key.pem']]];
+        $summary = OpenSwooleServer::fromConfig($this->app, $config, ['port' => 9443])->configurationSummary();
+
+        self::assertSame(9443, $summary['port']);
+        self::assertTrue($summary['https']);
     }
 }

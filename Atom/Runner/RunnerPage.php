@@ -6,6 +6,7 @@ namespace Atom\Runner;
 
 use Atom\Atom;
 use Atom\Config\DotConfig;
+use Atom\Config\Settings;
 use Atom\Filter\InputFilter;
 use Atom\Form\Form;
 use Atom\Head\HeadGenerate;
@@ -431,7 +432,8 @@ final class RunnerPage
     public function endComponent(): string
     {
         $content = new RunnerHtml(\trim((string) \ob_get_clean()));
-        ['view' => $view, 'data' => $data, 'dynamic' => $dynamic, 'slots' => $slots] = \array_pop($this->components);
+        ['view' => $view, 'data' => $data, 'dynamic' => $dynamic, 'slots' => $slots] = \array_pop($this->components)
+            ?? throw new RunnerException('A component was closed, but none is open.');
         $values = [];
         foreach ($data as $name => $value) {
             $values[self::variable($name)] = $value;
@@ -460,7 +462,7 @@ final class RunnerPage
         $names = [];
         foreach ($wanted as $name => $default) {
             $isRequired = \is_int($name);
-            $name = (string) ($isRequired ? $default : $name);
+            $name = $isRequired ? Settings::text($default) : $name;
             $variable = self::variable($name);
             $written = \array_filter(\array_keys($attributes->all()), static fn(string $one): bool => self::variable($one) === $variable);
             $names = [...$names, ...$written];
@@ -549,7 +551,7 @@ final class RunnerPage
      */
     public function isEnvironment(string|array $names, string ...$more): bool
     {
-        return \in_array((string) DotConfig::get('app.env', 'production'), [...(array) $names, ...$more], true);
+        return \in_array(Settings::text(DotConfig::get('app.env', 'production')), [...(array) $names, ...$more], true);
     }
 
     /**
@@ -623,7 +625,7 @@ final class RunnerPage
             $tags = '<meta charset="UTF-8">' . "\n"
                 . '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">' . "\n"
                 . $app->translator?->headTags();
-            $values += ['title' => (string) DotConfig::get('app.name', '')];
+            $values += ['title' => Settings::text(DotConfig::get('app.name', ''))];
         }
 
         // Held, because the values may be texts typed by visitors.
@@ -637,7 +639,7 @@ final class RunnerPage
         // Search engines and social media need the whole address.
         $isPath = $isAddress && \str_starts_with($text, '/') && !\str_starts_with($text, '//');
 
-        return $isPath ? \rtrim((string) DotConfig::get('app.uri', ''), '/') . $text : \trim((string) \preg_replace('/\s+/u', ' ', $text));
+        return $isPath ? \rtrim(Settings::text(DotConfig::get('app.uri', '')), '/') . $text : \trim((string) \preg_replace('/\s+/u', ' ', $text));
     }
 
     /**

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Updater;
 
+use Atom\Config\Settings;
+use InvalidArgumentException;
 use JsonSerializable;
 use Override;
 use Time\Duration;
@@ -46,58 +48,49 @@ final readonly class BackupManifest implements JsonSerializable
      * Reconstructs a `BackupManifest` DTO from a decoded JSON array.
      *
      * @param array<string, mixed> $data
+     * @throws InvalidArgumentException When a list has an entry that is not a text
      */
     public static function fromArray(array $data, ?string $resolvedArchivePath = null): self
     {
+        $saved = Settings::of($data);
         $rawFiles = \is_array($data['files'] ?? null) ? $data['files'] : [];
         /** @var array<string, array{size: int, sha256: string}> $files */
         $files = [];
         foreach ($rawFiles as $relPath => $meta) {
             if (\is_string($relPath) && \is_array($meta)) {
                 $files[$relPath] = [
-                    'size' => (int) ($meta['size'] ?? 0),
-                    'sha256' => (string) ($meta['sha256'] ?? ''),
+                    'size' => Settings::of($meta)->int('size'),
+                    'sha256' => Settings::of($meta)->string('sha256'),
                 ];
             }
         }
 
-        $rawTables = \is_array($data['databaseTables'] ?? null) ? $data['databaseTables'] : [];
-        $tables = \array_values(\array_map(\strval(...), $rawTables));
-
-        $rawMig = \is_array($data['migrationState'] ?? null) ? $data['migrationState'] : [];
-        $coreAndApp = \is_array($rawMig['coreAndApp'] ?? null)
-            ? \array_values(\array_map(\strval(...), $rawMig['coreAndApp']))
-            : [];
-        $modules = \is_array($rawMig['modules'] ?? null)
-            ? \array_values(\array_map(\strval(...), $rawMig['modules']))
-            : [];
-
-        $durationNs = (int) ($data['durationNs'] ?? 0);
+        $migrations = $saved->section('migrationState');
 
         return new self(
-            backupId: (string) ($data['backupId'] ?? ''),
-            createdAtUtc: (string) ($data['createdAtUtc'] ?? ''),
-            atomVersion: (string) ($data['atomVersion'] ?? '3.0.0'),
-            profile: BackupProfile::fromInput((string) ($data['profile'] ?? 'essential')),
-            archiveFormat: (string) ($data['archiveFormat'] ?? 'zip'),
-            archiveFileName: (string) ($data['archiveFileName'] ?? ''),
-            archivePath: $resolvedArchivePath ?? (string) ($data['archivePath'] ?? ''),
-            archiveSizeBytes: (int) ($data['archiveSizeBytes'] ?? 0),
-            checksumSha256: (string) ($data['checksumSha256'] ?? ''),
-            encrypted: (bool) ($data['encrypted'] ?? false),
-            cipher: (string) ($data['cipher'] ?? 'none'),
-            keyId: (string) ($data['keyId'] ?? ''),
-            plaintextChecksumSha256: (string) ($data['plaintextChecksumSha256'] ?? ''),
-            databaseDumpIncluded: (bool) ($data['databaseDumpIncluded'] ?? false),
-            databaseTables: $tables,
+            backupId: $saved->string('backupId'),
+            createdAtUtc: $saved->string('createdAtUtc'),
+            atomVersion: $saved->string('atomVersion', '3.0.0'),
+            profile: BackupProfile::fromInput($saved->string('profile', 'essential')),
+            archiveFormat: $saved->string('archiveFormat', 'zip'),
+            archiveFileName: $saved->string('archiveFileName'),
+            archivePath: $resolvedArchivePath ?? $saved->string('archivePath'),
+            archiveSizeBytes: $saved->int('archiveSizeBytes'),
+            checksumSha256: $saved->string('checksumSha256'),
+            encrypted: $saved->bool('encrypted'),
+            cipher: $saved->string('cipher', 'none'),
+            keyId: $saved->string('keyId'),
+            plaintextChecksumSha256: $saved->string('plaintextChecksumSha256'),
+            databaseDumpIncluded: $saved->bool('databaseDumpIncluded'),
+            databaseTables: Settings::texts($saved->section('databaseTables')->all()),
             files: $files,
             migrationState: [
-                'coreAndApp' => $coreAndApp,
-                'modules' => $modules,
+                'coreAndApp' => Settings::texts($migrations->section('coreAndApp')->all()),
+                'modules' => Settings::texts($migrations->section('modules')->all()),
             ],
-            duration: Duration::fromNanoseconds(\clamp($durationNs, 0, \PHP_INT_MAX)),
-            label: (string) ($data['label'] ?? ''),
-            skippedSecrets: \array_values(\array_map(\strval(...), \is_array($data['skippedSecrets'] ?? null) ? $data['skippedSecrets'] : [])),
+            duration: Duration::fromNanoseconds(\clamp($saved->int('durationNs'), 0, \PHP_INT_MAX)),
+            label: $saved->string('label'),
+            skippedSecrets: Settings::texts($saved->section('skippedSecrets')->all()),
         );
     }
 

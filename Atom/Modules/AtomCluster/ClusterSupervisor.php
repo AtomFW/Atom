@@ -6,6 +6,7 @@ namespace Atom\Modules\AtomCluster;
 
 use Atom\Cache\Contract\RedisAdapterInterface;
 use Atom\Config\Config;
+use Atom\Config\Settings;
 use Atom\Modules\AtomExchange\ExchangeCipher;
 use InvalidArgumentException;
 use RuntimeException;
@@ -59,24 +60,25 @@ final class ClusterSupervisor
     ) {
         $this->localNodeId = $localNodeId;
         $this->localRole = $localRole;
-        $this->onlySupervisorUpdatesConfig = (bool) ($supervisorConfig['onlySupervisorUpdatesConfig'] ?? true);
-        $this->primaryNodeId = (string) ($supervisorConfig['primaryNodeId'] ?? 'supervisor-primary');
-        $this->leaseTtlSeconds = \clamp((int) ($supervisorConfig['leaseTtlSeconds'] ?? 15), 2, 3600);
+        $settings = Settings::of($supervisorConfig);
+        $this->onlySupervisorUpdatesConfig = $settings->bool('onlySupervisorUpdatesConfig', true);
+        $this->primaryNodeId = $settings->string('primaryNodeId', 'supervisor-primary');
+        $this->leaseTtlSeconds = \clamp($settings->int('leaseTtlSeconds', 15), 2, 3600);
 
-        $backupCfg = \is_array($supervisorConfig['backupSupervisor'] ?? null) ? $supervisorConfig['backupSupervisor'] : [];
-        $this->backupEnabled = (bool) ($backupCfg['on'] ?? true);
-        $this->backupNodeId = (string) ($backupCfg['nodeId'] ?? 'supervisor-backup');
-        $this->failoverTimeoutSeconds = \clamp((int) ($backupCfg['failoverTimeoutSeconds'] ?? 12), 1, 3600);
-        $this->autoStepDownOnRecovery = (bool) ($backupCfg['autoStepDownOnPrimaryRecovery'] ?? true);
+        $backup = $settings->section('backupSupervisor');
+        $this->backupEnabled = $backup->bool('on', true);
+        $this->backupNodeId = $backup->string('nodeId', 'supervisor-backup');
+        $this->failoverTimeoutSeconds = \clamp($backup->int('failoverTimeoutSeconds', 12), 1, 3600);
+        $this->autoStepDownOnRecovery = $backup->bool('autoStepDownOnPrimaryRecovery', true);
 
         $allowed = $supervisorConfig['allowedConfigNamespaces'] ?? [
             'app', 'cache', 'cluster', 'database', 'exchange', 'filesystem', 'logger', 'mail', 'mcp', 'modul', 'oauth', 'session',
         ];
         $this->allowedNamespaces = \is_array($allowed)
-            ? \array_values(\array_map(\strval(...), $allowed))
+            ? Settings::texts($allowed)
             : ['app', 'cluster'];
 
-        $secretKey = (string) ($supervisorConfig['secretKey'] ?? '');
+        $secretKey = $settings->string('secretKey');
         if ($secretKey === '') {
             // Known only to this object: configuration signed by another server is refused until a common key is set.
             $secretKey = \bin2hex(\random_bytes(32));
@@ -266,12 +268,11 @@ final class ClusterSupervisor
             throw new RuntimeException("Configuration update targeted '{$packet->recipientNodeId}', not '{$this->localNodeId}'.");
         }
 
-        $body = \is_array($packet->payload) ? $packet->payload : [];
-        $namespace = (string) ($body['namespace'] ?? '');
-        $values = \is_array($body['values'] ?? null) ? $body['values'] : null;
-        $revision = (int) ($body['revision'] ?? 0);
+        $body = Settings::of($packet->payload);
+        $namespace = $body->string('namespace');
+        $revision = $body->int('revision');
 
-        if ($namespace === '' || !\in_array($namespace, $this->allowedNamespaces, true) || $values === null) {
+        if ($namespace === '' || !\in_array($namespace, $this->allowedNamespaces, true) || !\is_array($body->all()['values'] ?? null)) {
             throw new RuntimeException('Malformed or disallowed configuration namespace in Supervisor update.');
         }
 
@@ -279,7 +280,7 @@ final class ClusterSupervisor
             throw new RuntimeException("Stale Supervisor configuration revision {$revision} (current: {$this->lastAppliedRevision}).");
         }
 
-        Config::applyRuntimeUpdate($namespace, $values, $persistCacheAppPath);
+        Config::applyRuntimeUpdate($namespace, $body->section('values')->all(), $persistCacheAppPath);
         $this->lastAppliedRevision = $revision;
 
         return [

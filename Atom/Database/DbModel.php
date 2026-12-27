@@ -172,8 +172,9 @@ abstract class DbModel extends Model
     }
 
     /**
-     * @param array<string, mixed> $input
-     * @return array<string, mixed>
+     * @template TValue
+     * @param array<string, TValue> $input
+     * @return array<string, TValue>
      */
     private static function mapCriteriaColumns(Database $db, array $input): array
     {
@@ -257,9 +258,10 @@ abstract class DbModel extends Model
         $row = $this->rowForDatabase($db);
         self::assertAllowed($row);
         // An empty key is left out, because PostgreSQL does not replace NULL with the next number.
-        $key = \array_key_first(self::mapCriteriaColumns($db, [static::primaryKey() => null]));
-        if (\count($row) > 1 && !isset($row[$key])) {
-            unset($row[$key]);
+        foreach (\array_keys(self::mapCriteriaColumns($db, [static::primaryKey() => null])) as $key) {
+            if (\count($row) > 1 && !isset($row[$key])) {
+                unset($row[$key]);
+            }
         }
         $id = self::measured('insert', static fn(): int|string => $db->insertRow(static::tableName(), $row));
         $this->rememberId($id);
@@ -342,7 +344,7 @@ abstract class DbModel extends Model
                 continue;
             }
             $isKept = $found !== null && $criteria !== null
-                && (string) self::requireDatabase()->fetchValue(static::tableName(), $column, $criteria) === (string) $value;
+                && Row::toString(self::requireDatabase()->fetchValue(static::tableName(), $column, $criteria)) === Row::toString($value);
             if (!$isKept) {
                 throw $list->unknown(\is_scalar($value) ? (string) $value : \get_debug_type($value));
             }

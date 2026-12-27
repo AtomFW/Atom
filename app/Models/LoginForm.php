@@ -66,7 +66,7 @@ final class LoginForm extends Model
     public function login(): bool
     {
         $throttle = LoginThrottle::fromConfig();
-        $address = Atom::$app->request->getClientIp(trustProxy: true);
+        $address = Atom::$app->currentRequest()->getClientIp(trustProxy: true);
         if (!$throttle->allows($this->email, $address)) {
             $this->addError('email', FrameworkText::get(
                 'login.throttled',

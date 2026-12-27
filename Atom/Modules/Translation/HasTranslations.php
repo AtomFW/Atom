@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\Translation;
 
 use Atom\Atom;
+use Atom\DataBase\Row;
 use Atom\User\UserModel;
 use LogicException;
 
@@ -43,7 +44,7 @@ trait HasTranslations
         $contents = self::contentTranslations();
         $contents?->load(static::tableName(), [$this], self::translationId(...), static::translatedFields(), $locale);
 
-        return $contents?->ofModel($this, $field, $locale) ?? (string) ($this->{self::translatedProperty($field)} ?? '');
+        return $contents?->ofModel($this, $field, $locale) ?? Row::toString($this->{self::translatedProperty($field)} ?? '');
     }
 
     /**
@@ -60,7 +61,7 @@ trait HasTranslations
     /**
      * Reads translations of a whole list with one query.
      *
-     * @template T of static
+     * @template T of self
      * @param array<array-key, T> $models
      * @return array<array-key, T> The same models
      */
@@ -81,12 +82,16 @@ trait HasTranslations
 
     private static function contentTranslations(): ?ContentTranslations
     {
-        return isset(Atom::$app) ? Atom::$app->translator?->contents() : null;
+        $translator = isset(Atom::$app) ? Atom::$app->translator : null;
+
+        return $translator instanceof Translator ? $translator->contents() : null;
     }
 
     private static function translationId(self $model): int|string
     {
-        return $model->{$model::primaryKey()} ?? throw new LogicException('Save the row before its translations.');
+        $id = $model->{$model::primaryKey()};
+
+        return \is_int($id) || \is_string($id) ? $id : throw new LogicException('Save the row before its translations.');
     }
 
     private static function assertTranslated(string $field): void

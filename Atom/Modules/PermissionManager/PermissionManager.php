@@ -132,7 +132,9 @@ final class PermissionManager implements AtomModuleInterface
     {
         [$app, $store, $source] = $this->started();
 
-        return new ApiKeyAdmin($store, new ApiKeys($app->db), $source, $this->parts, $this->rights($actor), $app->log);
+        $database = $app->db ?? throw new LogicException('Keys of programs need a database.');
+
+        return new ApiKeyAdmin($store, new ApiKeys($database), $source, $this->parts, $this->rights($actor), $app->log);
     }
 
     /**
@@ -168,7 +170,7 @@ final class PermissionManager implements AtomModuleInterface
      */
     private static function readKey(Atom $app, ApiKeys $keys): void
     {
-        $key = $app->request->getApiKey();
+        $key = $app->currentRequest()->getApiKey();
         if ($key === null || !\str_starts_with($key, ApiKeys::PREFIX)) {
             return;
         }
@@ -240,8 +242,6 @@ final class PermissionManager implements AtomModuleInterface
      */
     private static function config(): array
     {
-        $config = Config::isLoaded('permission') ? Config::get('permission') : [];
-
-        return \is_array($config) ? $config : [];
+        return Config::isLoaded('permission') ? Config::get('permission') : [];
     }
 }

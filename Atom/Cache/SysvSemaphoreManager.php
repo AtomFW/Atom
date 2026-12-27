@@ -47,6 +47,11 @@ final readonly class SysvSemaphoreManager
         return \sem_release($this->semaphore);
     }
 
+    /**
+     * @template T
+     * @param callable(SysvSemaphoreManager): T $callback
+     * @return T
+     */
     public function withLock(callable $callback, bool $nowait = false): mixed
     {
         if (!$this->acquire($nowait)) {

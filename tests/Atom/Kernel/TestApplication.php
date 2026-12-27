@@ -102,7 +102,7 @@ trait TestApplication
             new FileSystem(),
             $app->log,
         );
-        Atom::$app = $app;
+        Atom::$app = CompleteApplication::of($app);
         foreach ($modules as $module) {
             $app->modul->get($module)?->boot($app);
         }

@@ -87,7 +87,23 @@ final readonly class DebugErrorRenderer
      *
      * @param list<array{stage: string, detail?: string, timestamp?: string}> $lifecycleEvents
      * @param array<string, mixed> $extraContext
-     * @return array<string, mixed>
+     * @return array{
+     *     class: string,
+     *     severity: string,
+     *     code: int|string,
+     *     message: string,
+     *     file: string,
+     *     line: int,
+     *     column: int,
+     *     context_radius: int,
+     *     snippet: array{start: int, end: int, target: int, lines: array<int, string>},
+     *     frames: list<array{call: string, file: string, line: int, column: int, snippet: array{start: int, end: int, target: int, lines: array<int, string>}, args: list<mixed>}>,
+     *     causal_chain: list<array{class: string, message: string, file: string, line: int, code: int|string}>,
+     *     event_tree: list<array{type: string, title: string, detail: string, meta: string}>,
+     *     request: array<string, mixed>,
+     *     passed_context: array<int|string, mixed>,
+     *     environment: array{php_version: string, zts: string, sapi: string, os: string, peak_memory_mb: float, timestamp_utc: string},
+     * }
      */
     public function inspect(
         Throwable $throwable,
@@ -147,23 +163,18 @@ final readonly class DebugErrorRenderer
     ): string {
         $data = $this->inspect($throwable, $request, $lifecycleEvents, $extraContext);
 
-        $classEsc = $this->esc((string) $data['class']);
-        $severityEsc = $this->esc((string) $data['severity']);
-        $msgEsc = $this->esc((string) $data['message']);
-        $fileEsc = $this->esc((string) $data['file']);
-        $line = (int) $data['line'];
-        $col = (int) $data['column'];
+        $classEsc = $this->esc($data['class']);
+        $severityEsc = $this->esc($data['severity']);
+        $msgEsc = $this->esc($data['message']);
+        $fileEsc = $this->esc($data['file']);
+        $line = $data['line'];
+        $col = $data['column'];
         $codeVal = $this->esc((string) $data['code']);
 
-        /** @var list<array<string, mixed>> $frames */
         $frames = $data['frames'];
-        /** @var list<array<string, mixed>> $eventTree */
         $eventTree = $data['event_tree'];
-        /** @var array<string, mixed> $requestInfo */
         $requestInfo = $data['request'];
-        /** @var array<string, mixed> $envInfo */
         $envInfo = $data['environment'];
-        /** @var array<string, mixed> $passedContext */
         $passedContext = $data['passed_context'];
 
         $framesNavHtml = '';
@@ -171,10 +182,10 @@ final readonly class DebugErrorRenderer
 
         foreach ($frames as $idx => $frame) {
             $activeClass = $idx === 0 ? ' active' : '';
-            $fCall = $this->esc((string) $frame['call']);
-            $fFile = $this->esc((string) $frame['file']);
-            $fLine = (int) $frame['line'];
-            $fCol = (int) $frame['column'];
+            $fCall = $this->esc($frame['call']);
+            $fFile = $this->esc($frame['file']);
+            $fLine = $frame['line'];
+            $fCol = $frame['column'];
 
             $framesNavHtml .= sprintf(
                 '<button type="button" class="frame-btn%s" data-frame="%d" onclick="selectAtomFrame(%d)">'
@@ -224,10 +235,10 @@ final readonly class DebugErrorRenderer
 
         $treeHtml = '';
         foreach ($eventTree as $stepIdx => $node) {
-            $nodeType = $this->esc((string) ($node['type'] ?? 'event'));
-            $nodeTitle = $this->esc((string) ($node['title'] ?? ''));
-            $nodeDetail = $this->esc((string) ($node['detail'] ?? ''));
-            $nodeMeta = $this->esc((string) ($node['meta'] ?? ''));
+            $nodeType = $this->esc($node['type']);
+            $nodeTitle = $this->esc($node['title']);
+            $nodeDetail = $this->esc($node['detail']);
+            $nodeMeta = $this->esc($node['meta']);
 
             $treeHtml .= sprintf(
                 '<li class="tree-node tree-%s">'
@@ -519,7 +530,7 @@ HTML;
 
     /**
      * @param array{start: int, end: int, target: int, lines: array<int, string>} $rootSnippet
-     * @return list<array<string, mixed>>
+     * @return list<array{call: string, file: string, line: int, column: int, snippet: array{start: int, end: int, target: int, lines: array<int, string>}, args: list<mixed>}>
      */
     private function buildStackFrames(
         Throwable $throwable,
@@ -529,9 +540,7 @@ HTML;
         array $rootSnippet,
     ): array {
         $rawTrace = $throwable->getTrace();
-        $firstFrameArgs = isset($rawTrace[0]['args']) && is_array($rawTrace[0]['args'])
-            ? $this->sanitizeList($rawTrace[0]['args'], 0)
-            : [];
+        $firstFrameArgs = $this->sanitizeList($rawTrace[0]['args'] ?? [], 0);
 
         $frames = [
             [
@@ -549,7 +558,7 @@ HTML;
             $fLine = (int) ($traceItem['line'] ?? 1);
             $fClass = (string) ($traceItem['class'] ?? '');
             $fType = (string) ($traceItem['type'] ?? '');
-            $fFunc = (string) ($traceItem['function'] ?? '{closure}');
+            $fFunc = $traceItem['function'];
             $callSig = $fClass !== '' ? "{$fClass}{$fType}{$fFunc}()" : "{$fFunc}()";
 
             $snippet = $fFile !== '[internal]'
@@ -557,9 +566,7 @@ HTML;
                 : ['start' => 1, 'end' => 1, 'target' => 1, 'lines' => []];
 
             $col = $this->detectColumn('', $snippet['lines'][$fLine] ?? null);
-            $args = isset($traceItem['args']) && is_array($traceItem['args'])
-                ? $this->sanitizeList($traceItem['args'], 0)
-                : [];
+            $args = $this->sanitizeList($traceItem['args'] ?? [], 0);
 
             $frames[] = [
                 'call' => $callSig,
@@ -601,7 +608,7 @@ HTML;
     /**
      * @param list<array{stage: string, detail?: string, timestamp?: string}> $lifecycleEvents
      * @param list<array{class: string, message: string, file: string, line: int, code: int|string}> $causalChain
-     * @param list<array<string, mixed>> $frames
+     * @param list<array{call: string, file: string, line: int, column: int, snippet: array{start: int, end: int, target: int, lines: array<int, string>}, args: list<mixed>}> $frames
      * @return list<array{type: string, title: string, detail: string, meta: string}>
      */
     private function buildEventTree(array $lifecycleEvents, array $causalChain, array $frames): array
@@ -628,11 +635,11 @@ HTML;
         foreach ($callFlow as $frame) {
             $tree[] = [
                 'type' => 'call',
-                'title' => (string) $frame['call'],
-                'detail' => count((array) $frame['args']) > 0
-                    ? sprintf('%d argument(s) passed', count((array) $frame['args']))
+                'title' => $frame['call'],
+                'detail' => $frame['args'] !== []
+                    ? sprintf('%d argument(s) passed', count($frame['args']))
                     : 'Invoked without captured arguments',
-                'meta' => sprintf('%s:%d (col %d)', (string) $frame['file'], (int) $frame['line'], (int) $frame['column']),
+                'meta' => sprintf('%s:%d (col %d)', $frame['file'], $frame['line'], $frame['column']),
             ];
         }
 

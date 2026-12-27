@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Atom\Modules\PerformanceProfiler;
 
+use Atom\Config\Settings;
+
 /**
  * Self-contained interactive HTML visualizer for `ProfileTrace`, rendering:
  * - Detailed CPU (User/Sys/Saturation), RAM (Used/Delta/Peak), Disk (I/O + Volume), and JIT/OPcache gauges
@@ -42,7 +44,7 @@ final readonly class PerformanceReportRenderer
         $bottleneckSpanIds = [];
         foreach ($trace->bottlenecks as $b) {
             if (isset($b['spanId'])) {
-                $bottleneckSpanIds[(string) $b['spanId']] = (string) ($b['severity'] ?? 'warning');
+                $bottleneckSpanIds[Settings::of($b)->string('spanId')] = Settings::of($b)->string('severity', 'warning');
             }
         }
 
@@ -51,10 +53,11 @@ final readonly class PerformanceReportRenderer
             $bottlenecksHtml = '<div class="empty-ok">No bottlenecks exceeded thresholds — execution is fast and balanced.</div>';
         } else {
             foreach ($trace->bottlenecks as $b) {
-                $sev = (string) ($b['severity'] ?? 'warning');
-                $scope = (string) ($b['originScope'] ?? 'core');
+                $details = Settings::of($b);
+                $sev = $details->string('severity', 'warning');
+                $scope = $details->string('originScope', 'core');
                 $loc = ($b['file'] ?? null) !== null
-                    ? $this->esc((string) $b['file']) . ':' . (int) ($b['line'] ?? 0)
+                    ? $this->esc($details->string('file')) . ':' . $details->int('line')
                     : 'runtime';
 
                 $bottlenecksHtml .= \sprintf(
@@ -74,14 +77,14 @@ final readonly class PerformanceReportRenderer
                     \strtoupper($this->esc($sev)),
                     $this->esc($scope),
                     $scope === 'client_app' ? 'CLIENT APP' : 'ATOM CORE',
-                    $this->esc((string) ($b['spanName'] ?? '')),
-                    (float) ($b['selfDurationMs'] ?? 0.0),
-                    (float) ($b['sharePercent'] ?? 0.0),
-                    (float) ($b['cpuTotalMs'] ?? 0.0),
-                    ((int) ($b['memoryDeltaBytes'] ?? 0)) / 1024,
-                    $this->esc((string) ($b['diagnosis'] ?? '')),
+                    $this->esc($details->string('spanName')),
+                    $details->float('selfDurationMs'),
+                    $details->float('sharePercent'),
+                    $details->float('cpuTotalMs'),
+                    $details->int('memoryDeltaBytes') / 1024,
+                    $this->esc($details->string('diagnosis')),
                     $loc,
-                    $this->esc((string) ($b['recommendation'] ?? '')),
+                    $this->esc($details->string('recommendation')),
                 );
             }
         }

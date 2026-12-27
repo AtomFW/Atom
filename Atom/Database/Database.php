@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\DataBase;
 
 use Atom\Async\Async;
+use Atom\Config\Settings;
 use Atom\DataBase\Schema\SchemaTypes;
 use Atom\DateTime\DateTime;
 use Atom\Filter\TypeCaster;
@@ -22,7 +23,9 @@ use Doctrine\DBAL\Driver\PDO\PgSQL\Driver as PGSQLDriver;
 use Doctrine\DBAL\Driver\PDO\SQLite\Driver as SQLiteDriver;
 use Doctrine\DBAL\Driver\PDO\SQLSrv\Driver as SQLSrvDriver;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\InvalidDriverClass;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Doctrine\DBAL\Exception\UnknownDriver;
 use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Query\QueryBuilder;
 use Doctrine\DBAL\TransactionIsolationLevel;
@@ -53,6 +56,7 @@ use function is_array;
 use function is_bool;
 use function is_float;
 use function is_int;
+use function is_numeric;
 use function is_string;
 use function lcfirst;
 use function preg_match;
@@ -74,6 +78,8 @@ use function ucwords;
  * Under Swoole / OpenSwoole one object serves many coroutines at the same time. Each coroutine then works on its own
  * connection from `ConnectionPool`, taken on first use and given back when the coroutine ends, so queries and
  * transactions of different visitors never mix.
+ *
+ * @phpstan-import-type Params from DriverManager
  */
 class Database extends Connection
 {
@@ -158,8 +164,16 @@ class Database extends Connection
         'ulid' => 'guid',
     ];
 
+    private const array FLAG_PARAMS = ['keepReplica', 'memory', 'persistent', 'pooled', 'service'];
+    private const array NUMBER_PARAMS = ['port', 'sessionMode'];
+    private const array TEXT_PARAMS = [
+        'application_name', 'charset', 'connectstring', 'dbname', 'gssencmode', 'host', 'instancename', 'password', 'path',
+        'serverVersion', 'servicename', 'sid', 'ssl_ca', 'ssl_capath', 'ssl_cert', 'ssl_cipher', 'ssl_key', 'sslcert', 'sslcrl',
+        'sslkey', 'sslmode', 'sslrootcert', 'unix_socket', 'user',
+    ];
+
     /**
-     * @param DateTime|array<string, mixed> $datetime
+     * @param DateTime|Params $datetime
      * @param array<string, mixed>|Drivers $dbConfig
      */
     public function __construct(
@@ -176,13 +190,14 @@ class Database extends Connection
 
         /** @var array<string, mixed> $dbConfig */
         $this->config = $dbConfig;
-        $this->tablePrefix = self::sanitizePrefix((string) ($dbConfig['prefix'] ?? ''));
+        $settings = Settings::of($dbConfig);
+        $this->tablePrefix = self::sanitizePrefix($settings->string('prefix'));
         $this->config['prefix'] = $this->tablePrefix;
         SchemaTypes::register();
 
-        $dbDsn = (string) ($dbConfig['dsn'] ?? '');
-        $username = (string) ($dbConfig['user'] ?? '');
-        $password = (string) ($dbConfig['password'] ?? '');
+        $dbDsn = $settings->string('dsn');
+        $username = $settings->string('user');
+        $password = $settings->string('password');
         $options = isset($dbConfig['options']) && is_array($dbConfig['options']) ? $dbConfig['options'] : [];
 
         self::createSqliteDirectory($dbDsn);
@@ -234,8 +249,7 @@ class Database extends Connection
      */
     public static function fromAppConfig(#[\SensitiveParameter] array $config): static
     {
-        $params = $config;
-        $params['wrapperClass'] = static::class;
+        $params = self::doctrineParams([...$config, 'wrapperClass' => static::class]);
 
         $dbalConfig = new Configuration();
 
@@ -248,6 +262,72 @@ class Database extends Connection
         }
 
         return $connection->boot($config);
+    }
+
+    /**
+     * Gives the parameters of a connection the types that Doctrine expects, because numbers and switches from `.env` are often texts.
+     *
+     * @param array<string, mixed> $config
+     * @return Params
+     * @throws InvalidArgumentException When a value cannot be converted
+     */
+    private static function doctrineParams(#[\SensitiveParameter] array $config): array
+    {
+        // A cluster of replicas needs another class of connection, so Doctrine does not read these here.
+        unset($config['primary'], $config['replica']);
+        $params = [];
+        foreach ($config as $name => $value) {
+            if ($value === null) {
+                continue;
+            }
+            if (in_array($name, self::FLAG_PARAMS, true)) {
+                $params[$name] = (bool) $value;
+            } elseif (in_array($name, self::NUMBER_PARAMS, true) && $value !== '') {
+                $params[$name] = is_numeric($value) ? (int) $value : throw self::wrongParam($name);
+            } elseif (in_array($name, self::TEXT_PARAMS, true)) {
+                $params[$name] = \is_scalar($value) || $value instanceof \Stringable ? (string) $value : throw self::wrongParam($name);
+            } elseif (!in_array($name, self::NUMBER_PARAMS, true)) {
+                $params[$name] = $value;
+            }
+        }
+        self::assertDoctrineParams($params);
+
+        return $params;
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     * @phpstan-assert Params $params
+     */
+    private static function assertDoctrineParams(#[\SensitiveParameter] array $params): void
+    {
+        foreach ($params as $name => $value) {
+            $isCorrect = match (true) {
+                in_array($name, self::TEXT_PARAMS, true) => is_string($value),
+                in_array($name, self::NUMBER_PARAMS, true) => is_int($value),
+                in_array($name, self::FLAG_PARAMS, true) => is_bool($value),
+                in_array($name, ['driverOptions', 'defaultTableOptions'], true) => is_array($value),
+                in_array($name, ['driver', 'driverClass'], true) => is_string($value),
+                in_array($name, ['primary', 'replica'], true) => false,
+                default => true,
+            };
+            if (!$isCorrect) {
+                throw self::wrongParam($name);
+            }
+        }
+
+        $drivers = DriverManager::getAvailableDrivers();
+        if (isset($params['driver']) && is_string($params['driver']) && !in_array($params['driver'], $drivers, true)) {
+            throw UnknownDriver::new($params['driver'], $drivers);
+        }
+        if (isset($params['driverClass']) && is_string($params['driverClass']) && !\is_a($params['driverClass'], Drivers::class, true)) {
+            throw InvalidDriverClass::new($params['driverClass']);
+        }
+    }
+
+    private static function wrongParam(string $name): InvalidArgumentException
+    {
+        return new InvalidArgumentException("The database parameter `{$name}` has a wrong type.");
     }
 
     /**
@@ -282,12 +362,12 @@ class Database extends Connection
     public function boot(array $appConfig): static
     {
         $this->appConfig = $appConfig;
-        $this->tablePrefix = self::sanitizePrefix((string) ($appConfig['table_prefix'] ?? $appConfig['prefix'] ?? ''));
-        $this->autoTranslateTypes = (bool) ($appConfig['auto_translate_types'] ?? true);
+        $settings = Settings::of($appConfig);
+        $this->tablePrefix = self::sanitizePrefix($settings->string('table_prefix', $settings->string('prefix')));
+        $this->autoTranslateTypes = $settings->bool('auto_translate_types', true);
 
-        if (isset($appConfig['type_map']) && is_array($appConfig['type_map'])) {
-            $this->typeMap = [...$this->typeMap, ...$appConfig['type_map']];
-        }
+        $typeMap = $settings->section('type_map')->all();
+        $this->typeMap = [...$this->typeMap, ...array_combine(array_keys($typeMap), Settings::texts($typeMap))];
 
         return $this;
     }
@@ -479,7 +559,7 @@ class Database extends Connection
 
     public function transactionalFast(callable $callback): mixed
     {
-        return $this->transactional($callback);
+        return $this->transactional($callback(...));
     }
 
     public function convertToDatabaseValue(mixed $value, string $type): mixed
@@ -592,7 +672,7 @@ class Database extends Connection
     private static function isInMemory(#[\SensitiveParameter] string|array $target): bool
     {
         if (is_array($target)) {
-            return !empty($target['memory']) || str_starts_with((string) ($target['path'] ?? ''), ':memory:') || isset($target['pdo']);
+            return !empty($target['memory']) || str_starts_with(Settings::of($target)->string('path'), ':memory:') || isset($target['pdo']);
         }
 
         return preg_match('/^sqlite:(?::memory:|$|.*\bmode=memory\b)/', $target) === 1;
@@ -640,8 +720,8 @@ class Database extends Connection
         }
 
         $coroutine = Async::resolveSwooleCoroutineClass();
-        $id = $coroutine !== null ? (int) $coroutine::getCid() : 0;
-        if ($coroutine === null || $id <= 0 || !\method_exists($coroutine, 'defer')) {
+        $id = $coroutine !== null ? $coroutine::getCid() : 0;
+        if ($coroutine === null || !is_int($id) || $id <= 0 || !\method_exists($coroutine, 'defer')) {
             return $base;
         }
 
@@ -661,7 +741,7 @@ class Database extends Connection
         $this->endLease($id);
         $this->pool ??= ConnectionPool::fromConfig(
             $this->opener ?? throw new RuntimeException('This database cannot be opened again.'),
-            is_array($this->config['pool'] ?? null) ? $this->config['pool'] : [],
+            Settings::of($this->config)->section('pool')->all(),
         );
 
         $lease = self::fromExistingPdo($this->pool->take(), $this->tablePrefix);
@@ -905,7 +985,7 @@ class Database extends Connection
     {
         $native = $this->externalPdo ?? $this->getNativeConnection();
         if ($native instanceof PDO) {
-            return strtolower((string) $native->getAttribute(PDO::ATTR_DRIVER_NAME));
+            return strtolower(Row::toString($native->getAttribute(PDO::ATTR_DRIVER_NAME)));
         }
 
         $platformClass = strtolower($this->getDatabasePlatform()::class);
@@ -922,7 +1002,7 @@ class Database extends Connection
      * Executes a parameterized SELECT query (interpolating `{{prefix}}`) and returns all associative rows,
      * deterministically freeing the cursor in `finally`.
      *
-     * @param array<int|string, mixed> $params
+     * @param array<int<0, max>|string, mixed> $params
      * @return list<array<string, mixed>>
      */
     public function rawQuery(string $sql, array $params = []): array
@@ -931,8 +1011,8 @@ class Database extends Connection
     }
 
     /**
-     * @param array<int|string, mixed> $params
-     * @param array<int|string, ParameterType> $types
+     * @param array<int<0, max>|string, mixed> $params
+     * @param array<int<0, max>|string, ParameterType> $types
      * @return list<array<string, mixed>>
      */
     private function queryRows(string $sql, array $params, array $types): array
@@ -989,7 +1069,7 @@ class Database extends Connection
     /**
      * Executes a parameterized write statement (interpolating `{{prefix}}`) and returns affected row count.
      *
-     * @param array<int|string, mixed> $params
+     * @param array<int<0, max>|string, mixed> $params
      */
     public function rawExecute(string $sql, array $params = []): int
     {
@@ -1001,7 +1081,7 @@ class Database extends Connection
     /**
      * Streams associative rows one-by-one (`O(1)` memory) using a PHP `Generator` and frees the DB cursor in `finally`.
      *
-     * @param array<int|string, mixed> $params
+     * @param array<int<0, max>|string, mixed> $params
      * @return Generator<int, array<string, mixed>>
      */
     public function stream(string $sql, array $params = []): Generator
@@ -1010,8 +1090,8 @@ class Database extends Connection
     }
 
     /**
-     * @param array<int|string, mixed> $params
-     * @param array<int|string, ParameterType> $types
+     * @param array<int<0, max>|string, mixed> $params
+     * @param array<int<0, max>|string, ParameterType> $types
      * @return Generator<int, array<string, mixed>>
      */
     private function streamRows(string $sql, array $params, array $types): Generator
@@ -1159,7 +1239,7 @@ class Database extends Connection
         $kCol = $this->assertSafeIdentifier($keyColumn);
         $map = [];
         foreach ($rows as $row) {
-            $key = (string) ($row[$kCol] ?? '');
+            $key = Row::toString($row[$kCol] ?? null);
             $map[$key] = $row[$valCol] ?? null;
         }
 
@@ -1208,7 +1288,7 @@ class Database extends Connection
             $result->free();
         }
 
-        return $countVal === false ? 0 : (int) $countVal;
+        return Row::toInt($countVal);
     }
 
     /**
@@ -1288,7 +1368,7 @@ class Database extends Connection
         }
 
         $firstRow = \array_first($rows);
-        if (!is_array($firstRow) || $firstRow === []) {
+        if ($firstRow === []) {
             throw new InvalidArgumentException('insertBatch() expects a non-empty list of associative row arrays.');
         }
 
@@ -1550,7 +1630,7 @@ class Database extends Connection
         return (int) $this->activeDbal()->executeStatement(
             $sql,
             [$step, ...$whereParams],
-            [...$this->inferDbalParamTypes([$step]), ...$whereTypes],
+            [...array_values($this->inferDbalParamTypes([$step])), ...$whereTypes],
         );
     }
 
@@ -1567,8 +1647,9 @@ class Database extends Connection
     /**
      * Converts camelCase property names to snake_case column names.
      *
-     * @param array<int|string, string> $propertyName
-     * @return array<int|string, string>
+     * @template TKey of array-key
+     * @param array<TKey, string> $propertyName
+     * @return array<TKey, string>
      */
     public function propertyToColumnName(array $propertyName): array
     {
@@ -1597,8 +1678,7 @@ class Database extends Connection
         $mapped = [];
 
         foreach ($input as $key => $value) {
-            $camelKey = $key
-                |> preg_replace('/_(?![0-9])/', ' ', ?)
+            $camelKey = (preg_replace('/_(?![0-9])/', ' ', $key) ?? $key)
                 |> ucwords(...)
                 |> str_replace(' ', '', ?)
                 |> lcfirst(...);
@@ -1725,14 +1805,14 @@ class Database extends Connection
      * are left out: PHP converts their values, because only MySQL has these functions.
      *
      * @param array<string, string> $attributes
-     * @param array<string, string|array<int, string>> $attributesTypes
+     * @param array<string, mixed> $attributesTypes Name of a type or a list of them; anything else is left out
      * @return array<string, string>
      */
     public function mapColumnFromTypes(array $attributes, array $attributesTypes): array
     {
         foreach ($attributesTypes as $key => $spec) {
-            $typeStr = is_array($spec) ? (string) ($spec[0] ?? '') : (string) $spec;
-            if (!str_starts_with($typeStr, 'sql_') || empty($attributes[$key]) || TypeCaster::convertsSqlType($typeStr)) {
+            $typeStr = is_array($spec) ? ($spec[0] ?? '') : $spec;
+            if (!is_string($typeStr) || !str_starts_with($typeStr, 'sql_') || empty($attributes[$key]) || TypeCaster::convertsSqlType($typeStr)) {
                 continue;
             }
 
@@ -1752,8 +1832,9 @@ class Database extends Connection
      * Extracts either the primary read type (`$getEnd = false`) or write type (`$getEnd = true`)
      * using a stateless closure optimized by PHP 8.6.
      *
-     * @param array<int|string, mixed> $attributesTypes
-     * @return array<int|string, mixed>
+     * @template TKey of array-key
+     * @param array<TKey, mixed> $attributesTypes
+     * @return array<TKey, mixed>
      */
     public static function prioritizeTheMappingArrayOfTypes(array $attributesTypes, bool $getEnd = false): array
     {
@@ -1972,8 +2053,8 @@ class Database extends Connection
     }
 
     /**
-     * @param array<int|string, mixed> $params
-     * @return array<int|string, ParameterType>
+     * @param array<int<0, max>|string, mixed> $params
+     * @return array<int<0, max>|string, ParameterType>
      */
     private function inferDbalParamTypes(array $params): array
     {

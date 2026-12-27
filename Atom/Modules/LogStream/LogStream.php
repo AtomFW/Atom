@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\LogStream;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
@@ -133,25 +134,23 @@ final class LogStream implements AtomModuleInterface
     #[Override]
     public function boot(Atom $app): void
     {
-        $loggerCfg = $app->config->get('logger');
-        $streamCfg = \is_array($loggerCfg['logStream'] ?? null) ? $loggerCfg['logStream'] : [];
-        $agentCfg = \is_array($loggerCfg['agentLog'] ?? null) ? $loggerCfg['agentLog'] : [];
-        $driverPath = (string) ($loggerCfg['driver']['path'] ?? (Atom::$ROOT_DIR . 'runtime/log/'));
+        $logger = Settings::of($app->config->get('logger'));
+        $agent = $logger->section('agentLog');
         $dbCfg = !$app->isNoDbMode() ? $app->config->get('database') : [];
 
         $merged = \array_replace_recursive(
             [
-                'logRootDir' => $driverPath,
-                'agentSubDir' => (string) ($agentCfg['subDir'] ?? 'agent'),
-                'agentSalt' => (string) ($agentCfg['salt'] ?? 'atom-agent-telemetry'),
+                'logRootDir' => $logger->section('driver')->string('path', Atom::$ROOT_DIR . 'runtime/log/'),
+                'agentSubDir' => $agent->string('subDir', 'agent'),
+                'agentSalt' => $agent->string('salt', 'atom-agent-telemetry'),
                 'projectRoot' => Atom::$ROOT_DIR,
-                'databaseConfig' => \is_array($dbCfg) ? $dbCfg : [],
+                'databaseConfig' => $dbCfg,
             ],
-            $streamCfg,
+            $logger->section('logStream')->all(),
             $this->options,
         );
 
-        $this->applyConfiguration($merged);
+        $this->applyConfiguration(Settings::of($merged)->all());
 
         if (!$this->enabled || !$this->endpointOn) {
             return;
@@ -178,8 +177,9 @@ final class LogStream implements AtomModuleInterface
 
         $this->auth->assertAuthorizedReadRequest($request, $nowUnix);
 
-        $action = (string) $request->query('action', 'read');
-        $scope = (string) $request->query('scope', self::SCOPE_AGENT_LOGS);
+        $query = Settings::of($request->getQueryParams());
+        $action = $query->string('action', 'read');
+        $scope = $query->string('scope', self::SCOPE_AGENT_LOGS);
 
         if ($action === 'manifest') {
             $manifest = $this->buildReadOnlyManifest();
@@ -194,15 +194,15 @@ final class LogStream implements AtomModuleInterface
         }
 
         if ($scope === self::SCOPE_ERROR_SUMMARY) {
-            $limit = \clamp((int) $request->query('limit', 50), 1, $this->maxLinesPerRequest);
+            $limit = \clamp($query->int('limit', 50), 1, $this->maxLinesPerRequest);
             $summary = $this->readErrorSummary($limit);
             return $this->finalizeWireResponse($request, $response, \json_encode($summary, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) ?: '{}', 'application/json; charset=utf-8');
         }
 
         $file = $request->query('file');
         $fileStr = \is_string($file) && \trim($file) !== '' ? \trim($file) : null;
-        $limit = \clamp((int) $request->query('limit', 200), 1, $this->maxLinesPerRequest);
-        $offset = \clamp((int) $request->query('offset', 0), 0, 10_000_000);
+        $limit = \clamp($query->int('limit', 200), 1, $this->maxLinesPerRequest);
+        $offset = \clamp($query->int('offset'), 0, 10_000_000);
         $contains = $request->query('contains');
         $containsStr = \is_string($contains) && \trim($contains) !== '' ? \trim($contains) : null;
 
@@ -483,17 +483,18 @@ final class LogStream implements AtomModuleInterface
      */
     private function applyConfiguration(#[SensitiveParameter] array $cfg): void
     {
-        $this->enabled = (bool) ($cfg['on'] ?? true);
-        $this->endpointPath = '/' . \ltrim((string) ($cfg['path'] ?? '/_atom/logs/stream'), '/');
-        $this->endpointOn = (bool) ($cfg['endpointOn'] ?? true);
-        $this->logRootDir = \rtrim((string) ($cfg['logRootDir'] ?? T4LOG::$LOG_ROOT_DIR), '/\\');
-        $this->agentSubDir = \trim((string) ($cfg['agentSubDir'] ?? 'agent'), '/\\') ?: 'agent';
-        $this->devSubDir = \trim((string) ($cfg['devSubDir'] ?? T4LOG::$LOG_ROOT_DEV_DIR), '/\\') ?: 'dev';
-        $this->encryptResponse = (bool) ($cfg['encryptResponse'] ?? false);
+        $settings = Settings::of($cfg);
+        $this->enabled = $settings->bool('on', true);
+        $this->endpointPath = '/' . \ltrim($settings->string('path', '/_atom/logs/stream'), '/');
+        $this->endpointOn = $settings->bool('endpointOn', true);
+        $this->logRootDir = \rtrim($settings->string('logRootDir', T4LOG::$LOG_ROOT_DIR), '/\\');
+        $this->agentSubDir = \trim($settings->string('agentSubDir', 'agent'), '/\\') ?: 'agent';
+        $this->devSubDir = \trim($settings->string('devSubDir', T4LOG::$LOG_ROOT_DEV_DIR), '/\\') ?: 'dev';
+        $this->encryptResponse = $settings->bool('encryptResponse');
 
-        $comp = \strtolower(\trim((string) ($cfg['compression'] ?? 'none')));
+        $comp = \strtolower(\trim($settings->string('compression', 'none')));
         $this->compression = \in_array($comp, ['none', 'gzip', 'deflate'], true) ? $comp : 'none';
-        $this->maxLinesPerRequest = \clamp((int) ($cfg['maxLinesPerRequest'] ?? 500), 1, 10_000);
+        $this->maxLinesPerRequest = \clamp($settings->int('maxLinesPerRequest', 500), 1, 10_000);
 
         $rawScopes = \is_array($cfg['scopes'] ?? null) ? $cfg['scopes'] : [];
         $this->scopes = [
@@ -505,17 +506,17 @@ final class LogStream implements AtomModuleInterface
         ];
 
         $this->auth = new LogStreamAuth(
-            authMode: (string) ($cfg['authMode'] ?? 'auto'),
-            keyId: (string) ($cfg['keyId'] ?? 'atom-log-k1'),
-            publicKeyHex: (string) ($cfg['publicKey'] ?? ''),
-            cryptoKey: (string) ($cfg['cryptoKey'] ?? ''),
-            replayWindow: Duration::fromSeconds(\clamp((int) ($cfg['replayWindowSeconds'] ?? 60), 5, 3600)),
+            authMode: $settings->string('authMode', 'auto'),
+            keyId: $settings->string('keyId', 'atom-log-k1'),
+            publicKeyHex: $settings->string('publicKey'),
+            cryptoKey: $settings->string('cryptoKey'),
+            replayWindow: Duration::fromSeconds(\clamp($settings->int('replayWindowSeconds', 60), 5, 3600)),
             replayGuard: ReplayGuard::shared('log-stream-replay'),
         );
 
-        $projectRoot = (string) ($cfg['projectRoot'] ?? (\realpath(__DIR__ . '/../../..') ?: (__DIR__ . '/../../..')));
-        $agentSalt = (string) ($cfg['agentSalt'] ?? $cfg['salt'] ?? 'atom-agent-telemetry');
-        $rawDbCfg = \is_array($cfg['databaseConfig'] ?? null) ? $cfg['databaseConfig'] : [];
+        $projectRoot = $settings->string('projectRoot', \realpath(__DIR__ . '/../../..') ?: (__DIR__ . '/../../..'));
+        $agentSalt = $settings->string('agentSalt', $settings->string('salt', 'atom-agent-telemetry'));
+        $rawDbCfg = $settings->section('databaseConfig')->all();
         $dbTargets = $rawDbCfg !== []
             ? LogAnonymizer::extractDatabaseTargets($rawDbCfg)
             : ['dbNames' => [], 'dbHosts' => [], 'secrets' => []];
@@ -638,7 +639,7 @@ final class LogStream implements AtomModuleInterface
 
         $payload = $body;
         $appliedCompression = $this->compression;
-        $reqCompress = \strtolower(\trim((string) ($request->query('compress', '') ?? '')));
+        $reqCompress = \strtolower(\trim(Settings::of($request->getQueryParams())->string('compress')));
         if (\in_array($reqCompress, ['none', 'gzip', 'deflate'], true)) {
             $appliedCompression = $reqCompress;
         }

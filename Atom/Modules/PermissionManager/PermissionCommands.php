@@ -107,7 +107,7 @@ final readonly class PermissionCommands
             $terminal = $terminal->withCommand(
                 $name,
                 function (array $written, Terminal $terminal) use ($name, $arguments, $options, $run): int {
-                    $tools = $this->manager->forTerminal($terminal->database());
+                    $tools = TerminalTools::of($this->manager->forTerminal($terminal->database()));
 
                     return $run($terminal, $tools, CommandInput::read($name, $written, $arguments, $options));
                 },
@@ -121,23 +121,23 @@ final readonly class PermissionCommands
     /**
      * Every command that changes something can also only show the effect, with `--preview`.
      *
-     * @param array<string, array{string, list<string>, Closure, string}> $commands
-     * @return array<string, array{string, list<string>, Closure, string}>
+     * @param array<string, array{string, list<string>, Closure(PermissionAdmin, CommandInput, int): mixed, string}> $commands
+     * @return array<string, array{string, list<string>, Closure(Terminal, TerminalTools, CommandInput): int, string}>
      */
     private static function changing(array $commands): array
     {
         return \array_map(static fn(array $command): array => [
             $command[0],
             [...$command[1], 'preview?'],
-            static function (Terminal $terminal, array $tools, CommandInput $input) use ($command): int {
-                $user = $input->hasArgument('user') ? self::findUser($tools['store'], $input->argument('user')) : 0;
+            static function (Terminal $terminal, TerminalTools $tools, CommandInput $input) use ($command): int {
+                $user = $input->hasArgument('user') ? self::findUser($tools->store, $input->argument('user')) : 0;
                 $change = static fn(PermissionAdmin $admin) => $command[2]($admin, $input, $user);
                 if ($input->has('preview')) {
-                    self::showEffect($terminal, $tools['admin']->preview($change));
+                    self::showEffect($terminal, $tools->admin->preview($change));
 
                     return 0;
                 }
-                $change($tools['admin']);
+                $change($tools->admin);
                 $terminal->success('Done.');
 
                 return 0;
@@ -148,11 +148,10 @@ final readonly class PermissionCommands
 
     private static function showEffect(Terminal $terminal, PermissionEffect $effect): void
     {
-        $list = static fn(array $names): string => $names === [] ? 'nothing' : \implode(', ', $names);
-        $terminal->writeln("Gains: {$list($effect->gained)}");
-        $terminal->writeln("Loses: {$list($effect->lost)}");
+        $terminal->writeln('Gains: ' . self::listed($effect->gained));
+        $terminal->writeln('Loses: ' . self::listed($effect->lost));
         if ($effect->rolesGained !== [] || $effect->rolesLost !== []) {
-            $terminal->writeln("Roles gained: {$list($effect->rolesGained)}, lost: {$list($effect->rolesLost)}");
+            $terminal->writeln('Roles gained: ' . self::listed($effect->rolesGained) . ', lost: ' . self::listed($effect->rolesLost));
         }
         $terminal->writeln("People concerned: {$effect->people}" . ($effect->isComplete ? '' : ', of which only the first ones are listed'));
         if ($effect->changes !== []) {
@@ -166,7 +165,15 @@ final readonly class PermissionCommands
         $terminal->writeln('Nothing was changed.');
     }
 
-    private function showRequests(Terminal $terminal, array $tools): int
+    /**
+     * @param list<string> $names
+     */
+    private static function listed(array $names): string
+    {
+        return $names === [] ? 'nothing' : \implode(', ', $names);
+    }
+
+    private function showRequests(Terminal $terminal, TerminalTools $tools): int
     {
         $terminal->table(['Request', 'Who', 'Asked', 'Ends', 'Change', 'With'], \array_map(static fn(array $row): array => [
             (string) $row['id'],
@@ -175,34 +182,34 @@ final readonly class PermissionCommands
             \date('Y-m-d H:i', $row['expires_at']),
             $row['change'],
             CommandInput::clean(\json_encode($row['arguments'], \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES)),
-        ], $tools['admin']->requests()));
+        ], $tools->admin->requests()));
 
         return 0;
     }
 
-    private function approve(Terminal $terminal, array $tools, CommandInput $input): int
+    private function approve(Terminal $terminal, TerminalTools $tools, CommandInput $input): int
     {
         $id = self::number($input->argument('request'));
         if ($input->has('preview')) {
-            self::showEffect($terminal, $tools['admin']->previewRequest($id));
+            self::showEffect($terminal, $tools->admin->previewRequest($id));
 
             return 0;
         }
-        $tools['admin']->approve($id);
+        $tools->admin->approve($id);
         $terminal->success('Done.');
 
         return 0;
     }
 
-    private function reject(Terminal $terminal, array $tools, CommandInput $input): int
+    private function reject(Terminal $terminal, TerminalTools $tools, CommandInput $input): int
     {
-        $tools['admin']->reject(self::number($input->argument('request')), $input->option('note') ?? '');
+        $tools->admin->reject(self::number($input->argument('request')), $input->option('note') ?? '');
         $terminal->success('Done.');
 
         return 0;
     }
 
-    private function showKeys(Terminal $terminal, array $tools, CommandInput $input): int
+    private function showKeys(Terminal $terminal, TerminalTools $tools, CommandInput $input): int
     {
         $time = static fn(?int $time): string => $time === null ? '' : \date('Y-m-d H:i', $time);
         $terminal->table(['Key', 'Name', 'Permissions', 'Made', 'Until', 'Last used'], \array_map(static fn(array $key): array => [
@@ -212,15 +219,15 @@ final readonly class PermissionCommands
             $time($key['created_at']),
             $time($key['expires_at']),
             $time($key['last_used_at']),
-        ], $tools['keys']->of(self::findUser($tools['store'], $input->argument('user')))));
+        ], $tools->keys->of(self::findUser($tools->store, $input->argument('user')))));
 
         return 0;
     }
 
-    private function createKey(Terminal $terminal, array $tools, CommandInput $input): int
+    private function createKey(Terminal $terminal, TerminalTools $tools, CommandInput $input): int
     {
-        $made = $tools['keys']->create(
-            self::findUser($tools['store'], $input->argument('user')),
+        $made = $tools->keys->create(
+            self::findUser($tools->store, $input->argument('user')),
             $input->argument('name'),
             $input->names('permissions'),
             self::end($input),
@@ -231,15 +238,15 @@ final readonly class PermissionCommands
         return 0;
     }
 
-    private function deleteKey(Terminal $terminal, array $tools, CommandInput $input): int
+    private function deleteKey(Terminal $terminal, TerminalTools $tools, CommandInput $input): int
     {
-        $tools['keys']->remove(self::findUser($tools['store'], $input->argument('user')), self::number($input->argument('key')));
+        $tools->keys->remove(self::findUser($tools->store, $input->argument('user')), self::number($input->argument('key')));
         $terminal->success('Done.');
 
         return 0;
     }
 
-    private function showRoles(Terminal $terminal, array $tools): int
+    private function showRoles(Terminal $terminal, TerminalTools $tools): int
     {
         $terminal->table(['Role', 'Inherits', 'Allowed', 'Refused', 'State', 'Kept in'], \array_map(static fn(array $role): array => [
             $role['name'],
@@ -252,14 +259,14 @@ final readonly class PermissionCommands
                 $role['is_configured'] => 'configuration',
                 default => 'allowed_values',
             },
-        ], $tools['admin']->roles()));
+        ], $tools->admin->roles()));
 
         return 0;
     }
 
-    private function showUser(Terminal $terminal, array $tools, CommandInput $input): int
+    private function showUser(Terminal $terminal, TerminalTools $tools, CommandInput $input): int
     {
-        $access = $tools['admin']->accessOf(self::findUser($tools['store'], $input->argument('user')), $input->option('in') ?? '');
+        $access = $tools->admin->accessOf(self::findUser($tools->store, $input->argument('user')), $input->option('in') ?? '');
         $terminal->writeln("Person: {$access['user_id']}" . ($access['in'] === '' ? '' : ", place: {$access['in']}"));
         $terminal->writeln('Main role: ' . ($access['main_role'] ?? 'none'));
         $terminal->writeln('All roles: ' . \implode(', ', $access['roles']) . ($access['is_super'] ? ' (may do everything)' : ''));
@@ -273,7 +280,7 @@ final readonly class PermissionCommands
         $terminal->table(['Permission', 'Allowed', 'From'], $rows);
 
         $rows = \array_map(static fn(array $row): array => [
-            $row['role'] ?? (($row['is_allowed'] ? '+ ' : '- ') . $row['permission']),
+            isset($row['role']) ? $row['role'] : (($row['is_allowed'] ? '+ ' : '- ') . $row['permission']),
             $row['in'] === '' ? 'everywhere' : $row['in'],
             $row['until'] === null ? '' : \date('Y-m-d H:i', $row['until']),
             CommandInput::clean($row['granted_by']),
@@ -286,10 +293,10 @@ final readonly class PermissionCommands
         return 0;
     }
 
-    private function explain(Terminal $terminal, array $tools, CommandInput $input): int
+    private function explain(Terminal $terminal, TerminalTools $tools, CommandInput $input): int
     {
-        $answer = $tools['admin']->explain(
-            self::findUser($tools['store'], $input->argument('user')),
+        $answer = $tools->admin->explain(
+            self::findUser($tools->store, $input->argument('user')),
             $input->argument('permission'),
             $input->option('in') ?? '',
         );
@@ -298,10 +305,10 @@ final readonly class PermissionCommands
         return 0;
     }
 
-    private function showHistory(Terminal $terminal, array $tools, CommandInput $input): int
+    private function showHistory(Terminal $terminal, TerminalTools $tools, CommandInput $input): int
     {
         $limit = $input->number('limit', 1, 200) ?? 50;
-        $user = $input->has('user') ? self::findUser($tools['store'], (string) $input->option('user')) : null;
+        $user = $input->has('user') ? self::findUser($tools->store, (string) $input->option('user')) : null;
         $terminal->table(['When', 'Who', 'What', 'Person', 'Role or permission', 'Where'], \array_map(static fn(array $row): array => [
             \date('Y-m-d H:i:s', $row['happened_at']),
             CommandInput::clean($row['actor_name']),
@@ -309,14 +316,14 @@ final readonly class PermissionCommands
             (string) $row['user_id'],
             \trim($row['role'] . ' ' . $row['permission']),
             $row['scope'],
-        ], $tools['admin']->history($user, $input->option('role') ?? '', $limit)));
+        ], $tools->admin->history($user, $input->option('role') ?? '', $limit)));
 
         return 0;
     }
 
-    private function verify(Terminal $terminal, array $tools): int
+    private function verify(Terminal $terminal, TerminalTools $tools): int
     {
-        ['store' => $store, 'source' => $source] = $tools;
+        [$store, $source] = [$tools->store, $tools->source];
         $superRoles = $source->configuredBook()->superRoles;
         $known = $source->roleNames();
         $used = $store->usedNames();
@@ -351,9 +358,9 @@ final readonly class PermissionCommands
         return $problems === [] ? 0 : 1;
     }
 
-    private function cleanUp(Terminal $terminal, array $tools): int
+    private function cleanUp(Terminal $terminal, TerminalTools $tools): int
     {
-        $terminal->success("Removed rows: {$tools['admin']->removeUnused()}.");
+        $terminal->success("Removed rows: {$tools->admin->removeUnused()}.");
 
         return 0;
     }

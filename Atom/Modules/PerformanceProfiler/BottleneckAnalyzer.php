@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\PerformanceProfiler;
 
+use Atom\Config\Settings;
 use SortDirection;
 
 /**
@@ -24,11 +25,12 @@ final readonly class BottleneckAnalyzer
      */
     public function __construct(array $thresholds = [])
     {
-        $this->warningSpanMs = \clamp((float) ($thresholds['warningSpanMs'] ?? 15.0), 0.1, 60_000.0);
-        $this->criticalSpanMs = \clamp((float) ($thresholds['criticalSpanMs'] ?? 50.0), 0.5, 120_000.0);
-        $this->hotspotSharePercent = \clamp((float) ($thresholds['hotspotSharePercent'] ?? 30.0), 5.0, 100.0);
-        $this->memorySpikeBytes = \clamp((int) ($thresholds['memorySpikeBytes'] ?? 2_097_152), 1024, 1_073_741_824);
-        $this->slowQueryMs = \clamp((float) ($thresholds['slowQueryMs'] ?? 10.0), 0.1, 60_000.0);
+        $settings = Settings::of($thresholds);
+        $this->warningSpanMs = \clamp($settings->float('warningSpanMs', 15.0), 0.1, 60_000.0);
+        $this->criticalSpanMs = \clamp($settings->float('criticalSpanMs', 50.0), 0.5, 120_000.0);
+        $this->hotspotSharePercent = \clamp($settings->float('hotspotSharePercent', 30.0), 5.0, 100.0);
+        $this->memorySpikeBytes = \clamp($settings->int('memorySpikeBytes', 2_097_152), 1024, 1_073_741_824);
+        $this->slowQueryMs = \clamp($settings->float('slowQueryMs', 10.0), 0.1, 60_000.0);
     }
 
     /**

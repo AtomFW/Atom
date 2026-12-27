@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Images;
 
+use Atom\Config\Settings;
 use Imagick;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -79,7 +80,7 @@ final class MetadataManager
 
         try {
             $data = $this->callQuietly(static fn(): array|false => \exif_read_data($filepath, 'ANY_TAG', true, false));
-            return \is_array($data) ? $data : [];
+            return Settings::of($data)->all();
         } catch (\Throwable $e) {
             $this->logger->warning('readExif failed', [
                 'exception' => $e->getMessage(),
@@ -105,13 +106,13 @@ final class MetadataManager
             return \getimagesize($filepath, $info);
         });
 
-        if ($size === false || empty($info['APP13']) || !\is_string($info['APP13'])) {
+        $app13 = Settings::of($info)->string('APP13');
+        if ($size === false || $app13 === '') {
             return [];
         }
 
-        $app13 = $info['APP13'];
         $iptc = $this->callQuietly(static fn(): array|false => \iptcparse($app13));
-        return \is_array($iptc) ? $iptc : [];
+        return Settings::of($iptc)->all();
     }
 
     /**
@@ -147,7 +148,7 @@ final class MetadataManager
 
             $encoded = \json_encode($xml);
             $decoded = $encoded !== false ? \json_decode($encoded, true) : null;
-            return \is_array($decoded) ? $decoded : ['raw' => $xmp];
+            return \is_array($decoded) ? Settings::of($decoded)->all() : ['raw' => $xmp];
         } finally {
             \libxml_clear_errors();
             \libxml_use_internal_errors($prevErrors);
@@ -413,7 +414,7 @@ final class MetadataManager
     private function iptcMakeTag(int $rec, int $dat, string $value): string
     {
         $len = \strlen($value);
-        $retval = \chr(0x1C) . \chr($rec) . \chr($dat);
+        $retval = \chr(0x1C) . \chr($rec & 0xff) . \chr($dat & 0xff);
         if ($len < 0x8000) {
             $retval .= \chr(($len >> 8) & 0xff) . \chr($len & 0xff);
         } else {
@@ -511,7 +512,7 @@ final class MetadataManager
                 foreach ($flat as $tag => $val) {
                     $cleanTag = \preg_replace('/[^A-Za-z0-9:._\-]/', '', (string) $tag) ?? '';
                     if ($cleanTag !== '') {
-                        $args[] = $this->escapeShellArg(\sprintf('-%s=%s', $cleanTag, (string) $val));
+                        $args[] = $this->escapeShellArg(\sprintf('-%s=%s', $cleanTag, \is_scalar($val) ? (string) $val : ''));
                     }
                 }
             }
@@ -575,6 +576,11 @@ final class MetadataManager
         return \copy($file, $dest) ? $dest : null;
     }
 
+    /**
+     * @template T
+     * @param callable(): T $fn
+     * @return T
+     */
     private function callQuietly(callable $fn): mixed
     {
         \set_error_handler(static fn(): bool => true);

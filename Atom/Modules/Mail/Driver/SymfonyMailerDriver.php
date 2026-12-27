@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Mail\Driver;
 
+use Atom\Config\Settings;
 use Atom\Modules\Mail\Interface\MailerDriverInterface;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use RuntimeException;
 use SensitiveParameter;
 use Throwable;
 
@@ -66,7 +68,7 @@ final class SymfonyMailerDriver implements MailerDriverInterface
         }
 
         if (\is_array($options['dkim'] ?? null)) {
-            $this->setDKIM($options['dkim']);
+            $this->setDKIM(Settings::of($options['dkim'])->all());
         }
     }
 
@@ -109,9 +111,7 @@ final class SymfonyMailerDriver implements MailerDriverInterface
         }
 
         try {
-            $transport = \call_user_func([$transportClass, 'fromDsn'], $dsn);
-
-            return self::instantiate($mailerClass, $transport);
+            return self::instantiate($mailerClass, self::call($transportClass, 'fromDsn', $dsn));
         } catch (Throwable $e) {
             $this->logger->warning('SymfonyMailerDriver transport initialisation failed', ['error' => $e->getMessage()]);
             return null;
@@ -124,46 +124,46 @@ final class SymfonyMailerDriver implements MailerDriverInterface
 
         $from = $this->effectiveFrom();
         if ($from !== null) {
-            $email->from($this->address(...$from));
+            self::call($email, 'from', $this->address(...$from));
         }
         foreach ($this->to as [$address, $name]) {
-            $email->addTo($this->address($address, $name));
+            self::call($email, 'addTo', $this->address($address, $name));
         }
         foreach ($this->cc as [$address, $name]) {
-            $email->addCc($this->address($address, $name));
+            self::call($email, 'addCc', $this->address($address, $name));
         }
         foreach ($this->bcc as [$address, $name]) {
-            $email->addBcc($this->address($address, $name));
+            self::call($email, 'addBcc', $this->address($address, $name));
         }
         foreach ($this->replyTo as [$address, $name]) {
-            $email->addReplyTo($this->address($address, $name));
+            self::call($email, 'addReplyTo', $this->address($address, $name));
         }
 
-        $email->subject($this->subject);
+        self::call($email, 'subject', $this->subject);
 
         if ($this->isHtml) {
-            $email->html($this->body, $this->charset);
+            self::call($email, 'html', $this->body, $this->charset);
             if ($this->altBody !== null && $this->altBody !== '') {
-                $email->text($this->altBody, $this->charset);
+                self::call($email, 'text', $this->altBody, $this->charset);
             }
         } else {
-            $email->text($this->body, $this->charset);
+            self::call($email, 'text', $this->body, $this->charset);
         }
 
         foreach ($this->attachments as [$path, $name]) {
-            $email->attachFromPath($path, $name);
+            self::call($email, 'attachFromPath', $path, $name);
         }
 
         foreach ($this->headers as $name => $value) {
-            $email->getHeaders()->addTextHeader($name, $value);
+            self::call(self::call($email, 'getHeaders'), 'addTextHeader', $name, $value);
         }
 
         if ($this->priority !== null) {
-            $email->priority($this->priority);
+            self::call($email, 'priority', $this->priority);
         }
 
         if ($this->returnPath !== null) {
-            $email->returnPath($this->address($this->returnPath));
+            self::call($email, 'returnPath', $this->address($this->returnPath));
         }
 
         return $email;
@@ -179,20 +179,21 @@ final class SymfonyMailerDriver implements MailerDriverInterface
             return $email;
         }
 
+        $dkim = Settings::of($this->dkim);
         $key = !empty($this->dkim['private_key'])
-            ? (string) $this->dkim['private_key']
-            : 'file://' . (string) $this->dkim['private_key_file'];
+            ? $dkim->string('private_key')
+            : 'file://' . $dkim->string('private_key_file');
 
         $signer = self::instantiate(
             self::DKIM_SIGNER_CLASS,
             $key,
-            (string) $this->dkim['domain'],
-            (string) $this->dkim['selector'],
+            $dkim->string('domain'),
+            $dkim->string('selector'),
             [],
-            (string) ($this->dkim['passphrase'] ?? ''),
+            $dkim->string('passphrase'),
         );
 
-        return $signer->sign($email);
+        return self::call($signer, 'sign', $email);
     }
 
     private function address(string $address, string $name = ''): object
@@ -200,10 +201,25 @@ final class SymfonyMailerDriver implements MailerDriverInterface
         return self::instantiate(self::ADDRESS_CLASS, $address, $name);
     }
 
+    /**
+     * Calls a method of the optional package, whose classes are not known here. Every method used by this driver gives an object.
+     *
+     * @param object|string $target Object, or a name of a class with a static method
+     */
+    private static function call(object|string $target, string $method, #[SensitiveParameter] mixed ...$args): object
+    {
+        $callable = [$target, $method];
+        $result = \is_callable($callable) ? $callable(...$args) : null;
+
+        return \is_object($result)
+            ? $result
+            : throw new RuntimeException(\sprintf('The installed version of Symfony Mailer does not support "%s".', $method));
+    }
+
     private static function instantiate(string $class, mixed ...$args): object
     {
         if (!\class_exists($class)) {
-            throw new \RuntimeException(\sprintf('Required class "%s" is not installed.', $class));
+            throw new RuntimeException(\sprintf('Required class "%s" is not installed.', $class));
         }
 
         return new $class(...$args);

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Updater;
 
+use Atom\Config\Settings;
 use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\Security\AddressRule;
@@ -134,6 +135,9 @@ final class UpdaterCrypto
 
             if ($useSodium) {
                 [$state, $streamHeader] = \sodium_crypto_secretstream_xchacha20poly1305_init_push($this->aeadKey);
+                if (!\is_string($state) || !\is_string($streamHeader)) {
+                    throw new RuntimeException('Failed starting the encryption of the archive.');
+                }
                 $this->writeExact($out, $streamHeader);
 
                 $chunkIndex = 0;
@@ -300,7 +304,7 @@ final class UpdaterCrypto
                     }
 
                     $unpacked = \unpack('Nlen', $lenBytes);
-                    $frameLen = (int) ($unpacked['len'] ?? 0);
+                    $frameLen = Settings::of($unpacked)->int('len');
                     if ($frameLen <= 0 || $frameLen > 8_388_608) {
                         throw new RuntimeException('Invalid frame length in encrypted archive.');
                     }
@@ -313,6 +317,9 @@ final class UpdaterCrypto
                     }
 
                     [$plainChunk, $tag] = $pulled;
+                    if (!\is_string($plainChunk)) {
+                        throw new RuntimeException('Encrypted backup archive gave a chunk that is not data.');
+                    }
                     if ($plainChunk !== '') {
                         \hash_update($hashCtx, $plainChunk);
                         $this->writeExact($out, $plainChunk);
@@ -342,8 +349,8 @@ final class UpdaterCrypto
                     }
 
                     $unpacked = \unpack('Nlen/Cfinal', $metaBytes);
-                    $cipherLen = (int) ($unpacked['len'] ?? 0);
-                    $isFinal = ((int) ($unpacked['final'] ?? 0)) === 1;
+                    $cipherLen = Settings::of($unpacked)->int('len');
+                    $isFinal = Settings::of($unpacked)->int('final') === 1;
                     if ($cipherLen < 0 || $cipherLen > 8_388_608) {
                         throw new RuntimeException('Invalid AES-GCM chunk size in encrypted archive.');
                     }
@@ -577,7 +584,7 @@ final class UpdaterCrypto
     {
         $buffer = '';
         while (\strlen($buffer) < $length) {
-            $chunk = \fread($stream, $length - \strlen($buffer));
+            $chunk = \fread($stream, \max(1, $length - \strlen($buffer)));
             if ($chunk === false || $chunk === '') {
                 throw new RuntimeException("Unexpected EOF while reading {$length} bytes from encrypted archive.");
             }

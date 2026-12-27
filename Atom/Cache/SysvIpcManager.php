@@ -11,18 +11,13 @@ use Time\Duration;
  */
 final readonly class SysvIpcManager
 {
-    private int $defaultTtlSeconds;
-
     public function __construct(
         private int $baseKey,
         private int $permissions = 0600,
         private int $shmSize = 1_048_576,
-        int|Duration $defaultTtl = 3600,
+        private int|Duration $defaultTtl = 3600,
         private string $namespace = 'sysv-ipc',
     ) {
-        $this->defaultTtlSeconds = $defaultTtl instanceof Duration
-            ? ($defaultTtl->negative ? 0 : $defaultTtl->seconds)
-            : \clamp($defaultTtl, 0, \PHP_INT_MAX);
     }
 
     public function queue(): SysvQueueManager
@@ -41,7 +36,7 @@ final readonly class SysvIpcManager
             $this->baseKey,
             $this->permissions,
             $this->shmSize,
-            $this->defaultTtlSeconds,
+            $this->defaultTtl,
             $this->namespace,
         );
     }

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Atom\AllowedValue;
 
+use Atom\DataBase\Row;
+
 /**
  * One value from the table `allowed_values`, for example the status `active` of a person.
  */
@@ -35,14 +37,14 @@ final readonly class AllowedValue
     public static function fromRow(array $row): self
     {
         return new self(
-            (int) $row['id'],
-            "{$row['table_name']}.{$row['column_name']}",
-            (string) $row['value_key'],
-            (string) ($row['value_label'] ?? $row['value_key']),
-            (string) ($row['description'] ?? ''),
-            (int) ($row['sort_order'] ?? 100),
-            (int) ($row['is_active'] ?? 1) === 1,
-            (int) ($row['is_system'] ?? 0) === 1,
+            Row::toInt($row['id']),
+            Row::toString($row['table_name']) . '.' . Row::toString($row['column_name']),
+            Row::toString($row['value_key']),
+            Row::toString($row['value_label'] ?? $row['value_key']),
+            Row::toString($row['description'] ?? ''),
+            Row::toInt($row['sort_order'] ?? 100),
+            Row::toInt($row['is_active'] ?? 1) === 1,
+            Row::toInt($row['is_system'] ?? 0) === 1,
         );
     }
 }

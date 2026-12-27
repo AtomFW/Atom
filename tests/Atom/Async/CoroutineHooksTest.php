@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Atom\Async;
 
+use Atom\Async\Async;
 use Atom\Async\OpenSwooleServer;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
@@ -39,5 +40,40 @@ final class CoroutineHooksTest extends TestCase
         self::assertTrue(OpenSwooleServer::enableCoroutineRuntimeHooks());
         self::assertSame(0, $double::$flags & ($double::HOOK_FILE | $double::HOOK_STDIO));
         self::assertSame($double::HOOK_TCP, $double::$flags & $double::HOOK_TCP);
+    }
+
+    public function testPauseUsesWholeMicrosecondsInOpenSwooleAndSecondsInSwoole(): void
+    {
+        $openSwoole = new class () {
+            /** @var list<int> */
+            public static array $calls = [];
+
+            public static function sleep(int $seconds): void
+            {
+                throw new \LogicException('It cannot sleep for a fraction of a second.');
+            }
+
+            public static function usleep(int $microseconds): void
+            {
+                self::$calls[] = $microseconds;
+            }
+        };
+        $swoole = new class () {
+            /** @var list<float> */
+            public static array $calls = [];
+
+            public static function sleep(float $seconds): void
+            {
+                self::$calls[] = $seconds;
+            }
+        };
+
+        foreach ([0.0, 0.02, 1.5] as $seconds) {
+            Async::pauseCoroutine($openSwoole::class, $seconds);
+            Async::pauseCoroutine($swoole::class, $seconds);
+        }
+
+        self::assertSame([1_000, 20_000, 1_500_000], $openSwoole::$calls);
+        self::assertSame([0.001, 0.02, 1.5], $swoole::$calls);
     }
 }

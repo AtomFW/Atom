@@ -1178,6 +1178,9 @@ final readonly class Uuid implements Binary128UidInterface
         }
     }
 
+    /**
+     * @param int<1, max> $length
+     */
     private static function randomBytes(int $length, ?Randomizer $rng): string
     {
         if ($rng !== null) {

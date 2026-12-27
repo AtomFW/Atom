@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace Atom\Log;
 
+use Atom\Config\Settings;
+
 /**
  * Counts the same entry repeated by many requests, so the log gets it once together with the number of repetitions.
  *
  * The state is one small file shared by all processes. When it cannot be used, every entry counts as new.
+ *
+ * @phpstan-type Entry array{first: int, last: int, count: int, level: int, text: string}
  */
 final class RepeatedEntries
 {
@@ -68,7 +72,7 @@ final class RepeatedEntries
     }
 
     /**
-     * @param callable(array<string, array<string, mixed>>): array<string, array<string, mixed>> $change
+     * @param callable(array<string, Entry>): array<string, Entry> $change
      * @return list<array{level: int, text: string}>
      */
     private function change(int $now, callable $change): array
@@ -88,26 +92,34 @@ final class RepeatedEntries
                 return [];
             }
 
-            $entries = \json_decode((string) \stream_get_contents($handle), true);
-            $entries = \is_array($entries) ? $entries : [];
+            $saved = \json_decode((string) \stream_get_contents($handle), true);
+            $entries = [];
             $finished = [];
-            foreach ($entries as $key => $entry) {
-                if ($now - (int) $entry['first'] < $this->seconds) {
+            foreach (Settings::of($saved)->all() as $key => $values) {
+                $values = Settings::of($values);
+                $entry = [
+                    'first' => $values->int('first'),
+                    'last' => $values->int('last'),
+                    'count' => $values->int('count'),
+                    'level' => $values->int('level'),
+                    'text' => $values->string('text'),
+                ];
+                if ($now - $entry['first'] < $this->seconds) {
+                    $entries[$key] = $entry;
                     continue;
                 }
                 if ($entry['count'] > 0) {
                     $finished[] = [
-                        'level' => (int) $entry['level'],
+                        'level' => $entry['level'],
                         'text' => \sprintf(
                             'Repeated %d more time(s) from %s to %s: %s',
                             $entry['count'],
-                            \date('H:i:s', (int) $entry['first']),
-                            \date('H:i:s', (int) $entry['last']),
+                            \date('H:i:s', $entry['first']),
+                            \date('H:i:s', $entry['last']),
                             $entry['text'],
                         ),
                     ];
                 }
-                unset($entries[$key]);
             }
 
             $json = \json_encode($change($entries), \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | \JSON_INVALID_UTF8_SUBSTITUTE);

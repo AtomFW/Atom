@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Atom;
 
 use Atom\AllowedValue\AllowedList;
+use Atom\Config\Settings;
+use Atom\DataBase\DbModel;
 use Atom\Filter\InputFilter;
 use Atom\Filter\TypeCaster;
 use Atom\Language\FrameworkText;
@@ -86,7 +88,7 @@ class Model
             ? static::attributesTypes()
             : [];
 
-        TypeCaster::populateFromForm($this, $this->onlyFillable($data), $explicitTypes);
+        TypeCaster::populateFromForm($this, $this->onlyFillable($data), is_array($explicitTypes) ? $explicitTypes : []);
 
         return $this;
     }
@@ -141,7 +143,7 @@ class Model
     }
 
     /**
-     * @return array<string, list<string|array<int|string, mixed>>>
+     * @return array<string, list<string|array<int|string, mixed>|(callable&object)>>
      */
     public function rules(): array
     {
@@ -161,15 +163,17 @@ class Model
                 : ($this->dynamicAttributes[$attribute] ?? null);
 
             foreach ($rules as $rule) {
-                if (\is_callable($rule) && !is_string($rule) && !is_array($rule)) {
+                if (\is_object($rule)) {
                     $this->runCustomValidator($attribute, $value, $rule);
                     continue;
                 }
 
-                $ruleName = is_string($rule) ? $rule : (string) ($rule[0] ?? '');
+                $firstPart = is_array($rule) ? $rule[0] ?? '' : $rule;
+                $ruleName = is_string($firstPart) ? $firstPart : '';
+                $options = Settings::of($rule);
 
                 if ($ruleName === self::RULE_CALLBACK && is_array($rule) && isset($rule['callback']) && \is_callable($rule['callback'])) {
-                    $customMsg = isset($rule['message']) ? (string) $rule['message'] : null;
+                    $customMsg = isset($rule['message']) ? $options->string('message') : null;
                     $this->runCustomValidator($attribute, $value, $rule['callback'], $customMsg);
                     continue;
                 }
@@ -233,7 +237,7 @@ class Model
                 }
 
                 if ($ruleName === self::RULE_ALLOWED) {
-                    $listName = is_array($rule) ? (string) ($rule['list'] ?? '') : '';
+                    $listName = $options->string('list');
                     $list = $listName !== '' ? allowed($listName) : $this->allowedList($attribute)
                         ?? throw new LogicException(static::class . " does not know the list of allowed values for \"{$attribute}\". Add 'list' to the rule.");
                     if (!\is_scalar($value) || !$list->accepts(\is_int($value) ? $value : (string) $value)) {
@@ -253,28 +257,31 @@ class Model
                     $this->addErrorByRule($attribute, self::RULE_BOOL);
                 }
 
-                if ($ruleName === self::RULE_MIN && is_array($rule) && mb_strlen($stringVal) < (int) $rule['min']) {
-                    $this->addErrorByRule($attribute, self::RULE_MIN, ['min' => (string) $rule['min']]);
+                if ($ruleName === self::RULE_MIN && is_array($rule) && mb_strlen($stringVal) < $options->int('min')) {
+                    $this->addErrorByRule($attribute, self::RULE_MIN, ['min' => $options->string('min')]);
                 }
 
-                if ($ruleName === self::RULE_MAX && is_array($rule) && mb_strlen($stringVal) > (int) $rule['max']) {
-                    $this->addErrorByRule($attribute, self::RULE_MAX, ['max' => (string) $rule['max']]);
+                if ($ruleName === self::RULE_MAX && is_array($rule) && mb_strlen($stringVal) > $options->int('max')) {
+                    $this->addErrorByRule($attribute, self::RULE_MAX, ['max' => $options->string('max')]);
                 }
 
-                if ($ruleName === self::RULE_REGEX && is_array($rule) && isset($rule['pattern']) && preg_match((string) $rule['pattern'], $stringVal) !== 1) {
+                if ($ruleName === self::RULE_REGEX && is_array($rule) && isset($rule['pattern']) && preg_match($options->string('pattern'), $stringVal) !== 1) {
                     $this->addErrorByRule($attribute, self::RULE_REGEX);
                 }
 
                 if ($ruleName === self::RULE_MATCH && is_array($rule)) {
-                    $matchProp = (string) $rule['match'];
+                    $matchProp = $options->string('match');
                     if ($value !== ($this->{$matchProp} ?? null)) {
                         $this->addErrorByRule($attribute, self::RULE_MATCH, ['match' => $this->getLabel($matchProp)]);
                     }
                 }
 
                 if ($ruleName === self::RULE_UNIQUE && is_array($rule)) {
-                    $className = $rule['class'];
-                    $uniqueAttr = (string) ($rule['attribute'] ?? $attribute);
+                    $className = $options->string('class');
+                    if (!\is_a($className, DbModel::class, true) && !\method_exists($className, 'exists')) {
+                        throw new LogicException(static::class . " needs a database model in 'class' of the rule 'unique' for \"{$attribute}\".");
+                    }
+                    $uniqueAttr = $options->string('attribute', $attribute);
                     $safeCol = \preg_replace('/[^a-zA-Z0-9_]/', '', $uniqueAttr) ?? '';
                     if ($safeCol === '') {
                         continue;
@@ -415,11 +422,9 @@ class Model
     public function getProperty(string $attribute, string $property): string|int|float|false
     {
         $formConfig = $this->form();
-        if (isset($formConfig[$attribute][$property]) && !is_array($formConfig[$attribute][$property])) {
-            return $formConfig[$attribute][$property];
-        }
+        $value = Settings::of($formConfig[$attribute] ?? null)->all()[$property] ?? null;
 
-        return false;
+        return is_string($value) || \is_int($value) || \is_float($value) ? $value : false;
     }
 
     /**
@@ -432,74 +437,69 @@ class Model
 
     public function getInputOuterType(): string|false
     {
-        $form = $this->form();
-        return isset($form['base']['outer']['type']) ? (string) $form['base']['outer']['type'] : 'div';
+        return $this->baseSettings('outer')->string('type', 'div');
     }
 
     public function getInputOuterAttributes(): string|false
     {
-        $form = $this->form();
-        if (!isset($form['base']['outer']['attr']) || !is_array($form['base']['outer']['attr'])) {
-            return false;
-        }
-
-        return self::buildHtmlAttributes($form['base']['outer']['attr'], ['class']);
+        return $this->baseAttributes('outer');
     }
 
     public function getInputOuterAttribute(string $property): string|false
     {
-        $form = $this->form();
-        return isset($form['base']['outer']['attr'][$property])
-            ? (string) $form['base']['outer']['attr'][$property]
-            : false;
+        return $this->baseAttribute('outer', $property);
     }
 
     public function getInputInnerType(): string|false
     {
-        $form = $this->form();
-        return isset($form['base']['inner']['type']) ? (string) $form['base']['inner']['type'] : 'div';
+        return $this->baseSettings('inner')->string('type', 'div');
     }
 
     public function getInputInnerAttributes(): string|false
     {
-        $form = $this->form();
-        if (!isset($form['base']['inner']['attr']) || !is_array($form['base']['inner']['attr'])) {
-            return false;
-        }
-
-        return self::buildHtmlAttributes($form['base']['inner']['attr'], ['class']);
+        return $this->baseAttributes('inner');
     }
 
     public function getInputInnerAttribute(string $property): string|false
     {
-        $form = $this->form();
-        return isset($form['base']['inner']['attr'][$property])
-            ? (string) $form['base']['inner']['attr'][$property]
-            : false;
+        return $this->baseAttribute('inner', $property);
     }
 
     public function getInputTargetType(): string|false
     {
-        $form = $this->form();
-        return isset($form['base']['target']['type']) ? (string) $form['base']['target']['type'] : 'div';
+        return $this->baseSettings('target')->string('type', 'div');
     }
 
     public function getInputTargetAttributes(): string|false
     {
-        $form = $this->form();
-        if (!isset($form['base']['target']['attr']) || !is_array($form['base']['target']['attr'])) {
-            return false;
-        }
-
-        return self::buildHtmlAttributes($form['base']['target']['attr'], ['class']);
+        return $this->baseAttributes('target');
     }
 
     public function getInputTargetAttribute(string $property): string|false
     {
-        $form = $this->form();
-        return isset($form['base']['target']['attr'][$property])
-            ? (string) $form['base']['target']['attr'][$property]
-            : false;
+        return $this->baseAttribute('target', $property);
+    }
+
+    /**
+     * Part `outer`, `inner` or `target` of the entry `base` in `form()`.
+     */
+    private function baseSettings(string $part): Settings
+    {
+        return Settings::of($this->form())->section('base')->section($part);
+    }
+
+    private function baseAttributes(string $part): string|false
+    {
+        $attributes = $this->baseSettings($part)->all()['attr'] ?? null;
+
+        return is_array($attributes) ? self::buildHtmlAttributes($attributes, ['class']) : false;
+    }
+
+    private function baseAttribute(string $part, string $property): string|false
+    {
+        $attributes = $this->baseSettings($part)->section('attr');
+
+        return isset($attributes->all()[$property]) ? $attributes->string($property) : false;
     }
 
     /**
@@ -510,7 +510,7 @@ class Model
      */
     public function getOptionSelects(string $attribute): array|false
     {
-        $options = $this->form()[$attribute]['options'] ?? null;
+        $options = Settings::of($this->form()[$attribute] ?? null)->all()['options'] ?? null;
         if (is_array($options)) {
             return $options;
         }
@@ -538,7 +538,7 @@ class Model
     }
 
     /**
-     * @param array<string, mixed> $attributes
+     * @param array<array-key, mixed> $attributes
      * @param list<string> $excludedKeys
      */
     private static function buildHtmlAttributes(array $attributes, array $excludedKeys): string

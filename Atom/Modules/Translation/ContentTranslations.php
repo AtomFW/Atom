@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\Translation;
 
 use Atom\DataBase\Database;
+use Atom\DataBase\Row;
 use Atom\User\UserModel;
 use Closure;
 use Doctrine\DBAL\Exception\TableNotFoundException;
@@ -72,7 +73,7 @@ final class ContentTranslations
                 $this->database->upsertRow(self::TABLE, [
                     ...$place,
                     'value' => $text,
-                    'source_hash' => self::hashOf((string) $row[$field]),
+                    'source_hash' => self::hashOf(Row::toString($row[$field])),
                     'updated_by' => \is_numeric($userId) ? (int) $userId : null,
                     'updated_at' => \time(),
                 ], \array_keys($place));
@@ -91,7 +92,8 @@ final class ContentTranslations
     {
         $texts = [];
         foreach ($this->read(['table_name' => $table, 'row_id' => (string) $id]) as $row) {
-            $texts[(string) $row['locale']][(string) $row['field_name']] = (string) $row['value'];
+            $read = new Row($row);
+            $texts[$read->string('locale')][$read->string('field_name')] = $read->string('value');
         }
 
         return $texts;
@@ -108,9 +110,9 @@ final class ContentTranslations
      */
     public function rows(string $table, array $rows, array $fields, ?string $locale = null, string $key = 'id'): array
     {
-        $texts = $this->textsOf($table, \array_column($rows, $key), $fields, $locale);
+        $texts = $this->textsOf($table, \array_map(Row::toString(...), \array_column($rows, $key)), $fields, $locale);
         foreach ($rows as $index => $row) {
-            $rows[$index] = [...$row, ...\array_intersect_key($texts[(string) $row[$key]] ?? [], $row)];
+            $rows[$index] = [...$row, ...\array_intersect_key($texts[Row::toString($row[$key])] ?? [], $row)];
         }
 
         return $rows;
@@ -134,14 +136,20 @@ final class ContentTranslations
         foreach (\array_chunk(\array_unique(\array_map(\strval(...), $ids)), self::BATCH) as $batch) {
             $criteria = ['table_name' => $table, 'row_id' => $batch, 'field_name' => $fields, 'locale' => $sources];
             foreach ($this->read($criteria) as $row) {
-                $found[(string) $row['row_id']][(string) $row['field_name']][(string) $row['locale']] = (string) $row['value'];
+                $read = new Row($row);
+                $found[$read->string('locale')][$read->string('row_id')][$read->string('field_name')] = $read->string('value');
             }
         }
 
         // The first language of the chain that has the text wins.
-        $choose = static fn(array $byLocale): string => $byLocale[\array_find($sources, static fn(string $one): bool => isset($byLocale[$one]))];
+        $texts = [];
+        foreach ($sources as $source) {
+            foreach ($found[$source] ?? [] as $id => $byField) {
+                $texts[$id] = ($texts[$id] ?? []) + $byField;
+            }
+        }
 
-        return \array_map(static fn(array $byField): array => \array_map($choose, $byField), $found);
+        return $texts;
     }
 
     /**
@@ -155,7 +163,8 @@ final class ContentTranslations
         $sources = $this->sources($locale);
         $texts = [];
         foreach ($sources === [] ? [] : $this->read(['table_name' => $table, 'field_name' => $field, 'locale' => $sources]) as $row) {
-            $texts[(string) $row['locale']][(string) $row['row_id']] = ['text' => (string) $row['value'], 'hash' => (string) $row['source_hash']];
+            $read = new Row($row);
+            $texts[$read->string('locale')][$read->string('row_id')] = ['text' => $read->string('value'), 'hash' => $read->string('source_hash')];
         }
 
         $all = [];
@@ -169,8 +178,9 @@ final class ContentTranslations
     /**
      * Reads translations of many models at once, so showing a list does not ask the database for each of them.
      *
-     * @param array<array-key, object> $models
-     * @param Closure(object): (int|string) $idOf
+     * @template T of object
+     * @param array<array-key, T> $models
+     * @param Closure(T): (int|string) $idOf
      * @param list<string> $fields Columns
      */
     public function load(string $table, array $models, Closure $idOf, array $fields, ?string $locale = null): void
@@ -231,17 +241,19 @@ final class ContentTranslations
                 $last === null ? [] : [$last],
             );
             $hashes = [];
-            $criteria = ['table_name' => $table, 'row_id' => \array_map(\strval(...), \array_column($rows, $key)), 'field_name' => $fields, 'locale' => $locale];
+            $criteria = ['table_name' => $table, 'row_id' => \array_map(Row::toString(...), \array_column($rows, $key)), 'field_name' => $fields, 'locale' => $locale];
             foreach ($rows === [] ? [] : $this->read($criteria) as $row) {
-                $hashes[(string) $row['row_id']][(string) $row['field_name']] = (string) $row['source_hash'];
+                $read = new Row($row);
+                $hashes[$read->string('row_id')][$read->string('field_name')] = $read->string('source_hash');
             }
             foreach ($rows as $row) {
                 $last = $row[$key];
+                $rowId = Row::toString($last);
                 foreach ($fields as $field) {
-                    $original = (string) $row[$field];
-                    $hash = $hashes[(string) $row[$key]][$field] ?? null;
+                    $original = Row::toString($row[$field]);
+                    $hash = $hashes[$rowId][$field] ?? null;
                     if ($original !== '' && $hash !== self::hashOf($original)) {
-                        yield ['id' => (string) $row[$key], 'field' => $field, 'is_missing' => $hash === null];
+                        yield ['id' => $rowId, 'field' => $field, 'is_missing' => $hash === null];
                     }
                 }
             }

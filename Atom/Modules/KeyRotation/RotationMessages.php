@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\KeyRotation;
 
+use Atom\Config\Settings;
 use Atom\Security\ReplayGuard;
 use JsonException;
 use SensitiveParameter;
@@ -44,8 +45,8 @@ final readonly class RotationMessages
     public function read(string $text): array
     {
         try {
-            $envelope = \json_decode($text, true, 8, \JSON_THROW_ON_ERROR);
-            $raw = \is_array($envelope) && \is_string($envelope['message'] ?? null) ? $envelope['message'] : '';
+            $envelope = Settings::of(\json_decode($text, true, 8, \JSON_THROW_ON_ERROR))->all();
+            $raw = \is_string($envelope['message'] ?? null) ? $envelope['message'] : '';
             $message = \json_decode($raw, true, 8, \JSON_THROW_ON_ERROR);
         } catch (JsonException) {
             throw new RotationException('The other address did not send a message of the module KeyRotation.');
@@ -64,7 +65,7 @@ final readonly class RotationMessages
         if (($message['v'] ?? null) !== self::VERSION || $fields['to'] !== $this->keys->name()) {
             throw new RotationException("The message of {$from->name} is meant for another application or another version of Atom.");
         }
-        if (\abs(\time() - (int) ($message['time'] ?? 0)) > self::MAX_AGE_SECONDS) {
+        if (\abs(\time() - Settings::of($message)->int('time')) > self::MAX_AGE_SECONDS) {
             throw new RotationException("The message of {$from->name} is too old. Check the clocks of both servers.");
         }
         if (!$this->replayGuard->accept($signature, self::MAX_AGE_SECONDS)) {
@@ -77,7 +78,7 @@ final readonly class RotationMessages
             'step' => $fields['step'],
             'rotation' => $fields['rotation'],
             'answerTo' => $fields['answerTo'],
-            'data' => \is_array($message['data'] ?? null) ? $message['data'] : [],
+            'data' => Settings::of($message)->section('data')->all(),
         ];
     }
 
@@ -114,7 +115,7 @@ final readonly class RotationMessages
             : false;
         $content = $text !== false ? \json_decode($text, true) : null;
 
-        return \is_array($content) ? $content : throw new RotationException('The new keys could not be decrypted.');
+        return \is_array($content) ? Settings::of($content)->all() : throw new RotationException('The new keys could not be decrypted.');
     }
 
     private static function commonKey(#[SensitiveParameter] string $secret, string $publicKey, string $context): string
@@ -132,9 +133,15 @@ final readonly class RotationMessages
             return false;
         }
 
-        return \array_any(
+        $signed = (string) \hex2bin($signature);
+
+        return $signed !== '' && \array_any(
             \array_filter([$peer->publicKey, $peer->alternateKey]),
-            static fn(string $key): bool => \sodium_crypto_sign_verify_detached((string) \hex2bin($signature), $text, (string) \hex2bin($key)),
+            static function (string $written) use ($signed, $text): bool {
+                $key = (string) \hex2bin($written);
+
+                return $key !== '' && \sodium_crypto_sign_verify_detached($signed, $text, $key);
+            },
         );
     }
 }

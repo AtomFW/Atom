@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\DataBase\Schema;
 
+use Atom\DataBase\Row;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
@@ -49,16 +50,16 @@ final readonly class MigrationLock
             $platform = $this->connection->getDatabasePlatform();
 
             return match (true) {
-                $platform instanceof AbstractMySQLPlatform => (int) $this->connection->fetchOne(
+                $platform instanceof AbstractMySQLPlatform => Row::toInt($this->connection->fetchOne(
                     'SELECT GET_LOCK(?, ?)',
                     [$name, $timeoutSeconds],
-                ) === 1,
+                )) === 1,
                 $platform instanceof PostgreSQLPlatform => $this->acquirePostgreSql($name, $timeoutSeconds),
-                $platform instanceof SQLServerPlatform => (int) $this->connection->fetchOne(
+                $platform instanceof SQLServerPlatform => Row::toInt($this->connection->fetchOne(
                     "DECLARE @result INT; EXEC @result = sp_getapplock @Resource = ?, @LockMode = 'Exclusive',"
                     . " @LockOwner = 'Session', @LockTimeout = ?; SELECT @result",
                     [$name, $timeoutSeconds * 1000],
-                ) >= 0,
+                )) >= 0,
                 default => false,
             };
         } catch (\Throwable) {
@@ -71,7 +72,7 @@ final readonly class MigrationLock
     {
         $deadline = \hrtime(true) + $timeoutSeconds * 1_000_000_000;
         do {
-            if ((int) $this->connection->fetchOne('SELECT CAST(pg_try_advisory_lock(?) AS INT)', [self::number($name)]) === 1) {
+            if (Row::toInt($this->connection->fetchOne('SELECT CAST(pg_try_advisory_lock(?) AS INT)', [self::number($name)])) === 1) {
                 return true;
             }
             \usleep(self::RETRY_MICROSECONDS);

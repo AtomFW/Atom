@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Atom\Runner;
 
+use Atom\Config\Settings;
+
 /**
  * Attributes given to a component, `$attributes`. Print them with `@attributes(['class' => 'alert'])` or
  * `<div {{ $attributes }}>`.
@@ -75,12 +77,12 @@ final readonly class RunnerAttributes
     public static function classes(mixed $classes): string
     {
         if (!\is_array($classes)) {
-            return \trim((string) $classes);
+            return \trim(Settings::text($classes));
         }
 
         $chosen = [];
         foreach ($classes as $name => $isUsed) {
-            $class = \is_int($name) ? (string) $isUsed : ($isUsed ? $name : '');
+            $class = \is_int($name) ? Settings::text($isUsed) : ($isUsed ? $name : '');
             if (\trim($class) !== '') {
                 $chosen[] = \trim($class);
             }

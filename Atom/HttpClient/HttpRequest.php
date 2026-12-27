@@ -8,6 +8,7 @@ use Atom\HttpClient\Exception\BlockedUrlException;
 use Atom\HttpClient\Exception\HttpClientException;
 use JsonException;
 use SensitiveParameter;
+use Stringable;
 use Uri\WhatWg\Url;
 
 /**
@@ -163,7 +164,7 @@ final readonly class HttpRequest
     }
 
     /**
-     * @return array{0: mixed, 1: string|null} Body and its content type
+     * @return array{array<int|string, mixed>|resource|string|null, string|null} Body and its content type
      */
     private static function encodeBody(#[SensitiveParameter] mixed $data, HttpOptions $options): array
     {
@@ -216,7 +217,11 @@ final readonly class HttpRequest
             } elseif ($value instanceof \CURLFile || $value instanceof \CURLStringFile) {
                 $fields[$name] = $value;
             } elseif ($value !== null) {
-                $fields[$name] = \is_bool($value) ? ($value ? '1' : '0') : (string) $value;
+                $fields[$name] = match (true) {
+                    \is_bool($value) => $value ? '1' : '0',
+                    \is_scalar($value), $value instanceof Stringable => (string) $value,
+                    default => throw new HttpClientException("The form field \"{$name}\" must be a text, a number or a file."),
+                };
             }
         }
 

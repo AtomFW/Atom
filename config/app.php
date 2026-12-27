@@ -875,6 +875,15 @@ return [
             'port' => (int) env('OPENSWOOLE_PORT', env('SWOOLE_PORT', 9501)),
 
             /**
+             * Certificate (with intermediate ones) and its private key, in the PEM format, when this server has to serve HTTPS
+             * without a proxy. Empty: plain HTTP. The files are read at the start, so restart the server after renewing them.
+             *
+             * @var string
+             */
+            'sslCertFile' => (string) env('OPENSWOOLE_SSL_CERT_FILE', env('SWOOLE_SSL_CERT_FILE', '')),
+            'sslKeyFile' => (string) env('OPENSWOOLE_SSL_KEY_FILE', env('SWOOLE_SSL_KEY_FILE', '')),
+
+            /**
              * Number of worker processes (0 = auto-detect CPU cores).
              *
              * @var int
@@ -943,6 +952,15 @@ return [
              * @var int
              */
             'port' => (int) env('SWOOLE_PORT', 9501),
+
+            /**
+             * Certificate (with intermediate ones) and its private key, in the PEM format, when this server has to serve HTTPS
+             * without a proxy. Empty: plain HTTP. The files are read at the start, so restart the server after renewing them.
+             *
+             * @var string
+             */
+            'sslCertFile' => (string) env('SWOOLE_SSL_CERT_FILE', ''),
+            'sslKeyFile' => (string) env('SWOOLE_SSL_KEY_FILE', ''),
 
             /**
              * Number of worker processes (0 = auto-detect CPU cores).

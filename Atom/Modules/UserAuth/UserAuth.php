@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\UserAuth;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
@@ -70,7 +71,7 @@ final class UserAuth implements AtomModuleInterface
 
         $authConfig = $app->config->get('auth');
         $configuredModel = $this->options['userModel']
-            ?? ($authConfig['driver']['provider']['model'] ?? '');
+            ?? Settings::of($authConfig)->section('driver')->section('provider')->string('model');
 
         if (\is_string($configuredModel) && $configuredModel !== '') {
             /** @var class-string<UserModel> $configuredModel */
@@ -137,9 +138,7 @@ final class UserAuth implements AtomModuleInterface
                 $userModel = \is_string($this->options['userModel'] ?? null) && $this->options['userModel'] !== ''
                     ? (string) $this->options['userModel']
                     : 'App\\Models\\User (via config/auth.php)';
-                $hashDriver = \is_array($this->options['hashing'] ?? null)
-                    ? (string) ($this->options['hashing']['driver'] ?? 'argon2id')
-                    : 'argon2id';
+                $hashDriver = Settings::of($this->options)->section('hashing')->string('driver', 'argon2id');
 
                 $term->table(
                     ['Property', 'Value'],

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\DataBase\Schema;
 
+use Atom\DataBase\Row;
 use Atom\Uuid\Uuid;
 
 /**
@@ -88,13 +89,13 @@ final class ServerColumn
      */
     private static function isOwnRow(array $row, MigrationContext $context): bool
     {
-        if (\strcasecmp((string) $row['hostname'], $context->hostname) === 0) {
+        if (\strcasecmp(Row::toString($row['hostname']), $context->hostname) === 0) {
             return true;
         }
 
         // Every machine has the loopback address, so it says nothing.
         $isLoopback = \str_starts_with($context->serverAddress, '127.') || $context->serverAddress === '::1';
 
-        return !$isLoopback && (string) $row['ip_address'] === \inet_pton($context->serverAddress);
+        return !$isLoopback && Row::toString($row['ip_address']) === \inet_pton($context->serverAddress);
     }
 }

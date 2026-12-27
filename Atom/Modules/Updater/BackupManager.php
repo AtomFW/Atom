@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Updater;
 
+use Atom\Config\Settings;
 use Atom\DataBase\Database;
 use InvalidArgumentException;
 use PDO;
@@ -14,6 +15,7 @@ use RecursiveIteratorIterator;
 use RuntimeException;
 use SensitiveParameter;
 use SortDirection;
+use SplFileInfo;
 use Time\Duration;
 use ZipArchive;
 
@@ -34,6 +36,7 @@ final class BackupManager
     private BackupProfile $defaultProfile;
     private bool $defaultIncludeDbDump;
     private int $dbBatchRows;
+    /** @var int<1, max> */
     private int $streamChunkBytes;
     private int $retentionCount;
     private bool $defaultEncrypt;
@@ -59,19 +62,20 @@ final class BackupManager
         $realRoot = \realpath($projectRoot);
         $this->projectRoot = $realRoot !== false ? $realRoot : \rtrim($projectRoot, '/\\');
 
-        $driverCfg = \is_array($config['driver'] ?? null) ? $config['driver'] : [];
-        $backupCfg = \is_array($config['backup'] ?? null) ? $config['backup'] : [];
-        $encCfg = \is_array($backupCfg['encryption'] ?? null) ? $backupCfg['encryption'] : [];
+        $driver = Settings::of($config)->section('driver');
+        $backup = Settings::of($config)->section('backup');
+        $encryption = $backup->section('encryption');
+        $backupCfg = $backup->all();
 
         $defaultBackupDir = $this->projectRoot . \DIRECTORY_SEPARATOR . 'runtime' . \DIRECTORY_SEPARATOR . 'backups';
         $defaultTempDir = $this->projectRoot . \DIRECTORY_SEPARATOR . 'runtime' . \DIRECTORY_SEPARATOR . 'temp' . \DIRECTORY_SEPARATOR . 'updater';
 
-        $this->backupDir = \rtrim((string) ($driverCfg['backupPath'] ?? $defaultBackupDir), '/\\');
-        $this->tempDir = \rtrim((string) ($driverCfg['tempPath'] ?? $defaultTempDir), '/\\');
+        $this->backupDir = \rtrim($driver->string('backupPath', $defaultBackupDir), '/\\');
+        $this->tempDir = \rtrim($driver->string('tempPath', $defaultTempDir), '/\\');
 
-        $rawFormat = \strtolower(\trim((string) ($backupCfg['format'] ?? 'zip')));
+        $rawFormat = \strtolower(\trim($backup->string('format', 'zip')));
         $this->preferredFormat = \in_array($rawFormat, ['zip', 'tar'], true) ? $rawFormat : 'zip';
-        $this->defaultProfile = BackupProfile::fromInput((string) ($backupCfg['defaultProfile'] ?? 'essential'));
+        $this->defaultProfile = BackupProfile::fromInput($backup->string('defaultProfile', 'essential'));
 
         $defaultProfiles = [
             'essential' => ['config', '.env', 'migrations', 'composer.json', 'composer.lock', 'atom.php'],
@@ -81,7 +85,7 @@ final class BackupManager
         $this->profiles = [];
         foreach ($configuredProfiles as $name => $paths) {
             if (\is_string($name) && \is_array($paths)) {
-                $this->profiles[\strtolower($name)] = \array_values(\array_map(\strval(...), $paths));
+                $this->profiles[\strtolower($name)] = Settings::texts($paths);
             }
         }
         foreach ($defaultProfiles as $k => $v) {
@@ -93,18 +97,18 @@ final class BackupManager
             : ['runtime', 'vendor', '.git', 'node_modules', 'logs'];
         $this->excludedPrefixes = \array_values(\array_unique([
             'runtime',
-            ...\array_map(static fn(mixed $p): string => \trim(\str_replace('\\', '/', (string) $p), '/'), $rawExcludes),
+            ...\array_map(static fn(string $path): string => \trim(\str_replace('\\', '/', $path), '/'), Settings::texts($rawExcludes)),
         ]));
 
-        $this->defaultIncludeDbDump = (bool) ($backupCfg['includeDatabaseDump'] ?? false);
-        $this->dbBatchRows = \clamp((int) ($backupCfg['databaseBatchRows'] ?? 250), 10, 5_000);
-        $this->streamChunkBytes = \clamp((int) ($backupCfg['streamChunkBytes'] ?? 65_536), 4096, 4_194_304);
-        $this->retentionCount = \clamp((int) ($backupCfg['retentionCount'] ?? 10), 1, 1_000);
-        $this->defaultEncrypt = (bool) ($driverCfg['encryptArchives'] ?? false) || (bool) ($encCfg['on'] ?? false);
+        $this->defaultIncludeDbDump = $backup->bool('includeDatabaseDump');
+        $this->dbBatchRows = \clamp($backup->int('databaseBatchRows', 250), 10, 5_000);
+        $this->streamChunkBytes = \max(4096, \min($backup->int('streamChunkBytes', 65_536), 4_194_304));
+        $this->retentionCount = \clamp($backup->int('retentionCount', 10), 1, 1_000);
+        $this->defaultEncrypt = $driver->bool('encryptArchives') || $encryption->bool('on');
 
         $this->crypto = $crypto ?? new UpdaterCrypto(
-            secretKey: (string) ($encCfg['secretKey'] ?? ''),
-            keyId: (string) ($encCfg['keyId'] ?? 'atom-upd-k1'),
+            secretKey: $encryption->string('secretKey'),
+            keyId: $encryption->string('keyId', 'atom-upd-k1'),
         );
         $this->randomizer = new Randomizer(new Secure());
     }
@@ -317,12 +321,17 @@ final class BackupManager
                 continue;
             }
 
-            $archiveFile = (string) ($decoded['archiveFileName'] ?? '');
+            $saved = Settings::of($decoded);
+            $archiveFile = $saved->string('archiveFileName');
             $resolvedArchive = $archiveFile !== ''
                 ? $this->backupDir . \DIRECTORY_SEPARATOR . \basename($archiveFile)
                 : null;
 
-            $manifests[] = BackupManifest::fromArray($decoded, $resolvedArchive);
+            try {
+                $manifests[] = BackupManifest::fromArray($saved->all(), $resolvedArchive);
+            } catch (InvalidArgumentException) {
+                continue;
+            }
         }
 
         \usort(
@@ -348,16 +357,20 @@ final class BackupManager
         }
 
         $raw = \file_get_contents($manifestPath);
-        if ($raw === false || !\json_validate($raw)) {
+        $decoded = $raw === false ? null : \json_decode($raw, true);
+        if (!\is_array($decoded)) {
             throw new RuntimeException("Backup manifest '{$safeId}' is unreadable or corrupted.");
         }
 
-        /** @var array<string, mixed> $decoded */
-        $decoded = \json_decode($raw, true);
-        $archiveFile = \basename((string) ($decoded['archiveFileName'] ?? ''));
+        $saved = Settings::of($decoded);
+        $archiveFile = \basename($saved->string('archiveFileName'));
         $resolvedArchive = $this->backupDir . \DIRECTORY_SEPARATOR . $archiveFile;
 
-        return BackupManifest::fromArray($decoded, $resolvedArchive);
+        try {
+            return BackupManifest::fromArray($saved->all(), $resolvedArchive);
+        } catch (InvalidArgumentException $e) {
+            throw new RuntimeException("Backup manifest '{$safeId}' is unreadable or corrupted.", previous: $e);
+        }
     }
 
     /**
@@ -551,7 +564,7 @@ final class BackupManager
                 );
 
                 foreach ($iterator as $fileInfo) {
-                    if (!$fileInfo->isFile() || $fileInfo->isLink()) {
+                    if (!$fileInfo instanceof SplFileInfo || !$fileInfo->isFile() || $fileInfo->isLink()) {
                         continue;
                     }
 
@@ -1022,7 +1035,7 @@ final class BackupManager
 
         try {
             while ($remaining > 0) {
-                $readLen = \clamp($remaining, 1, $this->streamChunkBytes);
+                $readLen = \min($remaining, $this->streamChunkBytes);
                 $chunk = \fread($in, $readLen);
                 if ($chunk === false || $chunk === '') {
                     throw new RuntimeException("Unexpected EOF while extracting '{$targetFile}' from TAR archive.");
@@ -1214,9 +1227,8 @@ final class BackupManager
         $aboutPath = \dirname(__DIR__, 2) . \DIRECTORY_SEPARATOR . 'AboutAtom.php';
         if (\is_file($aboutPath)) {
             $about = require $aboutPath;
-            if (\is_array($about) && isset($about['version'])) {
-                return (string) $about['version'];
-            }
+
+            return Settings::of($about)->string('version', 'unknown');
         }
 
         return 'unknown';

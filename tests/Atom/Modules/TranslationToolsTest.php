@@ -6,13 +6,11 @@ namespace Tests\Atom\Modules;
 
 use Atom\Atom;
 use Atom\DataBase\Database;
-use Atom\DataBase\DbModel;
 use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\Language\FrameworkText;
 use Atom\Model;
 use Atom\Modules\Translation\ContentTranslations;
-use Atom\Modules\Translation\HasTranslations;
 use Atom\Modules\Translation\Translation;
 use Atom\Modules\Translation\TranslationException;
 use Atom\Modules\Translation\TranslationExchange;
@@ -504,44 +502,5 @@ final class TranslationToolsTest extends TestCase
             $run('translation:content', 'test_products', 'name,long_text', 'en')[0],
             \str_contains($run('translation:content', 'test_products', 'name', 'en')[1], 'missing'),
         ]);
-    }
-}
-
-final class TranslatedProduct extends DbModel
-{
-    use HasTranslations;
-
-    public int $id = 0;
-    public string $name = '';
-    public string $longText = '';
-
-    #[Override]
-    public static function tableName(): string
-    {
-        return 'test_products';
-    }
-
-    #[Override]
-    public static function primaryKey(): string
-    {
-        return 'id';
-    }
-
-    #[Override]
-    public static function attributes(): array
-    {
-        return ['id', 'name', 'longText'];
-    }
-
-    #[Override]
-    public function rules(): array
-    {
-        return [];
-    }
-
-    #[Override]
-    public static function translatedFields(): array
-    {
-        return ['name', 'long_text'];
     }
 }

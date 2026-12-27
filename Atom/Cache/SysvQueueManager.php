@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Cache;
 
+use Atom\Config\Settings;
 use SysvMessageQueue;
 use Time\Duration;
 
@@ -76,28 +77,11 @@ final readonly class SysvQueueManager
         $effectiveFlags = $flags === 0 && \defined('MSG_IPC_NOWAIT') ? \MSG_IPC_NOWAIT : $flags;
 
         while (true) {
-            $receivedType = 0;
-            $message = null;
-            $errorCode = 0;
-
-            $ok = (bool) SysvIpcSupport::callQuietly(
-                function () use ($desiredType, &$receivedType, $maxMessageSize, &$message, $effectiveFlags, &$errorCode): bool {
-                    return \msg_receive(
-                        $this->queue,
-                        $desiredType,
-                        $receivedType,
-                        $maxMessageSize,
-                        $message,
-                        true,
-                        $effectiveFlags,
-                        $errorCode,
-                    );
-                },
-            );
-
-            if (!$ok) {
+            $received = $this->receive($desiredType, $maxMessageSize, true, $effectiveFlags);
+            if ($received === null) {
                 return null;
             }
+            [$receivedType, $message] = $received;
 
             if ($discardExpired && \is_array($message) && SysvIpcSupport::isExpired($message['expires_at'] ?? null)) {
                 continue;
@@ -122,33 +106,24 @@ final readonly class SysvQueueManager
         SysvIpcSupport::requireFunction('msg_receive', 'sysvmsg');
         $effectiveFlags = $flags === 0 && \defined('MSG_IPC_NOWAIT') ? \MSG_IPC_NOWAIT : $flags;
 
-        $receivedType = 0;
-        $message = null;
-        $errorCode = 0;
+        $received = $this->receive($desiredType, $maxMessageSize, false, $effectiveFlags);
 
-        $ok = (bool) SysvIpcSupport::callQuietly(
-            function () use ($desiredType, &$receivedType, $maxMessageSize, &$message, $effectiveFlags, &$errorCode): bool {
-                return \msg_receive(
-                    $this->queue,
-                    $desiredType,
-                    $receivedType,
-                    $maxMessageSize,
-                    $message,
-                    false,
-                    $effectiveFlags,
-                    $errorCode,
-                );
-            },
-        );
+        return $received === null ? null : ['type' => $received[0], 'message' => $received[1]];
+    }
 
-        if (!$ok) {
-            return null;
-        }
+    /**
+     * @return array{int, mixed}|null Type and content of the message; null when there is none or it cannot be read
+     */
+    private function receive(int $desiredType, int $maxMessageSize, bool $unserialize, int $flags): ?array
+    {
+        return SysvIpcSupport::callQuietly(function () use ($desiredType, $maxMessageSize, $unserialize, $flags): ?array {
+            $type = 0;
+            $message = null;
+            $errorCode = 0;
+            $isReceived = \msg_receive($this->queue, $desiredType, $type, $maxMessageSize, $message, $unserialize, $flags, $errorCode);
 
-        return [
-            'type' => $receivedType,
-            'message' => $message,
-        ];
+            return $isReceived && \is_int($type) ? [$type, $message] : null;
+        });
     }
 
     /**
@@ -158,7 +133,7 @@ final readonly class SysvQueueManager
     {
         SysvIpcSupport::requireFunction('msg_stat_queue', 'sysvmsg');
         $stats = \msg_stat_queue($this->queue);
-        return \is_array($stats) ? $stats : [];
+        return Settings::of($stats)->all();
     }
 
     public function purgeExpiredMessages(int $maxMessageSize = 8192): int
@@ -171,28 +146,11 @@ final readonly class SysvQueueManager
         $buffer = [];
 
         while (true) {
-            $receivedType = 0;
-            $message = null;
-            $errorCode = 0;
-
-            $ok = (bool) SysvIpcSupport::callQuietly(
-                function () use (&$receivedType, $maxMessageSize, &$message, $nowaitFlag, &$errorCode): bool {
-                    return \msg_receive(
-                        $this->queue,
-                        0,
-                        $receivedType,
-                        $maxMessageSize,
-                        $message,
-                        true,
-                        $nowaitFlag,
-                        $errorCode,
-                    );
-                },
-            );
-
-            if (!$ok) {
+            $received = $this->receive(0, $maxMessageSize, true, $nowaitFlag);
+            if ($received === null) {
                 break;
             }
+            [$receivedType, $message] = $received;
 
             if (\is_array($message) && SysvIpcSupport::isExpired($message['expires_at'] ?? null)) {
                 $purged++;
@@ -205,7 +163,7 @@ final readonly class SysvQueueManager
         foreach ($buffer as [$type, $message]) {
             SysvIpcSupport::callQuietly(function () use ($type, $message): bool {
                 $errorCode = 0;
-                return \msg_send($this->queue, $type, $message, true, true, $errorCode);
+                return \msg_send($this->queue, $type, \serialize($message), false, true, $errorCode);
             });
         }
 

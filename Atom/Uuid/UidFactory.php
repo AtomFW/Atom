@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Uuid;
 
+use Atom\Config\Settings;
 use Atom\Uuid\Contract\UidInterface;
 use Atom\Uuid\Enum\UuidNamespace;
 use Atom\Uuid\Enum\UuidVersion;
@@ -53,32 +54,30 @@ final class UidFactory
      */
     public static function fromConfig(array $config = []): self
     {
-        $driverBlock = \is_array($config['driver'] ?? null) ? $config['driver'] : [];
-        $driver = (string) ($driverBlock['driver'] ?? $config['default'] ?? 'uuid7');
+        $settings = Settings::of($config);
+        $driver = $settings->section('driver');
+        $nanoId = $settings->section('nanoId');
+        $snowflake = $settings->section('snowflake');
+        $v8 = $settings->section('v8');
 
-        $typeId = \is_array($config['typeId'] ?? null) ? $config['typeId'] : [];
-        $nanoId = \is_array($config['nanoId'] ?? null) ? $config['nanoId'] : [];
-        $snowflake = \is_array($config['snowflake'] ?? null) ? $config['snowflake'] : [];
-        $v8 = \is_array($config['v8'] ?? null) ? $config['v8'] : [];
-
-        $nodeId = isset($snowflake['nodeId'])
-            ? (int) $snowflake['nodeId']
-            : ((\clamp((int) ($snowflake['datacenterId'] ?? 0), 0, 31) << 5) | \clamp((int) ($snowflake['workerId'] ?? 0), 0, 31));
-
-        $namespace = (string) ($config['namespace'] ?? UuidNamespace::Url->value);
+        $nodeId = $snowflake->int(
+            'nodeId',
+            (\clamp($snowflake->int('datacenterId'), 0, 31) << 5) | \clamp($snowflake->int('workerId'), 0, 31),
+        );
+        $namespace = $settings->string('namespace', UuidNamespace::Url->value);
 
         return new self(
-            defaultDriver: $driver,
-            monotonic: (bool) ($driverBlock['monotonic'] ?? $config['monotonic'] ?? true),
-            defaultTypeIdPrefix: (string) ($typeId['defaultPrefix'] ?? ''),
-            nanoIdSize: (int) ($nanoId['size'] ?? NanoId::DEFAULT_SIZE),
-            nanoIdAlphabet: (string) ($nanoId['alphabet'] ?? NanoId::ALPHABET_URL_SAFE),
-            snowflakeEpochMs: (int) ($snowflake['epochMs'] ?? SnowflakeId::DEFAULT_EPOCH_MS),
+            defaultDriver: $driver->string('driver', $settings->string('default', 'uuid7')),
+            monotonic: $driver->bool('monotonic', $settings->bool('monotonic', true)),
+            defaultTypeIdPrefix: $settings->section('typeId')->string('defaultPrefix'),
+            nanoIdSize: $nanoId->int('size', NanoId::DEFAULT_SIZE),
+            nanoIdAlphabet: $nanoId->string('alphabet', NanoId::ALPHABET_URL_SAFE),
+            snowflakeEpochMs: $snowflake->int('epochMs', SnowflakeId::DEFAULT_EPOCH_MS),
             snowflakeNodeId: $nodeId,
-            snowflakeMaxClockDriftMs: (int) ($snowflake['maxClockDriftMs'] ?? 10),
-            defaultShardId: (int) ($v8['shardId'] ?? 0),
+            snowflakeMaxClockDriftMs: $snowflake->int('maxClockDriftMs', 10),
+            defaultShardId: $v8->int('shardId'),
             defaultNamespace: UuidNamespace::tryFrom($namespace) ?? $namespace,
-            hmacSecret: (string) ($v8['hmacSecret'] ?? ''),
+            hmacSecret: $v8->string('hmacSecret'),
         );
     }
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\HttpClient;
 
+use Atom\Config\Settings;
 use Closure;
 use SensitiveParameter;
 use Time\Duration;
@@ -77,35 +78,36 @@ final readonly class HttpOptions
      */
     public static function fromConfig(array $config): self
     {
-        $timeouts = \is_array($config['timeouts'] ?? null) ? $config['timeouts'] : [];
-        $security = \is_array($config['security'] ?? null) ? $config['security'] : [];
-        $retry = \is_array($config['retry'] ?? null) ? $config['retry'] : [];
-        $proxy = \is_array($config['proxy'] ?? null) ? $config['proxy'] : [];
-        $agent = \trim((string) ($config['userAgent'] ?? 'Atom'));
-        $caFile = \trim((string) ($security['caFile'] ?? ''));
-        $proxyUrl = \trim((string) ($proxy['url'] ?? ''));
+        $settings = Settings::of($config);
+        $timeouts = $settings->section('timeouts');
+        $security = $settings->section('security');
+        $retry = $settings->section('retry');
+        $proxy = $settings->section('proxy');
+        $agent = \trim($settings->string('userAgent', 'Atom'));
+        $caFile = \trim($security->string('caFile'));
+        $proxyUrl = \trim($proxy->string('url'));
 
-        $allowed = $security['allowedPrivateHosts'] ?? [];
-        $allowed = \is_array($allowed) ? $allowed : \explode(',', (string) $allowed);
-        $allowed = \array_map(static fn(mixed $host): string => \strtolower(\trim((string) $host)), $allowed);
+        $allowed = $security->all()['allowedPrivateHosts'] ?? [];
+        $allowed = \is_array($allowed) ? Settings::texts($allowed) : \explode(',', $security->string('allowedPrivateHosts'));
+        $allowed = \array_map(static fn(string $host): string => \strtolower(\trim($host)), $allowed);
 
         return new self(
             headers: $agent !== '' ? ['user-agent' => ['User-Agent', self::headerValue($agent)]] : [],
-            timeout: (float) ($timeouts['total'] ?? 30.0),
-            connectTimeout: (float) ($timeouts['connect'] ?? 5.0),
-            idleTimeout: (float) ($timeouts['idle'] ?? 60.0),
-            maxRedirects: \clamp((int) ($config['maxRedirects'] ?? 5), 0, 50),
-            maxResponseBytes: \max(0, (int) ($config['maxResponseBytes'] ?? 67_108_864)),
+            timeout: $timeouts->float('total', 30.0),
+            connectTimeout: $timeouts->float('connect', 5.0),
+            idleTimeout: $timeouts->float('idle', 60.0),
+            maxRedirects: \clamp($settings->int('maxRedirects', 5), 0, 50),
+            maxResponseBytes: \max(0, $settings->int('maxResponseBytes', 67_108_864)),
             retry: new RetryPolicy(
-                retries: \clamp((int) ($retry['times'] ?? 0), 0, 20),
-                baseDelay: \max(0.0, (float) ($retry['baseDelay'] ?? 0.1)),
-                maxDelay: \max(0.0, (float) ($retry['maxDelay'] ?? 10.0)),
+                retries: \clamp($retry->int('times'), 0, 20),
+                baseDelay: \max(0.0, $retry->float('baseDelay', 0.1)),
+                maxDelay: \max(0.0, $retry->float('maxDelay', 10.0)),
             ),
-            httpVersion: \strtolower(\trim((string) ($config['version'] ?? 'auto'))),
+            httpVersion: \strtolower(\trim($settings->string('version', 'auto'))),
             verify: $caFile !== '' ? $caFile : true,
             proxy: $proxyUrl !== '' ? $proxyUrl : null,
-            noProxy: \trim((string) ($proxy['except'] ?? '')),
-            blockPrivateNetworks: (bool) ($security['blockPrivateNetworks'] ?? true),
+            noProxy: \trim($proxy->string('except')),
+            blockPrivateNetworks: $security->bool('blockPrivateNetworks', true),
             allowedPrivateHosts: \array_values(\array_filter($allowed, static fn(string $host): bool => $host !== '')),
         );
     }

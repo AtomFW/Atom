@@ -437,6 +437,7 @@ final class FiberScheduler
         }
 
         if (!$this->timers->isEmpty() && \count($this->cancelledTimers) >= $this->timers->count()) {
+            /** @var SplPriorityQueue<int, array{id: string, callback: Closure(): void}> $rebuilt */
             $rebuilt = new SplPriorityQueue();
             while (!$this->timers->isEmpty()) {
                 /** @var array{data: array{id: string, callback: Closure(): void}, priority: int} $item */
@@ -506,8 +507,8 @@ final class FiberScheduler
 
             $triggered = $poll->wait($pollTimeout);
             foreach ($triggered as $watcher) {
-                $streamId = (int) $watcher->getData();
-                if (!isset($this->streamWatchers[$streamId])) {
+                $streamId = $watcher->getData();
+                if (!\is_int($streamId) || !isset($this->streamWatchers[$streamId])) {
                     continue;
                 }
 

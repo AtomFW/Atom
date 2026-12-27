@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Upload;
 
+use Atom\Config\Settings;
 use DateInterval;
 use DateTimeImmutable;
 use DateTimeInterface;
@@ -20,6 +21,21 @@ use Time\Duration;
 /**
  * Manages upload directory structures and temporary upload folders.
  * Defaults temporary metadata storage to runtime/temp/upload-folder-manager.
+ *
+ * @phpstan-type FileRecord array{
+ *     name: string,
+ *     basename: string,
+ *     path: string,
+ *     directory: string,
+ *     extension: string,
+ *     size: int|false,
+ *     permissions: string,
+ *     createdAt: string,
+ *     modifiedAt: string,
+ *     createdTimestamp: int,
+ *     modifiedTimestamp: int,
+ *     mime: string,
+ * }
  */
 final class UploadFolderManager
 {
@@ -54,30 +70,31 @@ final class UploadFolderManager
     {
         $this->baseDir = $this->normalizePath($baseDir);
         $this->schema = $this->normalizeSchema($schema);
-        $this->prefix = (string) ($options['prefix'] ?? '');
+        $settings = Settings::of($options);
+        $this->prefix = $settings->string('prefix');
 
-        $rawTtl = $options['temp_ttl'] ?? $options['temp_ttl_seconds'] ?? 86400;
-        $this->tempTtlSeconds = $rawTtl instanceof Duration
-            ? \clamp($rawTtl->seconds, 1, \PHP_INT_MAX)
-            : \clamp((int) $rawTtl, 1, \PHP_INT_MAX);
+        $rawTtl = $options['temp_ttl'] ?? null;
+        $ttlSeconds = $rawTtl instanceof Duration
+            ? $rawTtl->seconds
+            : $settings->int(isset($rawTtl) ? 'temp_ttl' : 'temp_ttl_seconds', 86400);
+        $this->tempTtlSeconds = \clamp($ttlSeconds, 1, \PHP_INT_MAX);
 
         $defaultTempStorage = \dirname(__DIR__, 3)
             . \DIRECTORY_SEPARATOR . 'runtime'
             . \DIRECTORY_SEPARATOR . 'temp'
             . \DIRECTORY_SEPARATOR . 'upload-folder-manager';
 
-        $this->tempStorageDir = $this->normalizePath((string) ($options['temp_storage_dir'] ?? $defaultTempStorage));
-        $this->dirPermissions = (int) ($options['dir_permissions'] ?? 0755);
-        $this->filePermissions = (int) ($options['file_permissions'] ?? 0644);
+        $this->tempStorageDir = $this->normalizePath($settings->string('temp_storage_dir', $defaultTempStorage));
+        $this->dirPermissions = $settings->int('dir_permissions', 0755);
+        $this->filePermissions = $settings->int('file_permissions', 0644);
 
         $this->ensureDirectory($this->baseDir, $this->dirPermissions);
         $this->ensureDirectory($this->tempStorageDir, $this->dirPermissions);
 
         if (isset($options['related_schemas']) && \is_array($options['related_schemas'])) {
-            $related = \array_slice($options['related_schemas'], 0, 2);
             $this->meta['relatedSchemas'] = \array_map(
-                fn(array|string $s): array => $this->normalizeSchema($s),
-                $related,
+                $this->normalizeRelatedSchema(...),
+                \array_slice($options['related_schemas'], 0, 2),
             );
         }
     }
@@ -89,29 +106,29 @@ final class UploadFolderManager
     {
         $now = new DateTimeImmutable('now');
 
-        $this->mainPath = $temporary
+        $mainPath = $temporary
             ? $this->pathInside($this->baseDir, $tempId ?: $this->generateId(), allowSame: false)
             : $this->pathInside($this->baseDir, $this->buildSchemaPath($this->schema, $now));
 
-        $this->ensureDirectory($this->mainPath, $this->dirPermissions);
+        $this->mainPath = $mainPath;
+        $this->ensureDirectory($mainPath, $this->dirPermissions);
 
         $this->relatedPaths = [];
-        foreach ($this->getRelatedSchemas() as $relatedSchema) {
-            $schemaParts = \is_array($relatedSchema) ? $relatedSchema : $this->normalizeSchema((string) $relatedSchema);
-            $path = $this->normalizePath($this->mainPath . \DIRECTORY_SEPARATOR . $this->buildSchemaPath($schemaParts, $now));
+        $relatedSchemas = $this->getRelatedSchemas();
+        foreach ($relatedSchemas as $relatedSchema) {
+            $schemaParts = \is_array($relatedSchema) ? $relatedSchema : $this->normalizeSchema($relatedSchema);
+            $path = $this->normalizePath($mainPath . \DIRECTORY_SEPARATOR . $this->buildSchemaPath($schemaParts, $now));
             $this->ensureDirectory($path, $this->dirPermissions);
             $this->relatedPaths[] = $path;
         }
 
-        $relatedSchemas = $this->getRelatedSchemas();
-
         if ($temporary) {
-            $this->tempJsonPath = $this->tempStorageDir . \DIRECTORY_SEPARATOR . $this->generateTempJsonName($this->mainPath) . '.json';
+            $this->tempJsonPath = $this->tempStorageDir . \DIRECTORY_SEPARATOR . $this->generateTempJsonName($mainPath) . '.json';
 
             $this->meta = [
-                'id' => $tempId ?: \basename($this->mainPath),
+                'id' => $tempId ?: \basename($mainPath),
                 'baseDir' => $this->baseDir,
-                'mainPath' => $this->mainPath,
+                'mainPath' => $mainPath,
                 'relatedPaths' => $this->relatedPaths,
                 'schema' => $this->schema,
                 'relatedSchemas' => $relatedSchemas,
@@ -130,7 +147,7 @@ final class UploadFolderManager
         } else {
             $this->meta = [
                 'baseDir' => $this->baseDir,
-                'mainPath' => $this->mainPath,
+                'mainPath' => $mainPath,
                 'relatedPaths' => $this->relatedPaths,
                 'schema' => $this->schema,
                 'relatedSchemas' => $relatedSchemas,
@@ -158,16 +175,14 @@ final class UploadFolderManager
         }
 
         $decoded = \json_decode($raw, true, 512, \JSON_THROW_ON_ERROR);
-        if (!\is_array($decoded) || empty($decoded['mainPath'])) {
+        $saved = Settings::of($decoded);
+        if ($saved->string('mainPath') === '') {
             throw new RuntimeException('Invalid JSON content for folder structure.');
         }
 
         // These folders are deleted after they expire, so a changed file must not point at anything else.
-        $mainPath = $this->normalizePath((string) $decoded['mainPath']);
-        $relatedPaths = \array_values(\array_map(
-            fn(mixed $p): string => $this->normalizePath((string) $p),
-            \is_array($decoded['relatedPaths'] ?? null) ? $decoded['relatedPaths'] : [],
-        ));
+        $mainPath = $this->normalizePath($saved->string('mainPath'));
+        $relatedPaths = \array_map($this->normalizePath(...), Settings::texts($saved->section('relatedPaths')->all()));
         if (
             !$this->isInside($this->baseDir, $mainPath, allowSame: false)
             || \array_any($relatedPaths, fn(string $p): bool => !$this->isInside($mainPath, $p))
@@ -176,7 +191,7 @@ final class UploadFolderManager
         }
 
         $this->tempJsonPath = $jsonPath;
-        $this->meta = $decoded;
+        $this->meta = $saved->all();
         $this->mainPath = $mainPath;
         $this->relatedPaths = $relatedPaths;
 
@@ -248,11 +263,12 @@ final class UploadFolderManager
         }
 
         $meta = $this->meta ?? \json_decode((string) \file_get_contents($this->tempJsonPath), true);
-        if (!\is_array($meta) || empty($meta['expiresAt'])) {
+        $expiresAt = Settings::of($meta)->string('expiresAt');
+        if ($expiresAt === '' || $expiresAt === '0') {
             return false;
         }
 
-        return new DateTimeImmutable((string) $meta['expiresAt']) <= new DateTimeImmutable('now');
+        return new DateTimeImmutable($expiresAt) <= new DateTimeImmutable('now');
     }
 
     public function cleanupExpiredTemp(): bool
@@ -302,7 +318,7 @@ final class UploadFolderManager
         $paths = [];
         foreach ($this->resolveSelectedFolders($folderKey) as $folder) {
             foreach ($this->collectFiles($folder, $recursive) as $file) {
-                $paths[] = (string) $file['path'];
+                $paths[] = $file['path'];
             }
         }
 
@@ -322,7 +338,7 @@ final class UploadFolderManager
         $map = [];
         foreach ($this->resolveSelectedFolders($folderKey) as $folder) {
             foreach ($this->collectFiles($folder, $recursive) as $file) {
-                $ext = $file['extension'] !== '' ? (string) $file['extension'] : '[no-extension]';
+                $ext = $file['extension'] !== '' ? $file['extension'] : '[no-extension]';
                 $map[$ext][] = $file;
             }
         }
@@ -339,7 +355,7 @@ final class UploadFolderManager
         $map = [];
         foreach ($this->resolveSelectedFolders($folderKey) as $folder) {
             foreach ($this->collectFiles($folder, $recursive) as $file) {
-                $mime = !empty($file['mime']) ? (string) $file['mime'] : 'application/octet-stream';
+                $mime = $file['mime'] !== '' ? $file['mime'] : 'application/octet-stream';
                 $map[$mime][] = $file;
             }
         }
@@ -349,7 +365,7 @@ final class UploadFolderManager
     }
 
     /**
-     * @return list<array<string, mixed>>
+     * @return list<FileRecord>
      */
     public function listFiles(string $sortBy = 'added_at', bool $recursive = true, ?string $folderKey = null): array
     {
@@ -362,9 +378,9 @@ final class UploadFolderManager
 
         \usort($files, static function (array $a, array $b) use ($sortBy): int {
             return match ($sortBy) {
-                'alphabetical' => \strcmp((string) $a['name'], (string) $b['name']),
-                'reverse_alphabetical' => \strcmp((string) $b['name'], (string) $a['name']),
-                default => ($a['modifiedTimestamp'] <=> $b['modifiedTimestamp']) ?: \strcmp((string) $a['name'], (string) $b['name']),
+                'alphabetical' => \strcmp($a['name'], $b['name']),
+                'reverse_alphabetical' => \strcmp($b['name'], $a['name']),
+                default => ($a['modifiedTimestamp'] <=> $b['modifiedTimestamp']) ?: \strcmp($a['name'], $b['name']),
             };
         });
 
@@ -413,7 +429,7 @@ final class UploadFolderManager
         }
 
         if ($this->meta !== null && isset($this->meta['createdAt']) && $folderKey === 'main') {
-            return new DateTimeImmutable((string) $this->meta['createdAt']);
+            return new DateTimeImmutable(Settings::of($this->meta)->string('createdAt'));
         }
 
         $ctime = \filectime($path);
@@ -439,7 +455,7 @@ final class UploadFolderManager
         }
 
         $last = \array_last($files);
-        return (new DateTimeImmutable())->setTimestamp((int) $last['modifiedTimestamp']);
+        return (new DateTimeImmutable())->setTimestamp($last['modifiedTimestamp']);
     }
 
     public function getFolderPermissions(?string $folderKey = 'main'): ?string
@@ -541,7 +557,7 @@ final class UploadFolderManager
 
         if ($this->tempJsonPath !== null && \is_file($this->tempJsonPath)) {
             $decoded = \json_decode((string) \file_get_contents($this->tempJsonPath), true);
-            return \is_array($decoded) ? $decoded : null;
+            return \is_array($decoded) ? Settings::of($decoded)->all() : null;
         }
 
         return null;
@@ -561,7 +577,17 @@ final class UploadFolderManager
     public function getRelatedSchemas(): array
     {
         $schemas = $this->meta['relatedSchemas'] ?? [];
-        return \is_array($schemas) ? $schemas : [];
+
+        return \is_array($schemas) ? \array_values(\array_map(self::checkedSchema(...), $schemas)) : [];
+    }
+
+    /**
+     * @return list<string>|string
+     * @throws InvalidArgumentException When it is neither a text nor a list of texts
+     */
+    private static function checkedSchema(mixed $schema): array|string
+    {
+        return \is_array($schema) ? Settings::texts($schema) : Settings::texts([$schema])[0];
     }
 
     public function saveFile(string $relativeFileName, string $content, ?string $folderKey = 'main'): string
@@ -618,7 +644,7 @@ final class UploadFolderManager
     }
 
     /**
-     * @return list<array<string, mixed>>
+     * @return list<FileRecord>
      */
     private function collectFiles(string $folder, bool $recursive): array
     {
@@ -644,7 +670,7 @@ final class UploadFolderManager
     }
 
     /**
-     * @return array<string, mixed>
+     * @return FileRecord
      */
     private function buildFileRecord(SplFileInfo $file): array
     {
@@ -678,6 +704,14 @@ final class UploadFolderManager
         $mime = $this->finfo->file($path);
 
         return \is_string($mime) && $mime !== '' ? $mime : 'application/octet-stream';
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function normalizeRelatedSchema(mixed $schema): array
+    {
+        return $this->normalizeSchema(self::checkedSchema($schema));
     }
 
     /**
@@ -834,6 +868,9 @@ final class UploadFolderManager
         );
 
         foreach ($iterator as $item) {
+            if (!$item instanceof SplFileInfo) {
+                continue;
+            }
             if ($item->isDir()) {
                 $this->safeRmdir($item->getPathname());
             } else {
@@ -910,7 +947,7 @@ final class UploadFolderManager
 
         $count = 0;
         foreach (new FilesystemIterator($dir, FilesystemIterator::SKIP_DOTS) as $item) {
-            if ($item->isDir()) {
+            if ($item instanceof SplFileInfo && $item->isDir()) {
                 $count++;
             }
         }

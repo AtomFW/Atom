@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Security;
 
+use Atom\Config\Settings;
 use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\Session\Session;
@@ -45,18 +46,18 @@ final readonly class CsrfGuard
      */
     public static function fromConfig(array $appConfig, array $sessionConfig = [], array $atpiConfig = []): self
     {
-        $security = \is_array($appConfig['security'] ?? null) ? $appConfig['security'] : [];
-        $csrf = \is_array($security['csrf'] ?? null) ? $security['csrf'] : [];
-        $auth = \is_array($atpiConfig['auth'] ?? null) ? $atpiConfig['auth'] : [];
+        $app = Settings::of($appConfig);
+        $guard = $app->section('security')->section('csrf');
+        $csrf = $guard->all();
 
         return new self(
-            enabled: (bool) ($csrf['on'] ?? true),
-            ttlSeconds: \clamp((int) ($csrf['ttlSeconds'] ?? 7200), 60, 604_800),
+            enabled: $guard->bool('on', true),
+            ttlSeconds: \clamp($guard->int('ttlSeconds', 7200), 60, 604_800),
             trustedOrigins: self::list($csrf['trustedOrigins'] ?? []),
             exceptPaths: self::list($csrf['except'] ?? []),
-            appUrl: (string) ($appConfig['uri'] ?? ''),
-            sessionCookie: (string) ($sessionConfig['sessionName'] ?? 'ATOM_SESSION'),
-            apiKeyHeader: (string) ($auth['apiKeyHeader'] ?? 'X-API-Key'),
+            appUrl: $app->string('uri'),
+            sessionCookie: Settings::of($sessionConfig)->string('sessionName', 'ATOM_SESSION'),
+            apiKeyHeader: Settings::of($atpiConfig)->section('auth')->string('apiKeyHeader', 'X-API-Key'),
         );
     }
 
@@ -186,7 +187,7 @@ final readonly class CsrfGuard
     private function storedToken(Session $session): string
     {
         $stored = $session->get(self::SESSION_KEY);
-        if (!\is_array($stored) || !\is_string($stored['value'] ?? null) || (int) ($stored['expiresAt'] ?? 0) <= \time()) {
+        if (!\is_array($stored) || !\is_string($stored['value'] ?? null) || Settings::of($stored)->int('expiresAt') <= \time()) {
             return '';
         }
 

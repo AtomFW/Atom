@@ -6,6 +6,7 @@ namespace Atom\Modules\Images;
 
 use Atom\Atom;
 use Atom\Config\Config;
+use Atom\Config\Settings;
 use Imagick;
 use RuntimeException;
 
@@ -35,9 +36,7 @@ final readonly class PixelLimit
             return new self();
         }
 
-        $image = Atom::$app->config->get('filesystem')['image'] ?? [];
-
-        return new self((int) (\is_array($image) ? $image['maxPixels'] ?? self::DEFAULT_PIXELS : self::DEFAULT_PIXELS));
+        return new self(Settings::of(Atom::$app->config->get('filesystem'))->section('image')->int('maxPixels', self::DEFAULT_PIXELS));
     }
 
     /**
@@ -55,7 +54,7 @@ final readonly class PixelLimit
      */
     public function checkBlob(string $blob): void
     {
-        $size = self::quietly(static fn(): array|false => \getimagesizefromstring($blob));
+        $size = self::quietly(static fn() => \getimagesizefromstring($blob));
         if (\is_array($size)) {
             $this->check($size[0], $size[1]);
         }
@@ -66,7 +65,7 @@ final readonly class PixelLimit
      */
     public function checkFile(string $path): void
     {
-        $size = self::quietly(static fn(): array|false => \getimagesize($path));
+        $size = self::quietly(static fn() => \getimagesize($path));
         if (\is_array($size)) {
             $this->check($size[0], $size[1]);
         }
@@ -91,10 +90,11 @@ final readonly class PixelLimit
     }
 
     /**
-     * @param callable(): (array<int|string, mixed>|false) $read
-     * @return array<int|string, mixed>|false
+     * @template T
+     * @param callable(): T $read
+     * @return T
      */
-    private static function quietly(callable $read): array|false
+    private static function quietly(callable $read): mixed
     {
         \set_error_handler(static fn(): bool => true);
         try {

@@ -8,7 +8,9 @@ use Atom\AllowedValue\AllowedList;
 use Atom\AllowedValue\AllowedValue;
 use Atom\AllowedValue\AllowedValues;
 use Atom\AllowedValue\AllowedValueWriter;
+use Atom\Config\Settings;
 use Atom\DataBase\Database;
+use Atom\DataBase\Row;
 use Atom\DataBase\Schema\SchemaInspector;
 use Atom\Modules\PermissionManager\PermissionActor;
 use Closure;
@@ -183,20 +185,21 @@ final readonly class AllowedValueAdmin
     }
 
     /**
-     * @return list<array<string, mixed>> Changes from the newest one
+     * @return list<array{happened_at: int, actor_id: ?int, actor_name: string, action: string, list: string, key: string, details: mixed}>
+     *     Changes from the newest one
      */
     public function history(string $list = '', int $limit = 50, int $offset = 0): array
     {
         $this->assertMay('values.view');
 
         return $this->withTable(fn(): array => \array_map(static fn(array $row): array => [
-            'happened_at' => (int) $row['happened_at'],
-            'actor_id' => $row['actor_id'] === null ? null : (int) $row['actor_id'],
-            'actor_name' => (string) $row['actor_name'],
-            'action' => (string) $row['action'],
-            'list' => (string) $row['list_name'],
-            'key' => (string) $row['value_key'],
-            'details' => \json_decode((string) $row['details'], true, 8, \JSON_THROW_ON_ERROR),
+            'happened_at' => Row::toInt($row['happened_at']),
+            'actor_id' => $row['actor_id'] === null ? null : Row::toInt($row['actor_id']),
+            'actor_name' => Row::toString($row['actor_name']),
+            'action' => Row::toString($row['action']),
+            'list' => Row::toString($row['list_name']),
+            'key' => Row::toString($row['value_key']),
+            'details' => \json_decode(Row::toString($row['details']), true, 8, \JSON_THROW_ON_ERROR),
         ], $this->database->fetchRows(
             'allowed_value_history',
             $list === '' ? [] : ['list_name' => $list],
@@ -229,7 +232,7 @@ final readonly class AllowedValueAdmin
     private function placesOf(AllowedValue $value): array
     {
         $inspector = new SchemaInspector($this->database);
-        $columns = [$value->list, ...\array_map(\strval(...), (array) ($this->usedIn[$value->list] ?? []))];
+        $columns = [$value->list, ...Settings::texts((array) ($this->usedIn[$value->list] ?? []))];
 
         return \array_values(\array_filter(\array_unique($columns), function (string $place) use ($inspector, $value): bool {
             [$table, $column] = $this->split($place, isNew: false);

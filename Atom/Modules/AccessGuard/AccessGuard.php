@@ -9,7 +9,9 @@ use Atom\Cache\Contract\RedisAdapterInterface;
 use Atom\Cache\MemoryCacheManager;
 use Atom\Cache\RespRedisAdapter;
 use Atom\Config\Config;
+use Atom\Config\Settings;
 use Atom\DataBase\Database;
+use Atom\DataBase\Row;
 use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
@@ -112,8 +114,7 @@ final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
         ?MemoryCacheManager $memoryCache = null,
         ?Database $db = null,
     ): self {
-        $secCfg = \is_array($appConfig['security'] ?? null) ? $appConfig['security'] : [];
-        $blockerCfg = \is_array($secCfg['blocker'] ?? null) ? $secCfg['blocker'] : [];
+        $blockerCfg = Settings::of($appConfig)->section('security')->section('blocker')->all();
 
         return new self($blockerCfg, $memoryCache, self::connectRedis($blockerCfg, $cacheConfig), $db);
     }
@@ -126,21 +127,22 @@ final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
      */
     private static function connectRedis(array $blockerCfg, array $cacheConfig): ?RedisAdapterInterface
     {
-        if (\strtolower(\trim((string) ($blockerCfg['driver'] ?? 'memory'))) !== 'redis') {
+        if (\strtolower(\trim(Settings::of($blockerCfg)->string('driver', 'memory'))) !== 'redis') {
             return null;
         }
 
-        $redisCfg = \is_array($cacheConfig['choices']['redis'] ?? null)
-            ? $cacheConfig['choices']['redis']
-            : (\is_array($cacheConfig['driver'] ?? null) && ($cacheConfig['driver']['driver'] ?? '') === 'redis'
-                ? $cacheConfig['driver']
-                : []);
+        $cache = Settings::of($cacheConfig);
+        $choices = $cache->section('choices')->all();
+        $driver = $cache->section('driver')->all();
+        $redisCfg = \is_array($choices['redis'] ?? null)
+            ? Settings::of($choices['redis'])->all()
+            : (($driver['driver'] ?? '') === 'redis' ? $driver : []);
         if ($redisCfg === []) {
             return null;
         }
 
         // Applications sharing one Redis server must not share their bans.
-        $redis = new RespRedisAdapter([...$redisCfg, 'prefix' => (string) ($cacheConfig['prefix'] ?? 'atom_')]);
+        $redis = new RespRedisAdapter([...$redisCfg, 'prefix' => $cache->string('prefix', 'atom_')]);
         if ($redis->isAvailable()) {
             return $redis;
         }
@@ -208,10 +210,10 @@ final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
             $this->checkDatabaseBans = (bool) $cfg['checkDatabaseBans'];
         }
         if (\array_key_exists('dbCacheTtlSeconds', $cfg)) {
-            $this->dbCacheTtlSeconds = \clamp((int) $cfg['dbCacheTtlSeconds'], 5, 3600);
+            $this->dbCacheTtlSeconds = \clamp(Settings::of($cfg)->int('dbCacheTtlSeconds'), 5, 3600);
         }
         if (\array_key_exists('statusCode', $cfg)) {
-            $this->responseStatusCode = \clamp((int) $cfg['statusCode'], 400, 499);
+            $this->responseStatusCode = \clamp(Settings::of($cfg)->int('statusCode'), 400, 499);
         }
         if (isset($cfg['fingerprintSalt']) && \is_string($cfg['fingerprintSalt']) && $cfg['fingerprintSalt'] !== '') {
             $this->fingerprintSalt = $cfg['fingerprintSalt'];
@@ -257,8 +259,7 @@ final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
     public function boot(Atom $app): void
     {
         $appCfg = $app->config->get('app');
-        $secCfg = \is_array($appCfg['security'] ?? null) ? $appCfg['security'] : [];
-        $blockerCfg = \is_array($secCfg['blocker'] ?? null) ? $secCfg['blocker'] : [];
+        $blockerCfg = Settings::of($appCfg)->section('security')->section('blocker')->all();
 
         if ($blockerCfg !== []) {
             $this->configure($blockerCfg);
@@ -272,7 +273,7 @@ final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
             $this->memoryCache = $app->ramCache;
         }
         $cacheConfig = Config::isLoaded('cache') ? $app->config->get('cache') : [];
-        $this->redis ??= self::connectRedis($blockerCfg, \is_array($cacheConfig) ? $cacheConfig : []);
+        $this->redis ??= self::connectRedis($blockerCfg, $cacheConfig);
 
         $app->accessGuard = $this;
     }
@@ -650,8 +651,8 @@ final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
         if (\is_array($cached)) {
             if (($cached['blocked'] ?? false) === true) {
                 return BlockVerdict::deny(
-                    (string) ($cached['reason'] ?? 'database_ban'),
-                    (string) ($cached['rule'] ?? 'sql'),
+                    Settings::of($cached)->string('reason', 'database_ban'),
+                    Settings::of($cached)->string('rule', 'sql'),
                     $ip,
                     $country,
                     $fingerprint,
@@ -679,15 +680,16 @@ final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
                     continue;
                 }
 
-                $ruleVal = (string) ($row['rule_value'] ?? '');
+                $rule = Settings::of($row);
+                $ruleVal = $rule->string('rule_value');
                 if (($row['rule_type'] ?? '') === 'cidr' && !AddressRule::matches($ip, $ruleVal)) {
                     continue;
                 }
-                if (\strtolower((string) ($row['action'] ?? 'block')) === 'allow') {
+                if (\strtolower($rule->string('action', 'block')) === 'allow') {
                     $this->memoryCache->set($probeKey, ['blocked' => false], $this->dbCacheTtlSeconds);
                     return null;
                 }
-                $reason = 'db_' . (string) ($row['rule_type'] ?? 'ban');
+                $reason = 'db_' . $rule->string('rule_type', 'ban');
                 $this->memoryCache->set($probeKey, ['blocked' => true, 'reason' => $reason, 'rule' => $ruleVal], $this->dbCacheTtlSeconds);
                 return BlockVerdict::deny($reason, $ruleVal, $ip, $country, $fingerprint, $this->responseStatusCode);
             }
@@ -703,7 +705,7 @@ final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
                     continue;
                 }
 
-                $matchedId = (string) $ban['entity_value'];
+                $matchedId = Row::toString($ban['entity_value']);
                 $this->memoryCache->set($probeKey, ['blocked' => true, 'reason' => 'connections_banned', 'rule' => $matchedId], $this->dbCacheTtlSeconds);
                 return BlockVerdict::deny('connections_banned', $matchedId, $ip, $country, $fingerprint, $this->responseStatusCode);
             }
@@ -726,7 +728,14 @@ final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
         $cacheKey = $this->databaseCacheKey('ranges');
         $cached = $this->memoryCache->get($cacheKey);
         if (\is_array($cached)) {
-            return \array_values($cached);
+            $ranges = [];
+            foreach ($cached as $range) {
+                if (\is_array($range)) {
+                    $ranges[] = Settings::of($range)->all();
+                }
+            }
+
+            return $ranges;
         }
 
         $ranges = [];
@@ -849,7 +858,7 @@ final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
 
         return \array_values(\array_filter(
             $bans,
-            static fn(array $ban): bool => ($wanted[(int) $ban['entity_type_id']] ?? null) === $ban['entity_value'],
+            static fn(array $ban): bool => ($wanted[Row::toInt($ban['entity_type_id'])] ?? null) === $ban['entity_value'],
         ));
     }
 
@@ -888,8 +897,8 @@ final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
     {
         if (\is_array($raw)) {
             $items = [];
-            foreach ($raw as $v) {
-                $t = \trim((string) $v);
+            foreach (Settings::texts($raw) as $v) {
+                $t = \trim($v);
                 if ($t !== '') {
                     $items[] = $t;
                 }

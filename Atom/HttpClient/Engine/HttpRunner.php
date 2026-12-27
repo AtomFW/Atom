@@ -8,6 +8,8 @@ use Atom\Async\Async;
 use Atom\Async\Future;
 use Atom\HttpClient\FakeHttp;
 use Atom\HttpClient\HttpRequest;
+use Atom\HttpClient\HttpResponse;
+use Atom\HttpClient\HttpStream;
 use Atom\Support\RuntimeProbeInterface;
 use Closure;
 use Psr\SimpleCache\CacheInterface;
@@ -41,11 +43,31 @@ final class HttpRunner
     ) {}
 
     /**
-     * @return Future<mixed> `HttpResponse`, or `HttpStream` when `$stream` is on
+     * @return Future<HttpResponse>
      */
-    public function send(HttpRequest $request, bool $stream = false): Future
+    public function send(HttpRequest $request): Future
     {
-        return new Flight($this, $this->engine(), $request, $stream)->start();
+        $engine = $this->engine();
+        /** @var Future<HttpResponse> $answer */
+        $answer = $engine->createFuture();
+        new Flight($this, $engine, $request, $answer, streaming: false)->start();
+
+        return $answer;
+    }
+
+    /**
+     * Gives a response to be read while it arrives.
+     *
+     * @return Future<HttpStream>
+     */
+    public function open(HttpRequest $request): Future
+    {
+        $engine = $this->engine();
+        /** @var Future<HttpStream> $answer */
+        $answer = $engine->createFuture();
+        new Flight($this, $engine, $request, $answer, streaming: true)->start();
+
+        return $answer;
     }
 
     public function useFake(?FakeHttp $fake): void
@@ -79,14 +101,15 @@ final class HttpRunner
     private function coroutineEngine(): CurlEngine
     {
         $coroutine = (string) Async::resolveSwooleCoroutineClass();
-        $id = (int) $coroutine::getCid();
+        $current = $coroutine::getCid();
+        $id = \is_int($current) ? $current : 0;
 
         if (!isset($this->coroutineEngines[$id])) {
             $this->coroutineEngines[$id] = \array_pop($this->pooledEngines) ?? new CurlEngine(
                 $this->settings,
                 null,
                 static function () use ($coroutine): void {
-                    $coroutine::sleep(0.001);
+                    Async::pauseCoroutine($coroutine, 0.001);
                 },
             );
             $coroutine::defer(function () use ($id): void {

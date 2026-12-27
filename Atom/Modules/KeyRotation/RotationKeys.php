@@ -82,7 +82,7 @@ final readonly class RotationKeys
 
     public function sign(string $text): string
     {
-        return \bin2hex(\sodium_crypto_sign_detached($text, self::keyPair($this->identity())));
+        return \bin2hex(\sodium_crypto_sign_detached($text, \sodium_crypto_sign_secretkey(self::keyPair($this->identity()))));
     }
 
     /**
@@ -245,12 +245,17 @@ final readonly class RotationKeys
 
     public static function publicKeyOf(#[SensitiveParameter] string $identity): string
     {
-        return \bin2hex(\sodium_crypto_sign_publickey(\sodium_crypto_sign_seed_keypair((string) \hex2bin($identity))));
+        return \bin2hex(\sodium_crypto_sign_publickey(self::keyPair($identity)));
     }
 
+    /**
+     * @return non-empty-string
+     */
     private static function keyPair(#[SensitiveParameter] string $identity): string
     {
-        return \sodium_crypto_sign_secretkey(\sodium_crypto_sign_seed_keypair((string) \hex2bin($identity)));
+        $seed = (string) \hex2bin($identity);
+
+        return $seed !== '' ? \sodium_crypto_sign_seed_keypair($seed) : throw new RotationException('The private key of the application is empty or has a wrong form.');
     }
 
     private static function writeState(string $id, RotationStage $stage): string

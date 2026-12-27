@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Atom\Modules\AtomCluster;
 
+use Atom\Config\Settings;
+
 /**
  * Immutable real-time telemetry snapshot synchronized permanently across all Atom cluster nodes
  * (CPU load, RAM usage, active connections, nanosecond UTC clock & drift, RTT latency, health, and role).
@@ -164,26 +166,28 @@ final readonly class NodeTelemetry
      */
     public static function fromArray(array $data): self
     {
+        $saved = Settings::of($data);
+
         return new self(
-            nodeId: (string) ($data['nodeId'] ?? ''),
-            endpoint: (string) ($data['endpoint'] ?? ''),
-            role: (string) ($data['role'] ?? 'worker'),
-            cpuLoad: (float) ($data['cpuLoad'] ?? 0.0),
-            usedRamMb: (float) ($data['usedRamMb'] ?? 0.0),
-            totalRamMb: \max(1.0, (float) ($data['totalRamMb'] ?? 1024.0)),
-            memoryUsageBytes: (int) ($data['memoryUsageBytes'] ?? 0),
-            memoryPeakBytes: (int) ($data['memoryPeakBytes'] ?? 0),
-            activeConnections: (int) ($data['activeConnections'] ?? 0),
-            rttMs: (float) ($data['rttMs'] ?? 0.5),
-            timestampNs: (int) ($data['timestampNs'] ?? 0),
-            clockOffsetMs: (float) ($data['clockOffsetMs'] ?? 0.0),
-            timezone: (string) ($data['timezone'] ?? 'UTC'),
-            weight: \clamp((int) ($data['weight'] ?? 100), 1, 1000),
-            region: (string) ($data['region'] ?? 'eu-central'),
-            healthy: (bool) ($data['healthy'] ?? true),
-            drained: (bool) ($data['drained'] ?? false),
-            consecutiveFailures: (int) ($data['consecutiveFailures'] ?? 0),
-            circuitOpenUntil: (float) ($data['circuitOpenUntil'] ?? 0.0),
+            nodeId: $saved->string('nodeId'),
+            endpoint: $saved->string('endpoint'),
+            role: $saved->string('role', 'worker'),
+            cpuLoad: $saved->float('cpuLoad'),
+            usedRamMb: $saved->float('usedRamMb'),
+            totalRamMb: \max(1.0, $saved->float('totalRamMb', 1024.0)),
+            memoryUsageBytes: $saved->int('memoryUsageBytes'),
+            memoryPeakBytes: $saved->int('memoryPeakBytes'),
+            activeConnections: $saved->int('activeConnections'),
+            rttMs: $saved->float('rttMs', 0.5),
+            timestampNs: $saved->int('timestampNs'),
+            clockOffsetMs: $saved->float('clockOffsetMs'),
+            timezone: $saved->string('timezone', 'UTC'),
+            weight: \clamp($saved->int('weight', 100), 1, 1000),
+            region: $saved->string('region', 'eu-central'),
+            healthy: $saved->bool('healthy', true),
+            drained: $saved->bool('drained'),
+            consecutiveFailures: $saved->int('consecutiveFailures'),
+            circuitOpenUntil: $saved->float('circuitOpenUntil'),
         );
     }
 

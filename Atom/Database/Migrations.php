@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\DataBase;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\DataBase\Schema\Collation;
 use Atom\DataBase\Schema\MigrationContext;
 use Atom\DataBase\Schema\SchemaBuilder;
@@ -507,11 +508,7 @@ final class Migrations
         }
 
         if ($spec['phpFile'] !== null) {
-            require_once $spec['phpFile'];
-            $className = \pathinfo($spec['phpFile'], \PATHINFO_FILENAME);
-            $instance = new $className();
-            $instance->db = $this;
-            $instance->up();
+            $this->runPhpMigration($name, $spec['phpFile'], 'up');
             return;
         }
 
@@ -533,14 +530,7 @@ final class Migrations
         }
 
         if ($spec['phpFile'] !== null) {
-            require_once $spec['phpFile'];
-            $className = \pathinfo($spec['phpFile'], \PATHINFO_FILENAME);
-            $instance = new $className();
-            $instance->db = $this;
-            if (!\method_exists($instance, 'down')) {
-                throw new RuntimeException("PHP migration '{$name}' does not define a down() method.");
-            }
-            $instance->down();
+            $this->runPhpMigration($name, $spec['phpFile'], 'down');
             return;
         }
 
@@ -625,13 +615,37 @@ final class Migrations
     }
 
     /**
+     * Runs a migration written as a class named like its file. The class gets this object in its property `db`.
+     */
+    private function runPhpMigration(string $name, string $file, string $method): void
+    {
+        require_once $file;
+        $className = \pathinfo($file, \PATHINFO_FILENAME);
+        if (!\class_exists($className, false)) {
+            throw new RuntimeException("PHP migration '{$name}' does not define the class {$className}.");
+        }
+        $instance = new $className();
+        self::give($instance, 'db', $this);
+        $run = [$instance, $method];
+        if (!\is_callable($run)) {
+            throw new RuntimeException("PHP migration '{$name}' does not define a {$method}() method.");
+        }
+        $run();
+    }
+
+    private static function give(object $target, string $property, mixed $value): void
+    {
+        $target->{$property} = $value;
+    }
+
+    /**
      * @return list<string>
      */
     private function appliedNames(\SortDirection $direction): array
     {
         $names = $this->store()->pluck('migrations', 'migration', ['withdrawn' => 0], orderBy: 'id', direction: $direction, limit: 0);
 
-        return \array_values(\array_map(static fn(mixed $name): string => (string) $name, $names));
+        return \array_values(\array_map(Row::toString(...), $names));
     }
 
     /**
@@ -784,8 +798,8 @@ final class Migrations
     private function context(): MigrationContext
     {
         return MigrationContext::forThisServer(
-            (string) ($this->config['uri'] ?? 'http://localhost'),
-            (string) ($this->config['server_addr'] ?? '127.0.0.1'),
+            Settings::of($this->config)->string('uri', 'http://localhost'),
+            Settings::of($this->config)->string('server_addr', '127.0.0.1'),
             $this->datetime->utc()->now(),
         );
     }
@@ -807,7 +821,7 @@ final class Migrations
 
     private function safePrefix(): string
     {
-        $configured = (string) ($this->config['prefix'] ?? '');
+        $configured = Settings::of($this->config)->string('prefix');
 
         return Database::sanitizePrefix($configured !== '' ? $configured : $this->database->getTablePrefix());
     }

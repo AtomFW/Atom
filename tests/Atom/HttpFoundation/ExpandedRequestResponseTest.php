@@ -132,4 +132,12 @@ final class ExpandedRequestResponseTest extends TestCase
             }
         }
     }
+
+    public function testListInsteadOfYesOrNoGivesTheDefault(): void
+    {
+        $request = Request::create(['active' => ['yes']], server: ['REQUEST_METHOD' => 'GET']);
+
+        self::assertTrue($request->boolean('active', true));
+        self::assertFalse($request->boolean('active'));
+    }
 }

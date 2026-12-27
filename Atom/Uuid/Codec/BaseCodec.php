@@ -283,7 +283,7 @@ final readonly class BaseCodec
 
         $out = '';
         for ($k = $targetByteLength - 1; $k >= 0; $k--) {
-            $out .= \chr($bytes[$k] ?? 0);
+            $out .= \chr(($bytes[$k] ?? 0) & 0xFF);
         }
 
         return $out;

@@ -53,12 +53,9 @@ class LoadEnvironmentVariables
 
     protected static function load(string $path): void
     {
-        $processEnv = \getenv();
-        if (\is_array($processEnv)) {
-            foreach ($processEnv as $envKey => $envVal) {
-                if (\is_string($envKey) && $envKey !== '' && !\array_key_exists($envKey, $_ENV)) {
-                    $_ENV[$envKey] = $envVal;
-                }
+        foreach (\getenv() as $envKey => $envVal) {
+            if ($envKey !== '' && !\array_key_exists($envKey, $_ENV)) {
+                $_ENV[$envKey] = $envVal;
             }
         }
 

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Atom\Modules\PermissionManager;
 
+use Atom\Config\Settings;
 use InvalidArgumentException;
+use LogicException;
 
 /**
  * One change written down as the name of a method of `PermissionAdmin` with its arguments, so it can be made later.
@@ -30,7 +32,9 @@ final readonly class PermissionChange
 
     public function makeWith(PermissionAdmin $admin): PermissionResult
     {
-        return $admin->{$this->method}(...$this->arguments);
+        $result = $admin->{$this->method}(...$this->arguments);
+
+        return $result instanceof PermissionResult ? $result : throw new LogicException("\"{$this->method}\" gave no result of a change.");
     }
 
     /**
@@ -48,6 +52,6 @@ final readonly class PermissionChange
     {
         $hasPlace = \in_array($this->method, ['assignRole', 'removeRole', 'allow', 'deny', 'clear'], true);
 
-        return $hasPlace ? (string) ($this->arguments[2] ?? '') : '';
+        return $hasPlace ? Settings::text($this->arguments[2] ?? '') : '';
     }
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\WebManifest;
 
+use Atom\Config\Settings;
 use InvalidArgumentException;
 use JsonSerializable;
 use Override;
@@ -82,25 +83,66 @@ final class WebAppManifest implements JsonSerializable, Stringable
     }
 
     public function setName(string $name): static { $this->data['name'] = $name; return $this; }
-    public function getName(): ?string { return isset($this->data['name']) ? (string) $this->data['name'] : null; }
+    public function getName(): ?string { return $this->text('name'); }
     public function setShortName(string $short): static { $this->data['short_name'] = $short; return $this; }
-    public function getShortName(): ?string { return isset($this->data['short_name']) ? (string) $this->data['short_name'] : null; }
+    public function getShortName(): ?string { return $this->text('short_name'); }
     public function setStartUrl(string $url): static { $this->data['start_url'] = $url; return $this; }
-    public function getStartUrl(): string { return (string) ($this->data['start_url'] ?? '/'); }
+    public function getStartUrl(): string { return $this->text('start_url') ?? '/'; }
     public function setScope(string $scope): static { $this->data['scope'] = $scope; return $this; }
-    public function getScope(): ?string { return isset($this->data['scope']) ? (string) $this->data['scope'] : null; }
+    public function getScope(): ?string { return $this->text('scope'); }
     public function setDisplay(string $display): static { $this->data['display'] = $display; return $this; }
-    public function getDisplay(): ?string { return isset($this->data['display']) ? (string) $this->data['display'] : null; }
+    public function getDisplay(): ?string { return $this->text('display'); }
     public function setThemeColor(string $color): static { $this->data['theme_color'] = $color; return $this; }
-    public function getThemeColor(): ?string { return isset($this->data['theme_color']) ? (string) $this->data['theme_color'] : null; }
+    public function getThemeColor(): ?string { return $this->text('theme_color'); }
     public function setBackgroundColor(string $color): static { $this->data['background_color'] = $color; return $this; }
-    public function getBackgroundColor(): ?string { return isset($this->data['background_color']) ? (string) $this->data['background_color'] : null; }
+    public function getBackgroundColor(): ?string { return $this->text('background_color'); }
     public function setDescription(string $description): static { $this->data['description'] = $description; return $this; }
-    public function getDescription(): ?string { return isset($this->data['description']) ? (string) $this->data['description'] : null; }
+    public function getDescription(): ?string { return $this->text('description'); }
     public function setLang(string $lang): static { $this->data['lang'] = $lang; return $this; }
-    public function getLang(): ?string { return isset($this->data['lang']) ? (string) $this->data['lang'] : null; }
+    public function getLang(): ?string { return $this->text('lang'); }
     public function setDir(string $dir): static { $this->data['dir'] = $dir; return $this; }
-    public function getDir(): ?string { return isset($this->data['dir']) ? (string) $this->data['dir'] : null; }
+    public function getDir(): ?string { return $this->text('dir'); }
+
+    private function text(string $key): ?string
+    {
+        $value = $this->data[$key] ?? null;
+
+        return \is_scalar($value) || $value instanceof Stringable ? (string) $value : null;
+    }
+
+    /**
+     * @return array<array-key, mixed>
+     */
+    private function entries(string $key): array
+    {
+        $entries = $this->data[$key] ?? null;
+
+        return \is_array($entries) ? $entries : [];
+    }
+
+    /**
+     * Entries that are arrays. `validate()` reports the wrong ones.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function parts(string $key): array
+    {
+        $parts = [];
+        foreach ($this->entries($key) as $entry) {
+            if (\is_array($entry)) {
+                $parts[] = Settings::of($entry)->all();
+            }
+        }
+
+        return $parts;
+    }
+
+    private function append(string $key, mixed $entry): static
+    {
+        $this->data[$key] = [...$this->entries($key), $entry];
+
+        return $this;
+    }
 
     /**
      * @param array<array-key, string|\Stringable> $categories
@@ -113,11 +155,7 @@ final class WebAppManifest implements JsonSerializable, Stringable
 
     public function addCategory(string $category): static
     {
-        if (!\in_array($category, $this->data['categories'], true)) {
-            $this->data['categories'][] = $category;
-        }
-
-        return $this;
+        return \in_array($category, $this->entries('categories'), true) ? $this : $this->append('categories', $category);
     }
 
     /**
@@ -125,7 +163,7 @@ final class WebAppManifest implements JsonSerializable, Stringable
      */
     public function getCategories(): array
     {
-        return $this->data['categories'] ?? [];
+        return Settings::texts($this->entries('categories'));
     }
 
     /**
@@ -144,18 +182,19 @@ final class WebAppManifest implements JsonSerializable, Stringable
             }
         }
 
-        foreach ($this->data['icons'] as $existing) {
+        $icons = $this->entries('icons');
+        $merged = null;
+        foreach ($icons as $index => $existing) {
             if (\is_array($existing) && ($existing['src'] ?? null) === $src) {
-                $merged = [...$existing, ...$icon];
-                $this->data['icons'] = \array_map(
-                    static fn(array $i): array => ($i['src'] ?? null) === $src ? $merged : $i,
-                    $this->data['icons']
-                );
-                return $this;
+                $merged ??= [...$existing, ...$icon];
+                $icons[$index] = $merged;
             }
         }
+        if ($merged === null) {
+            return $this->append('icons', $icon);
+        }
 
-        $this->data['icons'][] = $icon;
+        $this->data['icons'] = $icons;
         return $this;
     }
 
@@ -168,15 +207,15 @@ final class WebAppManifest implements JsonSerializable, Stringable
 
         if (\is_string($srcOrCallable)) {
             $this->data['icons'] = \array_values(\array_filter(
-                $this->data['icons'],
-                static fn(array $i): bool => ($i['src'] ?? null) !== $srcOrCallable
+                $this->entries('icons'),
+                static fn(mixed $i): bool => !\is_array($i) || ($i['src'] ?? null) !== $srcOrCallable
             ));
             return $this;
         }
 
         $this->data['icons'] = \array_values(\array_filter(
-            $this->data['icons'],
-            static fn(array $i): bool => !$srcOrCallable($i)
+            $this->entries('icons'),
+            static fn(mixed $i): bool => !\is_array($i) || !$srcOrCallable($i)
         ));
         return $this;
     }
@@ -186,7 +225,7 @@ final class WebAppManifest implements JsonSerializable, Stringable
      */
     public function getIcons(): array
     {
-        return $this->data['icons'] ?? [];
+        return $this->parts('icons');
     }
 
     /**
@@ -194,8 +233,7 @@ final class WebAppManifest implements JsonSerializable, Stringable
      */
     public function addShortcut(array $shortcut): static
     {
-        $this->data['shortcuts'][] = $shortcut;
-        return $this;
+        return $this->append('shortcuts', $shortcut);
     }
 
     /**
@@ -203,7 +241,7 @@ final class WebAppManifest implements JsonSerializable, Stringable
      */
     public function getShortcuts(): array
     {
-        return $this->data['shortcuts'] ?? [];
+        return $this->parts('shortcuts');
     }
 
     /**
@@ -211,8 +249,7 @@ final class WebAppManifest implements JsonSerializable, Stringable
      */
     public function addRelatedApplication(string $platform, string $id, array $attrs = []): static
     {
-        $this->data['related_applications'][] = ['platform' => $platform, 'id' => $id, ...$attrs];
-        return $this;
+        return $this->append('related_applications', ['platform' => $platform, 'id' => $id, ...$attrs]);
     }
 
     public function setPreferRelatedApplications(bool $flag): static
@@ -226,16 +263,15 @@ final class WebAppManifest implements JsonSerializable, Stringable
      */
     public function getRelatedApplications(): array
     {
-        return $this->data['related_applications'] ?? [];
+        return $this->parts('related_applications');
     }
 
     public function addScreenshot(string $src, ?string $sizes = null, ?string $type = null): static
     {
-        $this->data['screenshots'][] = \array_filter(
+        return $this->append('screenshots', \array_filter(
             ['src' => $src, 'sizes' => $sizes, 'type' => $type],
             static fn(?string $v): bool => $v !== null && $v !== ''
-        );
-        return $this;
+        ));
     }
 
     /**
@@ -243,7 +279,7 @@ final class WebAppManifest implements JsonSerializable, Stringable
      */
     public function getScreenshots(): array
     {
-        return $this->data['screenshots'] ?? [];
+        return $this->parts('screenshots');
     }
 
     /**
@@ -260,7 +296,9 @@ final class WebAppManifest implements JsonSerializable, Stringable
      */
     public function getShareTarget(): ?array
     {
-        return $this->data['share_target'] ?? null;
+        $target = $this->data['share_target'] ?? null;
+
+        return \is_array($target) ? Settings::of($target)->all() : null;
     }
 
     /**
@@ -336,13 +374,14 @@ final class WebAppManifest implements JsonSerializable, Stringable
             $errors[] = '"start_url" is required.';
         }
 
-        foreach ($this->data['icons'] as $i => $icon) {
+        foreach ($this->entries('icons') as $i => $icon) {
             if (!\is_array($icon) || !isset($icon['src'])) {
                 $errors[] = "Icon at index {$i} must contain 'src'.";
                 continue;
             }
-            if (isset($icon['sizes']) && $icon['sizes'] !== 'any' && \preg_match('/^\d+x\d+$/', (string) $icon['sizes']) !== 1) {
-                $errors[] = "Icon sizes for {$icon['src']} must be 'WxH' or 'any'.";
+            $settings = Settings::of($icon);
+            if (isset($icon['sizes']) && $icon['sizes'] !== 'any' && \preg_match('/^\d+x\d+$/', $settings->string('sizes')) !== 1) {
+                $errors[] = "Icon sizes for {$settings->string('src')} must be 'WxH' or 'any'.";
             }
         }
 

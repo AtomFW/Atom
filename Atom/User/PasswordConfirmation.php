@@ -6,6 +6,8 @@ namespace Atom\User;
 
 use Atom\Atom;
 use Atom\Config\Config;
+use Atom\Config\Settings;
+use Atom\DataBase\Row;
 use Atom\Exception\ForbiddenException;
 use Atom\Exception\HttpResponseException;
 use Atom\Exception\PasswordRequiredException;
@@ -41,9 +43,9 @@ final readonly class PasswordConfirmation
 
     public static function forApplication(Atom $app): self
     {
-        $config = self::config();
+        $config = Settings::of(self::config());
 
-        return new self($app, \max(30, (int) ($config['seconds'] ?? 900)), (string) ($config['page'] ?? ''));
+        return new self($app, \max(30, $config->int('seconds', 900)), $config->string('page'));
     }
 
     /**
@@ -52,7 +54,7 @@ final readonly class PasswordConfirmation
     public static function config(): array
     {
         $auth = Config::isLoaded('auth') ? Config::get('auth') : [];
-        $config = \is_array($auth) ? $auth['passwordConfirmation'] ?? [] : [];
+        $config = $auth['passwordConfirmation'] ?? [];
 
         return \is_array($config) ? $config : [];
     }
@@ -87,9 +89,10 @@ final readonly class PasswordConfirmation
         if ($this->isConfirmed()) {
             return;
         }
-        if ($this->page !== '' && $this->app->request->isGet() && !$this->app->response->isAtpiManaged()) {
-            $query = $this->app->request->getQueryString();
-            $back = $this->app->request->getSentPath() . ($query === '' ? '' : "?{$query}");
+        $request = $this->app->currentRequest();
+        if ($this->page !== '' && $request->isGet() && !$this->app->currentResponse()->isAtpiManaged()) {
+            $query = $request->getQueryString();
+            $back = $request->getSentPath() . ($query === '' ? '' : "?{$query}");
             throw HttpResponseException::redirect($this->page . (\str_contains($this->page, '?') ? '&' : '?') . 'back=' . \rawurlencode($back));
         }
 
@@ -109,8 +112,8 @@ final readonly class PasswordConfirmation
             ?? throw new LogicException($user::class . ' must return the hash of the password in passwordHash().');
         // Counted apart from signing in, so somebody at an open computer cannot lock the owner out.
         $throttle = LoginThrottle::fromConfig();
-        $account = 'confirm:' . $user->{$user::primaryKey()};
-        $address = $this->app->request->getClientIp(trustProxy: true);
+        $account = 'confirm:' . Row::toString($user->{$user::primaryKey()});
+        $address = $this->app->currentRequest()->getClientIp(trustProxy: true);
         if (!$throttle->allows($account, $address)) {
             $wait = $throttle->minutes() * 60;
             throw new TooManyRequestsException(
@@ -133,7 +136,8 @@ final readonly class PasswordConfirmation
     public function remember(): void
     {
         $user = $this->person() ?? throw new LogicException('Nobody is signed in.');
-        $this->app->session->set(self::SESSION_KEY, ['at' => \time(), 'mark' => self::markOf($user)]);
+        $session = $this->app->session ?? throw new LogicException('The application has no session, so it cannot remember the typed password.');
+        $session->set(self::SESSION_KEY, ['at' => \time(), 'mark' => self::markOf($user)]);
     }
 
     public function forget(): void
@@ -148,7 +152,7 @@ final readonly class PasswordConfirmation
      */
     public function backAddress(string $default = '/'): string
     {
-        $back = $this->app->request->input('back');
+        $back = $this->app->currentRequest()->input('back');
 
         return \is_string($back) && \preg_match('~^/(?![/\\\\])[^\\\\\p{Cc}]*$~Du', $back) === 1 ? $back : $default;
     }
@@ -163,6 +167,6 @@ final readonly class PasswordConfirmation
      */
     private static function markOf(UserModel $user): string
     {
-        return \hash('sha256', $user::class . '|' . $user->{$user::primaryKey()} . '|' . ($user->passwordHash() ?? ''));
+        return \hash('sha256', $user::class . '|' . Row::toString($user->{$user::primaryKey()}) . '|' . ($user->passwordHash() ?? ''));
     }
 }

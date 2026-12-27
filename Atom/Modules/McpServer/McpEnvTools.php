@@ -6,6 +6,7 @@ namespace Atom\Modules\McpServer;
 
 use Atom\Config\Env\EnvAccessDeniedException;
 use Atom\Config\Env\EnvManager;
+use Atom\Config\Settings;
 use Closure;
 use InvalidArgumentException;
 use stdClass;
@@ -80,7 +81,7 @@ final readonly class McpEnvTools
     {
         return function (array $args) use ($tool): array {
             try {
-                return $tool(($this->env)(), $args);
+                return $tool(($this->env)(), Settings::of($args)->all());
             } catch (EnvAccessDeniedException $e) {
                 throw new PermissionDeniedMcpException($e->getMessage());
             }

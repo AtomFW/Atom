@@ -9,6 +9,7 @@ use Atom\Atom;
 use Atom\Cache\Contract\RedisAdapterInterface;
 use Atom\Cache\InMemoryRedisAdapter;
 use Atom\Cache\RespRedisAdapter;
+use Atom\Config\Settings;
 use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
@@ -18,6 +19,7 @@ use Atom\Security\ReplayGuard;
 use Atom\Terminal\Terminal;
 use Closure;
 use Generator;
+use InvalidArgumentException;
 use Io\Poll\Context as PollContext;
 use Io\Poll\Event as PollEvent;
 use Override;
@@ -40,6 +42,7 @@ final class AtomExchange implements AtomModuleInterface
 {
     public const string VERSION = '1.1.0';
 
+    private const int MAX_PEERS = 1024;
     public const string HEADER_CHECKSUM = 'X-Atom-Exchange-Checksum';
     public const string HEADER_NODE_ID = 'X-Atom-Node-Id';
     public const string HEADER_AUTH_TOKEN = 'X-Atom-Exchange-Token';
@@ -76,7 +79,7 @@ final class AtomExchange implements AtomModuleInterface
         ?RedisAdapterInterface $redisAdapter = null,
     ) {
         $this->options = $options;
-        $this->localNodeId = (string) ($options['nodeId'] ?? 'atom-node-local');
+        $this->localNodeId = Settings::of($options)->string('nodeId', 'atom-node-local');
 
         $authCfg = \is_array($options['authorization'] ?? null) ? $options['authorization'] : [];
         $this->strictAuthorization = (bool) ($authCfg['strict'] ?? false);
@@ -85,15 +88,38 @@ final class AtomExchange implements AtomModuleInterface
         $this->cipher = $this->buildCipherFromOptions($options);
         $this->redisAdapter = $redisAdapter;
 
-        if (\is_array($authCfg['peers'] ?? null)) {
-            foreach ($authCfg['peers'] as $peerNode => $ruleDef) {
-                if (\is_string($peerNode) && \is_array($ruleDef)) {
-                    $channels = \is_array($ruleDef['channels'] ?? null) ? \array_values($ruleDef['channels']) : ['*'];
-                    $scopes = \is_array($ruleDef['scopes'] ?? null) ? \array_values($ruleDef['scopes']) : ['*'];
-                    $pubKey = \is_string($ruleDef['publicKey'] ?? null) && $ruleDef['publicKey'] !== '' ? $ruleDef['publicKey'] : null;
-                    $this->authorizePeer($peerNode, $channels, $pubKey, $scopes);
-                }
+        $this->authorizeConfiguredPeers($authCfg['peers'] ?? []);
+    }
+
+    /**
+     * @param mixed $peers Name of a node => its rule, from "authorization.peers"
+     * @throws InvalidArgumentException When there are too many rules or one is written wrongly, so a mistake never gives access to everything
+     */
+    private function authorizeConfiguredPeers(#[SensitiveParameter] mixed $peers): void
+    {
+        if (!\is_array($peers)) {
+            throw new InvalidArgumentException('The setting "authorization.peers" of AtomExchange must be a list of nodes with their rules.');
+        }
+        if (\count($peers) > self::MAX_PEERS) {
+            throw new InvalidArgumentException('AtomExchange takes rules for at most ' . self::MAX_PEERS . ' nodes.');
+        }
+
+        foreach ($peers as $node => $rule) {
+            if (!\is_array($rule)) {
+                throw new InvalidArgumentException("The rule of the node \"{$node}\" of AtomExchange must be an array with \"channels\", \"scopes\" and \"publicKey\".");
             }
+            $lists = [];
+            foreach (['channels', 'scopes'] as $name) {
+                $list = $rule[$name] ?? ['*'];
+                $lists[$name] = \is_array($list)
+                    ? Settings::texts($list)
+                    : throw new InvalidArgumentException("The setting \"{$name}\" of the node \"{$node}\" of AtomExchange must be a list, for example ['orders'].");
+            }
+            $key = $rule['publicKey'] ?? '';
+            if (!\is_string($key)) {
+                throw new InvalidArgumentException("The setting \"publicKey\" of the node \"{$node}\" of AtomExchange must be a text.");
+            }
+            $this->authorizePeer((string) $node, $lists['channels'], $key !== '' ? $key : null, $lists['scopes']);
         }
     }
 
@@ -172,8 +198,8 @@ final class AtomExchange implements AtomModuleInterface
     /**
      * Authorizes a remote Atom node for specific channels & capability scopes, optionally pinning its Ed25519 public key.
      *
-     * @param list<string> $allowedChannels
-     * @param list<string> $scopes
+     * @param list<string> $allowedChannels An empty list gives access to no channel
+     * @param list<string> $scopes An empty list gives no scope
      */
     public function authorizePeer(
         string $nodeId,
@@ -186,18 +212,15 @@ final class AtomExchange implements AtomModuleInterface
             return $this;
         }
 
-        if (\count($this->peerRules) >= 1024 && !isset($this->peerRules[$cleanNode])) {
-            $oldest = \array_key_first($this->peerRules);
-            if (\is_string($oldest)) {
-                unset($this->peerRules[$oldest]);
-            }
+        if (\count($this->peerRules) >= self::MAX_PEERS && !isset($this->peerRules[$cleanNode])) {
+            unset($this->peerRules[\array_key_first($this->peerRules)]);
         }
 
         $this->peerRules[$cleanNode] = new ExchangePeerRule(
             nodeId: $cleanNode,
-            allowedChannels: $allowedChannels !== [] ? \array_values($allowedChannels) : ['*'],
+            allowedChannels: $allowedChannels,
             signingPublicKeyHex: $signingPublicKeyHex,
-            scopes: $scopes !== [] ? \array_values($scopes) : ['*'],
+            scopes: $scopes,
         );
 
         if ($signingPublicKeyHex !== null && \trim($signingPublicKeyHex) !== '') {
@@ -314,31 +337,33 @@ final class AtomExchange implements AtomModuleInterface
     public function boot(Atom $app): void
     {
         $cfg = $app->config->get('exchange');
-        if (!\is_array($cfg) || empty($cfg['on'])) {
+        if (empty($cfg['on'])) {
             return;
         }
 
-        $merged = \array_replace_recursive($cfg, $this->options);
-        $enc = \is_array($merged['encryption'] ?? null) ? $merged['encryption'] : [];
-        if ((string) ($enc['sharedSecret'] ?? '') !== '') {
+        $merged = Settings::of(\array_replace_recursive($cfg, $this->options))->all();
+        if (Settings::of($merged)->section('encryption')->string('sharedSecret') !== '') {
             $this->cipher = $this->buildCipherFromOptions($merged);
         }
 
         $authCfg = \is_array($merged['authorization'] ?? null) ? $merged['authorization'] : [];
         $this->strictAuthorization = (bool) ($authCfg['strict'] ?? $this->strictAuthorization);
         $this->enforceRecipientMatch = (bool) ($authCfg['enforceRecipientMatch'] ?? $this->enforceRecipientMatch);
+        // Rules given to the constructor come after these from the file, and replace the whole rule of the same node.
+        $this->authorizeConfiguredPeers(Settings::of($cfg)->section('authorization')->all()['peers'] ?? []);
+        $this->authorizeConfiguredPeers(Settings::of($this->options)->section('authorization')->all()['peers'] ?? []);
 
-        $driverBlock = \is_array($cfg['driver'] ?? null) ? $cfg['driver'] : [];
-        $driverName = (string) ($driverBlock['driver'] ?? '');
+        $driver = Settings::of($cfg)->section('driver');
+        $driverName = $driver->string('driver');
         if ($this->redisAdapter === null && $driverName === 'redis') {
-            $this->redisAdapter = new RespRedisAdapter($driverBlock);
+            $this->redisAdapter = new RespRedisAdapter($driver->all());
         } elseif ($this->redisAdapter === null && $driverName === 'memory') {
             $this->redisAdapter = new InMemoryRedisAdapter(true);
         }
 
         $endpointCfg = \is_array($cfg['endpoint'] ?? null) ? $cfg['endpoint'] : [];
         if (!empty($endpointCfg['on'])) {
-            $path = (string) ($endpointCfg['path'] ?? '/_atom/exchange');
+            $path = Settings::of($endpointCfg)->string('path', '/_atom/exchange');
             $app->router->post($path, #[PublicRoute] function (Request $req, Response $res): string {
                 $res->setHeader('Content-Type', 'application/octet-stream');
                 try {
@@ -538,7 +563,7 @@ final class AtomExchange implements AtomModuleInterface
         $wireFrame = $this->sealFrame($recipientNodeId, $channel, $payload, false, $forceCompress);
         $wireChecksum = ExchangeCipher::computeChecksum($wireFrame, 'sha256');
         $authToken = $this->createPeerAuthToken($recipientNodeId, ['exchange.send']);
-        $timeoutSec = \max(0.2, ($timeout ?? Duration::fromMilliseconds(1500))->seconds + (($timeout?->nanoseconds ?? 0) / 1_000_000_000));
+        $timeoutSec = \max(0.2, ($timeout ?? Duration::fromMilliseconds(1500))->seconds + (($timeout->nanoseconds ?? 0) / 1_000_000_000));
 
         $context = \stream_context_create([
             'http' => [
@@ -635,7 +660,8 @@ final class AtomExchange implements AtomModuleInterface
                 }
 
                 foreach ($triggered as $watcher) {
-                    $peerId = (string) $watcher->getData();
+                    $data = $watcher->getData();
+                    $peerId = \is_scalar($data) ? (string) $data : '';
                     if (!isset($states[$peerId]) || $states[$peerId]['done']) {
                         continue;
                     }
@@ -768,29 +794,29 @@ final class AtomExchange implements AtomModuleInterface
      */
     private function buildCipherFromOptions(#[SensitiveParameter] array $options): ExchangeCipher
     {
-        $encCfg = \is_array($options['encryption'] ?? null) ? $options['encryption'] : [];
-        $frameCfg = \is_array($options['framing'] ?? null) ? $options['framing'] : [];
+        $encryption = Settings::of($options)->section('encryption');
+        $framing = Settings::of($options)->section('framing');
 
-        $secret = (string) ($encCfg['sharedSecret'] ?? '');
+        $secret = $encryption->string('sharedSecret');
         if ($secret === '') {
             $secret = \bin2hex((new Randomizer(new Secure()))->getBytes(32));
         }
 
         return new ExchangeCipher(
             sharedSecret: $secret,
-            keyId: (string) ($encCfg['keyId'] ?? 'atmx-k1'),
-            encryptEnabled: (bool) ($encCfg['on'] ?? true),
-            compressEnabled: (bool) ($frameCfg['compress'] ?? true),
-            compressThresholdBytes: (int) ($frameCfg['compressThresholdBytes'] ?? 1024),
-            maxFrameBytes: (int) ($frameCfg['maxFrameBytes'] ?? 4_194_304),
-            replayWindow: Duration::fromSeconds(\clamp((int) ($encCfg['replayWindowSeconds'] ?? 30), 1, 3600)),
-            maxReplayNonces: (int) ($encCfg['maxReplayNonces'] ?? 4096),
-            compressionCodec: (string) ($frameCfg['compressionCodec'] ?? 'deflate'),
-            compressionLevel: (int) ($frameCfg['compressionLevel'] ?? 3),
-            checksumAlgo: (string) ($frameCfg['checksumAlgo'] ?? 'sha256'),
-            signingSecretKeyHex: (string) ($encCfg['signingSecretKey'] ?? ''),
-            requireSignature: (bool) ($encCfg['requireSignature'] ?? false),
-            maxExpansionRatio: (int) ($frameCfg['maxExpansionRatio'] ?? 64),
+            keyId: $encryption->string('keyId', 'atmx-k1'),
+            encryptEnabled: $encryption->bool('on', true),
+            compressEnabled: $framing->bool('compress', true),
+            compressThresholdBytes: $framing->int('compressThresholdBytes', 1024),
+            maxFrameBytes: $framing->int('maxFrameBytes', 4_194_304),
+            replayWindow: Duration::fromSeconds(\clamp($encryption->int('replayWindowSeconds', 30), 1, 3600)),
+            maxReplayNonces: $encryption->int('maxReplayNonces', 4096),
+            compressionCodec: $framing->string('compressionCodec', 'deflate'),
+            compressionLevel: $framing->int('compressionLevel', 3),
+            checksumAlgo: $framing->string('checksumAlgo', 'sha256'),
+            signingSecretKeyHex: $encryption->string('signingSecretKey'),
+            requireSignature: $encryption->bool('requireSignature'),
+            maxExpansionRatio: $framing->int('maxExpansionRatio', 64),
             replayGuard: ReplayGuard::shared('exchange-replay'),
             replayScope: $this->localNodeId,
         );

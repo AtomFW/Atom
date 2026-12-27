@@ -191,6 +191,26 @@ final class RateLimiterTest extends TestCase
         $limiter->enforceRequest($request, Response::createIsolated());
     }
 
+    public function testOnlyTheLongestUnusedAddedPoliciesAreForgotten(): void
+    {
+        $limiter = self::limiter(1000);
+        $limiter->registerPolicy('kept', 7, 60, isPermanent: true);
+        $request = Request::create(server: ['REMOTE_ADDR' => '203.0.113.9']);
+        $limitOf = static fn(string $policy): int => $limiter->checkRequest($request, $policy)->limit;
+
+        foreach (\range(1, 128) as $number) {
+            $limiter->registerPolicy("added-{$number}", $number, 60);
+        }
+        self::assertSame([1, 2, 128], [$limitOf('added-1'), $limitOf('added-2'), $limitOf('added-128')]);
+
+        $limiter->registerPolicy('added-129', 129, 60);
+        $limiter->registerPolicy('added-130', 130, 60);
+
+        self::assertSame([1, 2, 129, 130], \array_map($limitOf, ['added-1', 'added-2', 'added-129', 'added-130']));
+        self::assertSame([1000, 1000, 5], \array_map($limitOf, ['added-3', 'added-4', 'added-5']), 'Forgotten ones have the common limit.');
+        self::assertSame([7, 1000], \array_map($limitOf, ['kept', 'global']));
+    }
+
     private static function limiter(int $attempts): RateLimiter
     {
         return new RateLimiter(defaultMaxAttempts: $attempts, defaultDecay: 60, enforceInCli: true);

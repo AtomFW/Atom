@@ -50,16 +50,14 @@ final readonly class DotConfig
                 return $section;
             }
 
-            return \is_array($section)
-                ? self::traverseSegments($section, $tail, $default)
-                : $default;
+            return self::traverseSegments($section, $tail, $default);
         }
 
         // 3. Developer-friendly shorthand into `config/app.php` (e.g. 'connectionInformation.extension')
         if (Config::isLoaded('app')) {
             try {
                 $appConfig = Config::get('app', $useDefaultChoice);
-                if (\is_array($appConfig) && \array_key_exists($root, $appConfig)) {
+                if (\array_key_exists($root, $appConfig)) {
                     return self::traverseSegments($appConfig, $segments, $default);
                 }
             } catch (Throwable) {
@@ -170,10 +168,7 @@ final readonly class DotConfig
         $appSection = [];
         if (Config::isLoaded('app')) {
             try {
-                $loadedApp = Config::get('app', $useDefaultChoice);
-                if (\is_array($loadedApp)) {
-                    $appSection = $loadedApp;
-                }
+                $appSection = Config::get('app', $useDefaultChoice);
             } catch (Throwable) {
                 $appSection = [];
             }
@@ -204,7 +199,7 @@ final readonly class DotConfig
         }
 
         $loaded = require $aboutFile;
-        return \is_array($loaded) ? $loaded : [];
+        return Settings::of($loaded)->all();
     }
 
     /**

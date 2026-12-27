@@ -6,6 +6,7 @@ namespace Atom\HttpClient;
 
 use Atom\Async\Async;
 use Atom\Async\Future;
+use Atom\Config\Settings;
 use Atom\HttpClient\Engine\EngineSettings;
 use Atom\HttpClient\Engine\HttpRunner;
 use Atom\HttpClient\Exception\HttpClientException;
@@ -64,18 +65,19 @@ final readonly class HttpClient
         ?Closure $probe = null,
         ?Closure $defer = null,
     ): self {
-        $connections = \is_array($config['connections'] ?? null) ? $config['connections'] : [];
+        $connections = Settings::of($config)->section('connections');
+        $persistent = $connections->all()['persistent'] ?? 'auto';
         $settings = new EngineSettings(
-            maxConcurrent: (int) ($connections['maxConcurrent'] ?? 256),
-            maxPerHost: (int) ($connections['maxPerHost'] ?? 64),
-            maxIdleConnections: (int) ($connections['maxIdle'] ?? 128),
-            persistent: $connections['persistent'] ?? 'auto',
+            maxConcurrent: $connections->int('maxConcurrent', 256),
+            maxPerHost: $connections->int('maxPerHost', 64),
+            maxIdleConnections: $connections->int('maxIdle', 128),
+            persistent: \is_bool($persistent) ? $persistent : $connections->string('persistent', 'auto'),
         );
 
         return new self(
             new HttpRunner($async ?? new Async(), $settings, $cache, $probe),
             HttpOptions::fromConfig($config),
-            \is_array($config['webhooks'] ?? null) ? $config['webhooks'] : [],
+            Settings::of($config)->section('webhooks')->all(),
             $defer,
         );
     }
@@ -233,7 +235,14 @@ final readonly class HttpClient
         }
 
         // Results come in the order of completion; give them back in the order of the requests.
-        return new HttpResults(\array_replace(\array_intersect_key($order, $results), $results));
+        $sorted = [];
+        foreach (\array_keys($order) as $key) {
+            if (isset($results[$key])) {
+                $sorted[$key] = $results[$key];
+            }
+        }
+
+        return new HttpResults($sorted);
     }
 
     /**
@@ -296,7 +305,9 @@ final readonly class HttpClient
                         $done->enqueue([$key, $settled->getError() ?? $settled->await(), $id]);
                         $waiter = $state['waiter'];
                         $state['waiter'] = null;
-                        $waiter?->resolve(true);
+                        if ($waiter instanceof Future) {
+                            $waiter->resolve(true);
+                        }
                     });
                     $source->next();
                 }
@@ -306,8 +317,9 @@ final readonly class HttpClient
                 }
 
                 if ($done->isEmpty()) {
-                    $state['waiter'] = $engine->createFuture();
-                    $state['waiter']->await();
+                    $arrival = $engine->createFuture();
+                    $state['waiter'] = $arrival;
+                    $arrival->await();
                 }
 
                 while (!$done->isEmpty()) {
@@ -399,6 +411,7 @@ final readonly class HttpClient
         $prepared = \is_string($request) ? $this->request('GET', $request) : $request;
         $pause = \max(0.01, HttpOptions::seconds($interval));
         $engine = $this->runner->engine();
+        /** @var Future<HttpResponse> $result */
         $result = $engine->createFuture();
 
         /** @var \ArrayObject<string, mixed> $state */
@@ -408,9 +421,10 @@ final readonly class HttpClient
             $result->reject(new TimeoutException("The awaited condition of {$prepared->safeUrl()} was not met in time."));
         });
 
-        $state['ask'] = function () use ($prepared, $until, $pause, $engine, $result, $state): void {
-            $state['request'] = $this->launch($prepared);
-            $state['request']->onSettle(static function (Future $settled) use ($until, $pause, $engine, $result, $state): void {
+        $ask = function () use ($prepared, $until, $pause, $engine, $result, $state): void {
+            $asked = $this->launch($prepared);
+            $state['request'] = $asked;
+            $asked->onSettle(static function (Future $settled) use ($until, $pause, $engine, $result, $state): void {
                 if ($result->isSettled()) {
                     return;
                 }
@@ -424,21 +438,28 @@ final readonly class HttpClient
                     $result->reject($e);
                     return;
                 }
-                $wait = \max($pause, $response->retryAfter() ?? 0.0);
-                $state['timer'] = $engine->delay($wait, $state['ask']);
+                $askAgain = $state['ask'];
+                if ($askAgain instanceof Closure) {
+                    $state['timer'] = $engine->delay(\max($pause, $response->retryAfter() ?? 0.0), static function () use ($askAgain): void {
+                        $askAgain();
+                    });
+                }
             });
         };
+        $state['ask'] = $ask;
 
         $result->onSettle(static function () use ($engine, $deadline, $state): void {
             $engine->cancelDelay($deadline);
-            if ($state['timer'] !== null) {
+            if (\is_int($state['timer'])) {
                 $engine->cancelDelay($state['timer']);
             }
             $state['ask'] = null;
-            $state['request']?->cancel('The awaited condition is settled.');
+            if ($state['request'] instanceof Future) {
+                $state['request']->cancel('The awaited condition is settled.');
+            }
         });
 
-        ($state['ask'])();
+        $ask();
         $engine->kick();
 
         return $result;
@@ -459,7 +480,7 @@ final readonly class HttpClient
      */
     public function streamAsync(string $method, string $url, #[SensitiveParameter] mixed $data = null): Future
     {
-        $future = $this->runner->send($this->request($method, $url, $data), stream: true);
+        $future = $this->runner->open($this->request($method, $url, $data));
         $this->runner->engine()->kick();
 
         return $future;
@@ -925,7 +946,7 @@ final readonly class HttpClient
             throw new HttpClientException("There is no webhook source '{$source}' in config/http.php.");
         }
 
-        return WebhookReceiver::fromConfig($source, $config, $this->runner->cache, $this->defer, SharedCounter::inRuntime('webhooks'));
+        return WebhookReceiver::fromConfig($source, Settings::of($config)->all(), $this->runner->cache, $this->defer, SharedCounter::inRuntime('webhooks'));
     }
 
     /**
@@ -966,7 +987,7 @@ final readonly class HttpClient
      */
     public function fake(array|callable $responses = ['*' => 200]): FakeHttp
     {
-        $fake = new FakeHttp(\is_array($responses) ? $responses : $responses(...));
+        $fake = new FakeHttp(\is_callable($responses) ? $responses(...) : $responses);
         $this->runner->useFake($fake);
 
         return $fake;
@@ -982,13 +1003,13 @@ final readonly class HttpClient
      */
     public function diagnostics(): array
     {
-        $version = \curl_version();
-        $features = $version['features'];
+        $version = Settings::of(\curl_version());
+        $features = $version->int('features');
 
         return [
             ...$this->runner->engine()->stats(),
-            'curl' => $version['version'],
-            'tls' => $version['ssl_version'],
+            'curl' => $version->string('version'),
+            'tls' => $version->string('ssl_version'),
             'http2' => ($features & \CURL_VERSION_HTTP2) !== 0,
             'http3' => ($features & \CURL_VERSION_HTTP3) !== 0,
             'faked' => $this->runner->fake !== null,

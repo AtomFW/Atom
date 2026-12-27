@@ -152,8 +152,8 @@ final class TypeCaster
                         $max = $castInstance->max;
                     } else {
                         $args = $attr->getArguments();
-                        $castFromDb = isset($args[0]) ? (string) $args[0] : null;
-                        $castToDb = array_key_exists(1, $args) && $args[1] !== null ? (string) $args[1] : $castFromDb;
+                        $castFromDb = isset($args[0]) ? self::toText($args[0]) : null;
+                        $castToDb = array_key_exists(1, $args) && $args[1] !== null ? self::toText($args[1]) : $castFromDb;
                         $castForm = $castFromDb;
                     }
                 } elseif ($attrName === \SensitiveParameter::class) {
@@ -184,7 +184,7 @@ final class TypeCaster
      * Safely populates a model/DTO from form/query/JSON data with automatic type coercion.
      *
      * @param array<int|string, mixed> $input
-     * @param array<string, string|array<int, string>> $explicitTypes
+     * @param array<array-key, mixed> $explicitTypes A type, or a list with the types for reading and writing
      */
     public static function populateFromForm(object $target, array $input, array $explicitTypes = []): void
     {
@@ -297,7 +297,7 @@ final class TypeCaster
         $bound = [];
 
         foreach ($propertiesMap as $propName => $columnSpec) {
-            $key = is_int($propName) ? (string) $columnSpec : $propName;
+            $key = is_int($propName) ? self::toText($columnSpec) : $propName;
             $outKey = !is_int($propName) && is_string($columnSpec)
                 ? $columnSpec
                 : ($snakeCaseKeys ? strtolower(\preg_replace('/(?<!^)[A-Z]/', '_$0', $key) ?? $key) : $key);
@@ -367,7 +367,7 @@ final class TypeCaster
             'int_list', 'csv_int' => self::toIntList($value),
             'float_list', 'csv_float' => self::toFloatList($value),
             'base64' => is_string($value) ? (\base64_decode($value, true) !== false ? \base64_decode($value, true) : $value) : '',
-            'hex' => is_string($value) && \ctype_xdigit($value) && (strlen($value) % 2 === 0) ? (hex2bin($value) ?: $value) : (string) $value,
+            'hex' => is_string($value) && \ctype_xdigit($value) && (strlen($value) % 2 === 0) ? (hex2bin($value) ?: $value) : (is_scalar($value) || $value instanceof \Stringable ? (string) $value : ''),
             'money', 'cents' => self::toFloat($value, $allowsNull),
             'percent', 'percentage' => ($pct = self::toFloat($value, $allowsNull)) !== null ? clamp($pct, 0.0, 100.0) : null,
             'point', 'location', 'gps' => self::toPoint($value),
@@ -409,22 +409,22 @@ final class TypeCaster
 
         if (str_starts_with($type, 'sql_')) {
             return match ($type) {
-                'sql_bin_to_uuid' => is_string($value) && strlen($value) === 16 ? self::binaryToUuid($value) : (string) $value,
+                'sql_bin_to_uuid' => is_string($value) && strlen($value) === 16 ? self::binaryToUuid($value) : self::toText($value),
                 'sql_bin_to_uuid_swap' => is_string($value) && strlen($value) === 16
                     ? Uuid::fromMysqlBinary($value, true)->toRfc9562()
-                    : (string) $value,
+                    : self::toText($value),
                 default => $value,
             };
         }
 
         return match ($type) {
-            'int', 'integer' => (int) $value,
-            'float', 'double' => (float) $value,
+            'int', 'integer' => self::scalarToInt($value),
+            'float', 'double' => self::scalarToFloat($value),
             'bool', 'boolean', 'bool_str' => self::toBool($value, false),
-            'string' => (string) $value,
-            'trimmed' => trim((string) $value),
-            'lower' => \mb_strtolower(trim((string) $value)),
-            'upper' => \mb_strtoupper(trim((string) $value)),
+            'string' => self::toText($value),
+            'trimmed' => trim(self::toText($value)),
+            'lower' => \mb_strtolower(trim(self::toText($value))),
+            'upper' => \mb_strtoupper(trim(self::toText($value))),
             'email' => self::normalizeEmail($value),
             'slug' => self::toSlug($value),
             'phone' => self::normalizePhone($value),
@@ -442,18 +442,18 @@ final class TypeCaster
             'set' => \array_values(\array_unique(self::toCsvList($value))),
             'int_list', 'csv_int' => self::toIntList($value),
             'float_list', 'csv_float' => self::toFloatList($value),
-            'decimal' => number_format((float) $value, (int) $parameter, '.', ''),
-            'money', 'cents' => \round(((float) $value) / 100.0, 2),
-            'money_decimal' => number_format(((float) $value) / 100.0, 2, '.', ''),
-            'percent', 'percentage' => clamp((float) $value, 0.0, 100.0),
-            'base64' => is_string($value) ? (\base64_decode($value, true) !== false ? \base64_decode($value, true) : $value) : (string) $value,
-            'hex' => is_string($value) && \ctype_xdigit($value) && (strlen($value) % 2 === 0) ? (hex2bin($value) ?: $value) : (string) $value,
+            'decimal' => number_format(self::scalarToFloat($value), (int) $parameter, '.', ''),
+            'money', 'cents' => \round((self::scalarToFloat($value)) / 100.0, 2),
+            'money_decimal' => number_format((self::scalarToFloat($value)) / 100.0, 2, '.', ''),
+            'percent', 'percentage' => clamp(self::scalarToFloat($value), 0.0, 100.0),
+            'base64' => is_string($value) ? (\base64_decode($value, true) !== false ? \base64_decode($value, true) : $value) : self::toText($value),
+            'hex' => is_string($value) && \ctype_xdigit($value) && (strlen($value) % 2 === 0) ? (hex2bin($value) ?: $value) : self::toText($value),
             'binary', 'ip', 'ip_bin' => is_string($value) && (strlen($value) === 4 || strlen($value) === 16)
                 ? (inet_ntop($value) ?: $value)
-                : (string) $value,
+                : self::toText($value),
             'ipv4', 'ipv4_int' => is_int($value) || (is_string($value) && \ctype_digit($value))
                 ? (\long2ip((int) $value) ?: (string) $value)
-                : (string) $value,
+                : self::toText($value),
             'uri', \Uri\Rfc3986\Uri::class => self::toRfc3986Uri($value, false),
             'url', \Uri\WhatWg\Url::class => self::toWhatWgUrl($value, false),
             'datetime' => self::formatAtomDateTime($value, 'datetime'),
@@ -469,9 +469,9 @@ final class TypeCaster
                 ? Uuid::fromMysqlBinary($value, true)->toRfc9562()
                 : (is_string($value) ? self::binaryToUuid($value) : $value),
             'ulid' => is_string($value) ? (strlen($value) === 16 ? Ulid::fromBinary($value)->toBase32() : $value) : $value,
-            'ulid_bin', 'bin_ulid' => is_string($value) && strlen($value) === 16 ? Ulid::fromBinary($value)->toBase32() : (string) $value,
-            Uuid::class => $value instanceof Uuid ? $value : new Uuid(self::binaryToUuid((string) $value)),
-            Ulid::class => $value instanceof Ulid ? $value : (is_string($value) && strlen($value) === 16 ? Ulid::fromBinary($value) : new Ulid((string) $value)),
+            'ulid_bin', 'bin_ulid' => is_string($value) && strlen($value) === 16 ? Ulid::fromBinary($value)->toBase32() : self::toText($value),
+            Uuid::class => $value instanceof Uuid ? $value : new Uuid(self::binaryToUuid(self::toText($value))),
+            Ulid::class => $value instanceof Ulid ? $value : (is_string($value) && strlen($value) === 16 ? Ulid::fromBinary($value) : new Ulid(self::toText($value))),
             Duration::class, 'duration' => self::toDuration($value),
             SortDirection::class, 'sort_direction' => self::toSortDirection($value),
             default => self::castCustomFromDatabase($value, $phpType ?? $type),
@@ -536,14 +536,14 @@ final class TypeCaster
         }
 
         return match ($type) {
-            'int', 'integer' => (int) $value,
-            'float', 'double' => (float) $value,
+            'int', 'integer' => self::scalarToInt($value),
+            'float', 'double' => self::scalarToFloat($value),
             'bool', 'boolean' => $value ? 1 : 0,
             'bool_str' => self::toBool($value, false) ? 'true' : 'false',
-            'string' => (string) $value,
-            'trimmed' => trim((string) $value),
-            'lower' => \mb_strtolower(trim((string) $value)),
-            'upper' => \mb_strtoupper(trim((string) $value)),
+            'string' => self::toText($value),
+            'trimmed' => trim(self::toText($value)),
+            'lower' => \mb_strtolower(trim(self::toText($value))),
+            'upper' => \mb_strtoupper(trim(self::toText($value))),
             'email' => self::normalizeEmail($value),
             'slug' => self::toSlug($value),
             'phone' => self::normalizePhone($value),
@@ -552,12 +552,12 @@ final class TypeCaster
             'semver' => self::normalizeSemVer($value),
             'uri', \Uri\Rfc3986\Uri::class, 'url', \Uri\WhatWg\Url::class => is_object($value) && method_exists($value, 'toString')
                 ? $value->toString()
-                : trim((string) $value),
+                : trim(self::toText($value)),
             'time' => self::formatSqlTime($value),
             'datetime', 'date', 'datetime_immutable', DateTimeImmutable::class => self::formatSqlDateTime($value),
             'date_immutable' => $value instanceof DateTimeInterface
                 ? $value->format('Y-m-d')
-                : (($dt = self::toDateTimeImmutable($value, true)) !== null ? $dt->format('Y-m-d') : (string) $value),
+                : (($dt = self::toDateTimeImmutable($value, true)) !== null ? $dt->format('Y-m-d') : self::toText($value)),
             'timestamp', 'unix_time' => $value instanceof DateTimeInterface
                 ? $value->getTimestamp()
                 : (is_numeric($value) ? (int) $value : (($dt = self::toDateTimeImmutable($value, true)) !== null ? $dt->getTimestamp() : 0)),
@@ -569,17 +569,17 @@ final class TypeCaster
             'set' => \implode(',', \array_values(\array_unique(self::toCsvList($value)))),
             'int_list', 'csv_int' => \implode(',', \array_map(strval(...), self::toIntList($value))),
             'float_list', 'csv_float' => \implode(',', \array_map(strval(...), self::toFloatList($value))),
-            'money', 'cents', 'money_decimal' => (int) \round(((float) $value) * 100.0),
-            'percent', 'percentage' => clamp((float) $value, 0.0, 100.0),
-            'base64' => \base64_encode((string) $value),
-            'hex' => bin2hex((string) $value),
+            'money', 'cents', 'money_decimal' => (int) \round((self::scalarToFloat($value)) * 100.0),
+            'percent', 'percentage' => clamp(self::scalarToFloat($value), 0.0, 100.0),
+            'base64' => \base64_encode(self::toText($value)),
+            'hex' => bin2hex(self::toText($value)),
             'binary', 'ip_bin' => is_string($value) && filter_var($value, \FILTER_VALIDATE_IP) !== false
                 ? (inet_pton($value) ?: $value)
                 : $value,
             'ip' => self::normalizeIp($value),
             'ipv4', 'ipv4_int' => is_string($value) && filter_var($value, \FILTER_VALIDATE_IP, \FILTER_FLAG_IPV4) !== false
                 ? (int) \ip2long($value)
-                : (int) $value,
+                : self::scalarToInt($value),
             'point', 'location', 'gps' => self::toPoint($value)->toSql(),
             'raw_point', 'raw_location', 'raw_gps' => (object) $value,
             'uuid' => is_string($value) ? str_replace('-', '', pack('H8a/H4b/H4c/H4d/H12e', $value)) : $value,
@@ -709,10 +709,10 @@ final class TypeCaster
 
         if (is_array($spec) && $spec !== []) {
             if ($forWrite && array_key_exists(1, $spec)) {
-                return $spec[1] !== null ? (string) $spec[1] : null;
+                return $spec[1] !== null ? self::toText($spec[1]) : null;
             }
             $first = $spec[0] ?? null;
-            return $first !== null ? (string) $first : null;
+            return $first !== null ? self::toText($first) : null;
         }
 
         return null;
@@ -755,13 +755,8 @@ final class TypeCaster
 
     private static function unpackUuid(string $value): string
     {
-        if (strlen($value) === 16) {
-            $parts = unpack('H8a/H4b/H4c/H4d/H12e', $value);
-            return is_array($parts) ? vsprintf('%s-%s-%s-%s-%s', $parts) : $value;
-        }
-
         $parts = unpack('H8a/H4b/H4c/H4d/H12e', $value);
-        return is_array($parts) ? vsprintf('%s-%s-%s-%s-%s', $parts) : $value;
+        return is_array($parts) ? vsprintf('%s-%s-%s-%s-%s', \array_map(self::toText(...), $parts)) : $value;
     }
 
     /**
@@ -1088,6 +1083,32 @@ final class TypeCaster
         return is_array($decoded) ? $decoded : [];
     }
 
+    /**
+     * Text of a value that has one. A list or another object would be stored as a word such as "Array", so it is refused.
+     */
+    private static function toText(mixed $value): string
+    {
+        return $value === null || is_scalar($value) || $value instanceof \Stringable
+            ? (string) $value
+            : throw new \InvalidArgumentException('A value of the type ' . \get_debug_type($value) . ' cannot be converted to a text.');
+    }
+
+    /**
+     * Number at the beginning of a value, like PHP converts it; 0 for a list and an object.
+     */
+    private static function scalarToInt(mixed $value): int
+    {
+        return is_scalar($value) ? (int) $value : 0;
+    }
+
+    /**
+     * Number at the beginning of a value, like PHP converts it; 0 for a list and an object.
+     */
+    private static function scalarToFloat(mixed $value): float
+    {
+        return is_scalar($value) ? (float) $value : 0.0;
+    }
+
     private static function toInt(mixed $value, bool $allowsNull): ?int
     {
         if (is_int($value)) {
@@ -1189,8 +1210,8 @@ final class TypeCaster
         }
 
         if (is_array($value)) {
-            $lat = (float) ($value['latitude'] ?? $value['lat'] ?? $value[0] ?? 0.0);
-            $lng = (float) ($value['longitude'] ?? $value['lng'] ?? $value['lon'] ?? $value[1] ?? 0.0);
+            $lat = self::scalarToFloat($value['latitude'] ?? $value['lat'] ?? $value[0] ?? 0.0);
+            $lng = self::scalarToFloat($value['longitude'] ?? $value['lng'] ?? $value['lon'] ?? $value[1] ?? 0.0);
             return new Point($lat, $lng);
         }
 
@@ -1253,18 +1274,20 @@ final class TypeCaster
     private static function formatAtomDateTime(mixed $value, string $mode): mixed
     {
         if (!isset(Atom::$app->datetime)) {
-            return (string) $value;
+            return self::toText($value);
         }
 
         // A time or a date alone does not point to a moment, so there is nothing to move to another time zone.
         if (\is_string($value) && $mode === 'time' && self::isTimeOfDay($value)) {
-            return \DateTimeImmutable::createFromFormat('!H:i:s', \substr($value . ':00', 0, 8))
-                ->format(\defined('ATOM_TIME') ? (string) \ATOM_TIME : 'H:i:s');
+            $time = \DateTimeImmutable::createFromFormat('!H:i:s', \substr($value . ':00', 0, 8));
+
+            return $time === false ? $value : $time->format(self::dateSetting('ATOM_TIME', 'H:i:s'));
         }
         if (\is_string($value) && $mode === 'date' && \preg_match('/^\d{4}-\d{2}-\d{2}$/D', $value) === 1) {
-            return Atom::$app->datetime::parse($value)
-                ->locale(\defined('ATOM_LOCALE') ? (string) \ATOM_LOCALE : 'en')
-                ->format(\defined('ATOM_DATE') ? (string) \ATOM_DATE : 'Y-m-d');
+            $date = Atom::$app->datetime::parse($value);
+            $date->locale(self::dateSetting('ATOM_LOCALE', 'en'));
+
+            return $date->format(self::dateSetting('ATOM_DATE', 'Y-m-d'));
         }
         // MySQL also keeps lengths of time in such a column: negative or longer than a day.
         if (\is_string($value) && $mode === 'time' && \preg_match('/^-?\d{1,3}:\d{2}(:\d{2})?/', $value) === 1) {
@@ -1272,15 +1295,35 @@ final class TypeCaster
         }
 
         return match ($mode) {
-            'datetime' => Atom::$app->datetime->atom($value),
-            'date' => Atom::$app->datetime->atomDate($value),
-            'time' => Atom::$app->datetime->atomTime($value),
+            'datetime' => Atom::$app->datetime->atom(self::moment($value)),
+            'date' => Atom::$app->datetime->atomDate(self::moment($value)),
+            'time' => Atom::$app->datetime->atomTime(self::moment($value)),
             'rawdatetime' => Atom::$app->datetime->parseFromLocale(
-                (string) $value,
-                \defined('ATOM_LOCALE') ? \ATOM_LOCALE : (\defined('ATOM_LOCAE') ? \ATOM_LOCAE : 'en'),
-                \defined('ATOM_TIMEZONE') ? \ATOM_TIMEZONE : 'UTC',
+                self::toText($value),
+                self::dateSetting('ATOM_LOCALE', self::dateSetting('ATOM_LOCAE', 'en')),
+                self::dateSetting('ATOM_TIMEZONE', 'UTC'),
             ),
-            default => (string) $value,
+            default => self::toText($value),
+        };
+    }
+
+    /**
+     * Constant made by `DateTime::setGlobalDefine()`.
+     */
+    private static function dateSetting(string $constant, string $default): string
+    {
+        return \defined($constant) ? self::toText(\constant($constant)) : $default;
+    }
+
+    /**
+     * Yes and no are refused, because an empty text means the present moment.
+     */
+    private static function moment(mixed $value): DateTimeInterface|string|int|float|null
+    {
+        return match (true) {
+            $value === null, is_string($value), is_int($value), is_float($value), $value instanceof DateTimeInterface => $value,
+            $value instanceof \Stringable => (string) $value,
+            default => throw new \InvalidArgumentException('A value of the type ' . \get_debug_type($value) . ' is not a date.'),
         };
     }
 
@@ -1307,10 +1350,10 @@ final class TypeCaster
         }
 
         if (isset(Atom::$app->datetime)) {
-            return (string) Atom::$app->datetime->toSQL($value);
+            return Atom::$app->datetime->toSQL(self::moment($value));
         }
 
-        return (string) $value;
+        return self::toText($value);
     }
 
     private static function castCustomFromForm(mixed $value, ?string $className, bool $allowsNull): mixed
@@ -1424,8 +1467,8 @@ final class TypeCaster
 
         if ($isBuiltin) {
             return match ($phpType) {
-                'int' => is_int($value) ? $value : (int) $value,
-                'float' => is_float($value) ? $value : (float) $value,
+                'int' => is_int($value) ? $value : self::scalarToInt($value),
+                'float' => is_float($value) ? $value : self::scalarToFloat($value),
                 'bool' => is_bool($value) ? $value : self::toBool($value, false),
                 'string' => is_string($value) ? $value : (is_scalar($value) || $value instanceof \Stringable ? (string) $value : ''),
                 'array' => is_array($value) ? $value : (array) $value,

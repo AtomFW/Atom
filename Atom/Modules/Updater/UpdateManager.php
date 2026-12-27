@@ -6,6 +6,7 @@ namespace Atom\Modules\Updater;
 
 use Atom\Atom;
 use Atom\Config\Config;
+use Atom\Config\Settings;
 use Atom\DataBase\Database;
 use Atom\DataBase\Migrations;
 use Atom\DataBase\Schema\Collation;
@@ -28,6 +29,7 @@ use RecursiveIteratorIterator;
 use RuntimeException;
 use SensitiveParameter;
 use SortDirection;
+use SplFileInfo;
 use Throwable;
 use Time\Duration;
 
@@ -77,52 +79,54 @@ final class UpdateManager
         $realRoot = \realpath($projectRoot);
         $this->projectRoot = $realRoot !== false ? $realRoot : \rtrim($projectRoot, '/\\');
         $this->safeTablePrefix = Database::sanitizePrefix($tablePrefix);
-        $this->enabled = (bool) ($config['on'] ?? true);
+        $settings = Settings::of($config);
+        $this->enabled = $settings->bool('on', true);
 
-        $driverCfg = \is_array($config['driver'] ?? null) ? $config['driver'] : [];
-        if ($driverCfg === [] && isset($config['default'], $config['choices']) && \is_array($config['choices'])) {
-            $defKey = (string) $config['default'];
-            if (isset($config['choices'][$defKey]) && \is_array($config['choices'][$defKey])) {
-                $driverCfg = $config['choices'][$defKey];
-                $config['driver'] = $driverCfg;
+        $driver = $settings->section('driver');
+        if ($driver->all() === [] && isset($config['default'])) {
+            $chosen = $settings->section('choices')->all()[$settings->string('default')] ?? null;
+            if (\is_array($chosen)) {
+                $driver = Settings::of($chosen);
+                $config['driver'] = $chosen;
             }
         }
 
         $defaultCheckpointDir = $this->projectRoot . \DIRECTORY_SEPARATOR . 'runtime' . \DIRECTORY_SEPARATOR . 'backups' . \DIRECTORY_SEPARATOR . 'checkpoints';
         $defaultTempDir = $this->projectRoot . \DIRECTORY_SEPARATOR . 'runtime' . \DIRECTORY_SEPARATOR . 'temp' . \DIRECTORY_SEPARATOR . 'updater';
 
-        $this->checkpointDir = \rtrim((string) ($driverCfg['checkpointPath'] ?? $defaultCheckpointDir), '/\\');
-        $this->tempDir = \rtrim((string) ($driverCfg['tempPath'] ?? $defaultTempDir), '/\\');
+        $this->checkpointDir = \rtrim($driver->string('checkpointPath', $defaultCheckpointDir), '/\\');
+        $this->tempDir = \rtrim($driver->string('tempPath', $defaultTempDir), '/\\');
 
-        $migCfg = \is_array($config['migrations'] ?? null) ? $config['migrations'] : [];
-        $this->includeCoreDefault = (bool) ($migCfg['includeCore'] ?? true);
-        $this->includeModulesDefault = (bool) ($migCfg['includeModules'] ?? true);
-        $this->includeAppDefault = (bool) ($migCfg['includeApp'] ?? true);
-        $this->onlyEnabledModules = (bool) ($migCfg['onlyEnabledModules'] ?? false);
-        $this->autoBackupBeforeUpgrade = (bool) ($migCfg['autoBackupBeforeUpgrade'] ?? true);
-        $this->autoRollbackOnFailure = (bool) ($migCfg['autoRollbackOnFailure'] ?? true);
-        $this->clearCacheAfterUpdate = (bool) ($migCfg['clearCacheAfterUpdate'] ?? true);
-        $this->mirrorCheckpointsDb = (bool) ($migCfg['mirrorCheckpointsInDatabase'] ?? true);
+        $migrations = $settings->section('migrations');
+        $this->includeCoreDefault = $migrations->bool('includeCore', true);
+        $this->includeModulesDefault = $migrations->bool('includeModules', true);
+        $this->includeAppDefault = $migrations->bool('includeApp', true);
+        $this->onlyEnabledModules = $migrations->bool('onlyEnabledModules');
+        $this->autoBackupBeforeUpgrade = $migrations->bool('autoBackupBeforeUpgrade', true);
+        $this->autoRollbackOnFailure = $migrations->bool('autoRollbackOnFailure', true);
+        $this->clearCacheAfterUpdate = $migrations->bool('clearCacheAfterUpdate', true);
+        $this->mirrorCheckpointsDb = $migrations->bool('mirrorCheckpointsInDatabase', true);
 
-        $backupCfg = \is_array($config['backup'] ?? null) ? $config['backup'] : [];
-        $encCfg = \is_array($backupCfg['encryption'] ?? null) ? $backupCfg['encryption'] : [];
+        $encryption = $settings->section('backup')->section('encryption');
         $this->archiveCrypto = new UpdaterCrypto(
-            secretKey: (string) ($encCfg['secretKey'] ?? ''),
-            keyId: (string) ($encCfg['keyId'] ?? 'atom-upd-k1'),
+            secretKey: $encryption->string('secretKey'),
+            keyId: $encryption->string('keyId', 'atom-upd-k1'),
         );
 
-        $epCfg = \is_array($config['endpoint'] ?? null) ? $config['endpoint'] : [];
-        $this->endpointEnabled = (bool) ($epCfg['on'] ?? false);
-        $this->endpointPath = '/' . \ltrim(\trim((string) ($epCfg['path'] ?? '/_atom/updater')), '/');
-        $epSecret = (string) ($epCfg['secretKey'] ?? ($encCfg['secretKey'] ?? ''));
-        $epKeyId = (string) ($epCfg['keyId'] ?? ($encCfg['keyId'] ?? 'atom-upd-k1'));
-        $replaySec = \clamp((int) ($epCfg['replayWindowSeconds'] ?? 60), 5, 3600);
+        $endpoint = $settings->section('endpoint');
+        $this->endpointEnabled = $endpoint->bool('on');
+        $this->endpointPath = '/' . \ltrim(\trim($endpoint->string('path', '/_atom/updater')), '/');
+        $epSecret = $endpoint->string('secretKey', $encryption->string('secretKey'));
+        $epKeyId = $endpoint->string('keyId', $encryption->string('keyId', 'atom-upd-k1'));
+        $replaySec = \clamp($endpoint->int('replayWindowSeconds', 60), 5, 3600);
+
+        $addresses = $endpoint->all()['allowedIps'] ?? null;
 
         $this->endpointCrypto = new UpdaterCrypto(
             secretKey: $epSecret,
             keyId: $epKeyId,
             replayWindow: Duration::fromSeconds($replaySec),
-            allowedIps: (string) ($epCfg['allowedIps'] ?? ''),
+            allowedIps: \is_array($addresses) ? Settings::texts($addresses) : $endpoint->string('allowedIps'),
             replayGuard: ReplayGuard::shared('updater-replay'),
         );
 
@@ -159,42 +163,36 @@ final class UpdateManager
         }
 
         if (Config::isLoaded('updater')) {
-            $raw = Config::get('updater');
-            $updaterConfig = \is_array($raw) ? $raw : [];
+            $updaterConfig = Config::get('updater');
         } else {
             $updaterFile = $normRoot . \DIRECTORY_SEPARATOR . 'config' . \DIRECTORY_SEPARATOR . 'updater.php';
             if (\is_file($updaterFile)) {
-                $loaded = require $updaterFile;
-                $updaterConfig = \is_array($loaded) ? $loaded : [];
+                $updaterConfig = Settings::of(require $updaterFile)->all();
             }
         }
 
         if ($resolvedPdo === null) {
             if (Config::isLoaded('app') && Config::isLoaded('database')) {
-                $appCfg = Config::get('app');
-                $dbCfg = Config::get('database');
-                $appArr = \is_array($appCfg) ? $appCfg : [];
-                $dbArr = \is_array($dbCfg) ? $dbCfg : [];
+                $appArr = Config::get('app');
+                $dbArr = Config::get('database');
 
                 $noDb = Atom::resolveMicroserviceMode($appArr)
                     || Atom::resolveFlag($appArr['noDB'] ?? false)
                     || Atom::resolveFlag($dbArr['noDB'] ?? false);
 
                 if (!$noDb && isset($dbArr['driver']) && \is_array($dbArr['driver'])) {
-                    $prefix = $tablePrefix ?? (string) ($dbArr['driver']['prefix'] ?? '');
+                    $connection = Settings::of($dbArr['driver']);
+                    $prefix = $tablePrefix ?? $connection->string('prefix');
                     $dt = new DateTime();
                     $dbClass = Database::resolveWrapperClass($dbArr);
-                    $db = new $dbClass($dt, $dbArr['driver']);
+                    $db = new $dbClass($dt, $connection->all());
                     $resolvedPdo = $db;
                 }
             } else {
                 $noDb = true;
             }
         } elseif ($tablePrefix === null && Config::isLoaded('database')) {
-            $dbCfg = Config::get('database');
-            if (\is_array($dbCfg) && \is_array($dbCfg['driver'] ?? null)) {
-                $prefix = (string) ($dbCfg['driver']['prefix'] ?? '');
-            }
+            $prefix = Settings::of(Config::get('database'))->section('driver')->string('prefix');
         }
 
         return new self(
@@ -839,7 +837,11 @@ final class UpdateManager
                     }
                     $decoded = \json_decode($raw, true);
                     if (\is_array($decoded) && isset($decoded['updateId'])) {
-                        $cp = UpdateCheckpoint::fromArray($decoded);
+                        try {
+                            $cp = UpdateCheckpoint::fromArray($decoded);
+                        } catch (InvalidArgumentException) {
+                            continue;
+                        }
                         $byId[$cp->updateId] = $cp;
                     }
                 }
@@ -934,38 +936,36 @@ final class UpdateManager
             $payload = \is_array($decoded) ? $decoded : [];
         }
 
-        $action = \strtolower(\trim((string) ($payload['action'] ?? 'status')));
+        $action = \strtolower(\trim(self::textOf($payload, 'action') ?? 'status'));
 
         return match ($action) {
             'status' => $this->status(),
             'upgrade', 'update:run', 'update:upgrade' => $this->upgrade(
-                targetVersion: isset($payload['targetVersion']) ? (string) $payload['targetVersion'] : null,
-                updateId: isset($payload['updateId']) ? (string) $payload['updateId'] : null,
+                targetVersion: self::textOf($payload, 'targetVersion'),
+                updateId: self::textOf($payload, 'updateId'),
                 createBackup: isset($payload['createBackup']) ? (bool) $payload['createBackup'] : null,
-                backupProfile: isset($payload['backupProfile']) ? (string) $payload['backupProfile'] : null,
+                backupProfile: self::textOf($payload, 'backupProfile'),
                 includeDatabaseDump: isset($payload['includeDatabaseDump']) ? (bool) $payload['includeDatabaseDump'] : null,
                 encryptBackup: isset($payload['encryptBackup']) ? (bool) $payload['encryptBackup'] : null,
                 includeCore: isset($payload['includeCore']) ? (bool) $payload['includeCore'] : null,
                 includeModules: isset($payload['includeModules']) ? (bool) $payload['includeModules'] : null,
                 includeApp: isset($payload['includeApp']) ? (bool) $payload['includeApp'] : null,
-                moduleFilter: isset($payload['module']) ? (string) $payload['module'] : null,
+                moduleFilter: self::textOf($payload, 'module'),
                 throwOnError: false,
             )->toArray(),
             'downgrade', 'rollback', 'update:downgrade', 'update:rollback' => $this->downgrade(
-                updateId: isset($payload['updateId']) ? (string) $payload['updateId'] : null,
-                steps: isset($payload['steps']) ? (int) $payload['steps'] : null,
+                updateId: self::textOf($payload, 'updateId'),
+                steps: self::numberOf($payload, 'steps'),
                 restoreFilesFromBackup: (bool) ($payload['restoreFiles'] ?? false),
                 restoreDatabaseDump: (bool) ($payload['restoreDatabase'] ?? false),
-                moduleFilter: isset($payload['module']) ? (string) $payload['module'] : null,
+                moduleFilter: self::textOf($payload, 'module'),
             )->toArray(),
             'backup:create', 'backup' => $this->createBackup(
-                profile: isset($payload['profile']) ? (string) $payload['profile'] : null,
-                extraPaths: \is_array($payload['extraPaths'] ?? null)
-                    ? \array_values(\array_map(\strval(...), $payload['extraPaths']))
-                    : [],
+                profile: self::textOf($payload, 'profile'),
+                extraPaths: self::pathsOf($payload, 'extraPaths'),
                 includeDatabaseDump: isset($payload['includeDatabaseDump']) ? (bool) $payload['includeDatabaseDump'] : null,
                 encrypt: isset($payload['encrypt']) ? (bool) $payload['encrypt'] : null,
-                label: (string) ($payload['label'] ?? ''),
+                label: self::textOf($payload, 'label') ?? '',
             )->toArray(),
             'backup:list' => [
                 'backups' => \array_map(
@@ -974,18 +974,16 @@ final class UpdateManager
                 ),
             ],
             'backup:verify' => [
-                'backupId' => (string) ($payload['backupId'] ?? ''),
-                'verified' => $this->verifyBackup((string) ($payload['backupId'] ?? '')),
+                'backupId' => self::textOf($payload, 'backupId') ?? '',
+                'verified' => $this->verifyBackup(self::textOf($payload, 'backupId') ?? ''),
             ],
             'backup:restore' => $this->restoreBackup(
-                backupId: (string) ($payload['backupId'] ?? ''),
+                backupId: self::textOf($payload, 'backupId') ?? '',
                 restoreDatabase: (bool) ($payload['restoreDatabase'] ?? false),
-                onlyPaths: \is_array($payload['onlyPaths'] ?? null)
-                    ? \array_values(\array_map(\strval(...), $payload['onlyPaths']))
-                    : [],
+                onlyPaths: self::pathsOf($payload, 'onlyPaths'),
             )->toArray(),
             'backup:prune' => [
-                'deleted' => $this->pruneBackups(isset($payload['keep']) ? (int) $payload['keep'] : null),
+                'deleted' => $this->pruneBackups(self::numberOf($payload, 'keep')),
             ],
             'checkpoints', 'update:checkpoints' => [
                 'checkpoints' => \array_map(
@@ -995,6 +993,42 @@ final class UpdateManager
             ],
             default => throw new InvalidArgumentException("Unsupported Atom Updater action: '{$action}'."),
         };
+    }
+
+    /**
+     * @param array<array-key, mixed> $payload
+     * @throws InvalidArgumentException When the value has no text, because ignoring it could widen the action
+     */
+    private static function textOf(array $payload, string $name): ?string
+    {
+        $value = $payload[$name] ?? null;
+        if ($value !== null && !\is_scalar($value)) {
+            throw new InvalidArgumentException("Updater parameter '{$name}' must be a text or a number.");
+        }
+
+        return $value === null ? null : (string) $value;
+    }
+
+    /**
+     * @param array<array-key, mixed> $payload
+     */
+    private static function numberOf(array $payload, string $name): ?int
+    {
+        $text = self::textOf($payload, $name);
+
+        return $text === null ? null : (int) $text;
+    }
+
+    /**
+     * @param array<array-key, mixed> $payload
+     * @return list<string>
+     * @throws InvalidArgumentException When the value is not a list, because no list means all files
+     */
+    private static function pathsOf(array $payload, string $name): array
+    {
+        $paths = $payload[$name] ?? [];
+
+        return \is_array($paths) ? Settings::texts($paths) : throw new InvalidArgumentException("Updater parameter '{$name}' must be a list.");
     }
 
     /**
@@ -1030,7 +1064,7 @@ final class UpdateManager
         );
 
         foreach ($iterator as $item) {
-            if ($item->isFile() && $item->getFilename() !== '.gitkeep') {
+            if ($item instanceof SplFileInfo && $item->isFile() && $item->getFilename() !== '.gitkeep') {
                 if (\unlink($item->getPathname())) {
                     $removed++;
                 }
@@ -1130,8 +1164,7 @@ final class UpdateManager
     {
         $modulCfg = [];
         if (Config::isLoaded('modul')) {
-            $raw = Config::get('modul');
-            $modulCfg = \is_array($raw) ? $raw : [];
+            $modulCfg = Config::get('modul');
         } else {
             $modulFile = $this->projectRoot . \DIRECTORY_SEPARATOR . 'config' . \DIRECTORY_SEPARATOR . 'modul.php';
             if (\is_file($modulFile)) {
@@ -1238,9 +1271,13 @@ final class UpdateManager
 
             $items = [];
             foreach ($store->pluck(self::CHECKPOINTS_TABLE, 'payload_json', limit: 0) as $payload) {
-                $decoded = \json_decode((string) $payload, true);
+                $decoded = \is_string($payload) ? \json_decode($payload, true) : $payload;
                 if (\is_array($decoded)) {
-                    $items[] = UpdateCheckpoint::fromArray($decoded);
+                    try {
+                        $items[] = UpdateCheckpoint::fromArray($decoded);
+                    } catch (InvalidArgumentException) {
+                        continue;
+                    }
                 }
             }
 
@@ -1271,10 +1308,7 @@ final class UpdateManager
     {
         $aboutPath = \dirname(__DIR__, 2) . \DIRECTORY_SEPARATOR . 'AboutAtom.php';
         if (\is_file($aboutPath)) {
-            $about = require $aboutPath;
-            if (\is_array($about) && isset($about['version'])) {
-                return (string) $about['version'];
-            }
+            return Settings::of(require $aboutPath)->string('version', 'unknown');
         }
 
         return 'unknown';

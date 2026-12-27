@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Language;
 
+use Atom\Config\Settings;
 use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
@@ -63,7 +64,7 @@ final class LocaleFormat
     public static function zoneToShow(string $zone): string
     {
         // PHP itself always works in UTC, so its default zone is not the one people should see.
-        return $zone !== '' ? $zone : (\defined('ATOM_TIMEZONE') ? (string) \ATOM_TIMEZONE : \date_default_timezone_get());
+        return $zone !== '' ? $zone : (\defined('ATOM_TIMEZONE') ? Settings::text(\ATOM_TIMEZONE) : \date_default_timezone_get());
     }
 
     /**

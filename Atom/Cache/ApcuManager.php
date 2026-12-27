@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Cache;
 
+use Atom\Config\Settings;
 use DateTimeInterface;
 use InvalidArgumentException;
 use RuntimeException;
@@ -307,7 +308,7 @@ final class ApcuManager
         }
 
         $info = \apcu_cache_info(false);
-        $list = \is_array($info) ? ($info['cache_list'] ?? []) : [];
+        $list = Settings::of($info)->section('cache_list')->all();
         $prefix = $this->namespace . ':';
         $prefixLen = \strlen($prefix);
 
@@ -316,7 +317,7 @@ final class ApcuManager
             if (!\is_array($entry)) {
                 continue;
             }
-            $fullKey = $this->extractEntryKey($entry);
+            $fullKey = $this->extractEntryKey(Settings::of($entry)->all());
             if ($fullKey === null || !\str_starts_with($fullKey, $prefix)) {
                 continue;
             }
@@ -420,7 +421,7 @@ final class ApcuManager
         }
 
         $sma = \apcu_sma_info(true);
-        return \is_array($sma) ? $sma : [];
+        return Settings::of($sma)->all();
     }
 
     public function ttlUntil(DateTimeInterface $expiresAt): int
@@ -456,7 +457,8 @@ final class ApcuManager
     private function durationToSeconds(int|Duration $ttl): int
     {
         if ($ttl instanceof Duration) {
-            return $ttl->negative ? 0 : $ttl->seconds;
+            // APCu counts whole seconds, and zero would mean that the entry never expires.
+            return $ttl->negative ? 0 : $ttl->seconds + ($ttl->nanoseconds > 0 ? 1 : 0);
         }
 
         return \clamp($ttl, 0, \PHP_INT_MAX);

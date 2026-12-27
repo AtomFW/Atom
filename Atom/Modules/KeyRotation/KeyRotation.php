@@ -6,6 +6,7 @@ namespace Atom\Modules\KeyRotation;
 
 use Atom\Atom;
 use Atom\Config\Config;
+use Atom\Config\Settings;
 use Atom\HttpClient\HttpClient;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
@@ -95,18 +96,19 @@ final class KeyRotation extends Module
      */
     public static function settings(): array
     {
-        $config = Config::isLoaded('rotation') && \is_array($loaded = Config::get('rotation')) ? $loaded : [];
-        $list = static fn(mixed $value): array => \array_values(\array_filter(\array_map(\trim(...), \explode(',', (string) $value))));
+        $config = Config::isLoaded('rotation') ? Config::get('rotation') : [];
+        $settings = Settings::of($config);
+        $list = static fn(mixed $value): array => \array_values(\array_filter(\array_map(\trim(...), \explode(',', Settings::text($value)))));
 
         return [
-            'isCoordinator' => \strtolower((string) ($config['role'] ?? '')) === 'coordinator',
+            'isCoordinator' => \strtolower($settings->string('role')) === 'coordinator',
             'names' => $list($config['keys'] ?? 'ATPI_HMAC_SECRET,EXCHANGE_SHARED_SECRET'),
-            'path' => '/' . \trim((string) ($config['path'] ?? '/_atom/keys'), '/'),
+            'path' => '/' . \trim($settings->string('path', '/_atom/keys'), '/'),
             'allowedIps' => $list($config['allowedIps'] ?? ''),
-            'intervalMinutes' => \clamp((int) ($config['intervalMinutes'] ?? 60), 5, 525_600),
-            'overlapSeconds' => \clamp((int) ($config['overlapSeconds'] ?? 10), 0, 60),
-            'timeoutSeconds' => \clamp((int) ($config['timeoutSeconds'] ?? 10), 1, 60),
-            'verifiesTls' => (bool) ($config['verifyTls'] ?? true),
+            'intervalMinutes' => \clamp($settings->int('intervalMinutes', 60), 5, 525_600),
+            'overlapSeconds' => \clamp($settings->int('overlapSeconds', 10), 0, 60),
+            'timeoutSeconds' => \clamp($settings->int('timeoutSeconds', 10), 1, 60),
+            'verifiesTls' => $settings->bool('verifyTls', true),
         ];
     }
 

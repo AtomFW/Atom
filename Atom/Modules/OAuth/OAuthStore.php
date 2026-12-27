@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\OAuth;
 
 use Atom\Cache\Contract\RedisAdapterInterface;
+use Atom\Config\Settings;
 use SensitiveParameter;
 use Time\Duration;
 
@@ -82,7 +83,7 @@ final class OAuthStore
                 return null;
             }
             $decoded = \json_decode($raw, true);
-            return \is_array($decoded) ? $decoded : null;
+            return \is_array($decoded) ? Settings::of($decoded)->all() : null;
         }
 
         if (!isset($this->localFallback[$storageKey])) {
@@ -114,7 +115,7 @@ final class OAuthStore
                 return null;
             }
             $decoded = \json_decode($raw, true);
-            return \is_array($decoded) ? $decoded : null;
+            return \is_array($decoded) ? Settings::of($decoded)->all() : null;
         }
 
         $found = $this->get($namespace, $rawTokenOrKey, $nowTimestamp);

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\SchemaOrg;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\Modules\Contract\Module;
 use Atom\Modules\Contract\PageModuleInterface;
 use Override;
@@ -21,15 +22,16 @@ final class SchemaOrg extends Module implements PageModuleInterface
     #[Override]
     public function preparePage(Atom $app): void
     {
-        $config = $app->config->get('app');
-        if (empty($config['scheme']['on'])) {
+        $config = Settings::of($app->config->get('app'));
+        $scheme = $config->section('scheme');
+        if (!$scheme->bool('on')) {
             return;
         }
 
-        $app->scheme = SchemeGenerate::autoGenerate($config['scheme'], (object) [
-            'title' => $config['name'],
-            'uri' => $config['uri'],
-            'lang' => $config['locale'],
+        $app->scheme = SchemeGenerate::autoGenerate($scheme->all(), (object) [
+            'title' => $config->string('name'),
+            'uri' => $config->string('uri'),
+            'lang' => $config->string('locale'),
             'image' => $app->webResourcesPath->all()['resources'],
         ]);
     }

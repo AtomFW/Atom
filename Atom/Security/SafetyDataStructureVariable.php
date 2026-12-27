@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Atom\Security;
 
 use Atom\Component\Cache\CacheWrapper;
+use Atom\Config\Settings;
 use Atom\DataBase\Database;
+use Atom\DataBase\Row;
 use Closure;
 use Doctrine\DBAL\Exception\TableNotFoundException;
 use SortDirection;
@@ -347,7 +349,7 @@ final class SafetyDataStructureVariable
         $tables = [];
         foreach ($this->getAllRows() as $row) {
             if (isset($row['table_name'])) {
-                $tables[] = (string) $row['table_name'];
+                $tables[] = Row::toString($row['table_name']);
             }
         }
 
@@ -398,7 +400,7 @@ final class SafetyDataStructureVariable
                     $value = $condition;
 
                     if (\is_array($condition) && \array_key_exists('operator', $condition)) {
-                        $operator = \strtoupper((string) ($condition['operator'] ?? '='));
+                        $operator = \strtoupper(Settings::text($condition['operator'] ?? '='));
                         $value = $condition['value'] ?? null;
                     }
 
@@ -425,7 +427,7 @@ final class SafetyDataStructureVariable
      */
     private function getAllRows(): array
     {
-        return $this->scope('*', static fn(array $row): bool => (int) ($row['is_active'] ?? 1) === 1);
+        return $this->scope('*', static fn(array $row): bool => Row::toInt($row['is_active'] ?? 1) === 1);
     }
 
     /**
@@ -433,8 +435,8 @@ final class SafetyDataStructureVariable
      */
     private function getRowsByTableNameValue(string $tableNameValue): array
     {
-        return $this->scope($tableNameValue, static fn(array $row): bool => (int) ($row['is_active'] ?? 1) === 1
-            && (string) ($row['table_name'] ?? '') === $tableNameValue);
+        return $this->scope($tableNameValue, static fn(array $row): bool => Row::toInt($row['is_active'] ?? 1) === 1
+            && Row::toString($row['table_name'] ?? '') === $tableNameValue);
     }
 
     /**
@@ -451,7 +453,8 @@ final class SafetyDataStructureVariable
         $rows = \array_values(\array_filter($known['rows'], $belongs));
         if (\count($known['scopes']) < self::MAX_MEMORY_SCOPES) {
             $known['scopes'][$name] = $rows;
-            self::$memory[$this->database] = $known;
+            $memory = self::$memory ??= new WeakMap();
+            $memory[$this->database] = $known;
         }
 
         return $rows;
@@ -483,7 +486,7 @@ final class SafetyDataStructureVariable
     {
         $cached = $this->cacheTtl > 0 ? $this->cache?->get($this->cacheKey()) : null;
         if (\is_array($cached)) {
-            return $cached;
+            return \array_map(static fn(mixed $row): array => Settings::of($row)->all(), \array_values($cached));
         }
 
         try {

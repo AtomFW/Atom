@@ -6,6 +6,7 @@ namespace Atom\Modules\PermissionManager;
 
 use Atom\AllowedValue\AllowedValueWriter;
 use Atom\DataBase\Database;
+use Atom\DataBase\Row;
 use Atom\Permission\AssignedRole;
 use Atom\Permission\AssignedRule;
 use Closure;
@@ -59,11 +60,11 @@ final readonly class AccessStore
     {
         $roles = [];
         foreach ($this->read(self::ROLES, [], 'name') as $row) {
-            $roles[(string) $row['name']] = [
-                'label' => (string) $row['label'],
-                'description' => (string) $row['description'],
-                'inherits' => \array_values(\array_diff(\explode(',', (string) $row['inherits']), [''])),
-                'created_at' => (int) $row['created_at'],
+            $roles[$row->string('name')] = [
+                'label' => $row->string('label'),
+                'description' => $row->string('description'),
+                'inherits' => \array_values(\array_diff(\explode(',', $row->string('inherits')), [''])),
+                'created_at' => $row->int('created_at'),
             ];
         }
 
@@ -77,9 +78,9 @@ final readonly class AccessStore
     {
         $rules = [];
         foreach ($this->read(self::ROLE_RULES, [], 'permission') as $row) {
-            $role = (string) $row['role_name'];
+            $role = $row->string('role_name');
             $rules[$role] ??= ['allow' => [], 'deny' => []];
-            $rules[$role][self::isYes($row['is_allowed']) ? 'allow' : 'deny'][(string) $row['permission']] = "role {$role}";
+            $rules[$role][$row->isYes('is_allowed') ? 'allow' : 'deny'][$row->string('permission')] = "role {$role}";
         }
 
         return $rules;
@@ -90,11 +91,11 @@ final readonly class AccessStore
      */
     public function userRoles(int $userId): array
     {
-        return \array_map(static fn(array $row): array => [
-            'given' => new AssignedRole((string) $row['role_name'], (string) $row['scope'], self::time($row['expires_at'])),
-            'note' => (string) $row['note'],
-            'granted_by' => (string) $row['granted_by'],
-            'created_at' => (int) $row['created_at'],
+        return \array_map(static fn(Row $row): array => [
+            'given' => new AssignedRole($row->string('role_name'), $row->string('scope'), $row->intOrNull('expires_at')),
+            'note' => $row->string('note'),
+            'granted_by' => $row->string('granted_by'),
+            'created_at' => $row->int('created_at'),
         ], $this->read(self::USER_ROLES, ['user_id' => $userId], 'id'));
     }
 
@@ -103,16 +104,16 @@ final readonly class AccessStore
      */
     public function userRules(int $userId): array
     {
-        return \array_map(static fn(array $row): array => [
+        return \array_map(static fn(Row $row): array => [
             'given' => new AssignedRule(
-                (string) $row['permission'],
-                self::isYes($row['is_allowed']),
-                (string) $row['scope'],
-                self::time($row['expires_at']),
+                $row->string('permission'),
+                $row->isYes('is_allowed'),
+                $row->string('scope'),
+                $row->intOrNull('expires_at'),
             ),
-            'note' => (string) $row['note'],
-            'granted_by' => (string) $row['granted_by'],
-            'created_at' => (int) $row['created_at'],
+            'note' => $row->string('note'),
+            'granted_by' => $row->string('granted_by'),
+            'created_at' => $row->int('created_at'),
         ], $this->read(self::USER_RULES, ['user_id' => $userId], 'id'));
     }
 
@@ -203,7 +204,7 @@ final readonly class AccessStore
     {
         $id = $this->database->fetchValue($this->usersTable, $this->userKey, ['email' => $email]);
 
-        return $id === null ? null : (int) $id;
+        return $id === null ? null : Row::toInt($id);
     }
 
     /**
@@ -213,13 +214,13 @@ final readonly class AccessStore
     {
         $roleId = $this->database->fetchValue($this->usersTable, 'role_id', [$this->userKey => $userId]);
         $name = $roleId === null ? null : $this->database->fetchValue('allowed_values', 'value_key', [
-            'id' => (int) $roleId,
+            'id' => Row::toInt($roleId),
             'table_name' => 'users',
             'column_name' => 'role_id',
             'is_active' => 1,
         ]);
 
-        return $name === null ? null : (string) $name;
+        return $name === null ? null : Row::toString($name);
     }
 
     /**
@@ -251,13 +252,13 @@ final readonly class AccessStore
     {
         $roles = [];
         $criteria = ['table_name' => 'users', 'column_name' => 'role_id'];
-        foreach ($this->database->fetchRows('allowed_values', $criteria, orderBy: 'sort_order', limit: 0) as $row) {
-            $roles[(string) $row['value_key']] = [
-                'id' => (int) $row['id'],
-                'is_active' => self::isYes($row['is_active']),
-                'is_system' => self::isYes($row['is_system']),
-                'label' => (string) $row['value_label'],
-                'description' => (string) $row['description'],
+        foreach (self::rows($this->database->fetchRows('allowed_values', $criteria, orderBy: 'sort_order', limit: 0)) as $row) {
+            $roles[$row->string('value_key')] = [
+                'id' => $row->int('id'),
+                'is_active' => $row->isYes('is_active'),
+                'is_system' => $row->isYes('is_system'),
+                'label' => $row->string('value_label'),
+                'description' => $row->string('description'),
             ];
         }
 
@@ -329,8 +330,8 @@ final readonly class AccessStore
         $list = $this->database->getDatabasePlatform()->modifyLimitQuery("SELECT {$key} AS id{$from} ORDER BY {$key}", $limit);
 
         return [
-            'ids' => \array_map(\intval(...), \array_column($this->database->rawQuery($list, $given), 'id')),
-            'total' => (int) ($this->database->rawQuery("SELECT COUNT(*) AS people{$from}", $given)[0]['people'] ?? 0),
+            'ids' => \array_map(static fn(Row $row): int => $row->int('id'), self::rows($this->database->rawQuery($list, $given))),
+            'total' => Row::toInt($this->database->rawQuery("SELECT COUNT(*) AS people{$from}", $given)[0]['people'] ?? 0),
         ];
     }
 
@@ -363,14 +364,14 @@ final readonly class AccessStore
         $criteria = \array_filter(['id' => $id, 'requester_id' => $requesterId], static fn(?int $value): bool => $value !== null);
         $rows = $this->read(self::REQUESTS, ['state' => 'waiting', ...$criteria], 'id');
 
-        return \array_map(static fn(array $row): array => [
-            'id' => (int) $row['id'],
-            'change' => new PermissionChange((string) $row['change_name'], \json_decode((string) $row['arguments'], true, 8, \JSON_THROW_ON_ERROR)),
-            'requester_id' => (int) $row['requester_id'],
-            'requester_name' => (string) $row['requester_name'],
-            'created_at' => (int) $row['created_at'],
-            'expires_at' => (int) $row['expires_at'],
-        ], \array_values(\array_filter($rows, static fn(array $row): bool => (int) $row['expires_at'] > \time())));
+        return \array_map(static fn(Row $row): array => [
+            'id' => $row->int('id'),
+            'change' => new PermissionChange($row->string('change_name'), self::arguments($row->string('arguments'))),
+            'requester_id' => $row->int('requester_id'),
+            'requester_name' => $row->string('requester_name'),
+            'created_at' => $row->int('created_at'),
+            'expires_at' => $row->int('expires_at'),
+        ], \array_values(\array_filter($rows, static fn(Row $row): bool => $row->int('expires_at') > \time())));
     }
 
     public function closeRequest(int $id, bool $isApproved, PermissionActor $by, string $note = ''): void
@@ -410,30 +411,30 @@ final readonly class AccessStore
     }
 
     /**
-     * @return list<array<string, mixed>> From the newest change
+     * @return list<array{happened_at: int, actor_id: int|null, actor_name: string, action: string, user_id: int|null, role: string, permission: string, scope: string, details: mixed}> From the newest change
      */
     public function history(?int $userId = null, string $role = '', int $limit = 50, int $offset = 0): array
     {
         $criteria = \array_filter(['user_id' => $userId, 'role_name' => $role === '' ? null : $role], static fn(mixed $value): bool => $value !== null);
 
-        return \array_map(static fn(array $row): array => [
-            'happened_at' => (int) $row['happened_at'],
-            'actor_id' => self::time($row['actor_id']),
-            'actor_name' => (string) $row['actor_name'],
-            'action' => (string) $row['action'],
-            'user_id' => self::time($row['user_id']),
-            'role' => (string) $row['role_name'],
-            'permission' => (string) $row['permission'],
-            'scope' => (string) $row['scope'],
-            'details' => \json_decode((string) $row['details'], true, 16, \JSON_THROW_ON_ERROR),
-        ], $this->withTables(fn(): array => $this->database->fetchRows(
+        return \array_map(static fn(Row $row): array => [
+            'happened_at' => $row->int('happened_at'),
+            'actor_id' => $row->intOrNull('actor_id'),
+            'actor_name' => $row->string('actor_name'),
+            'action' => $row->string('action'),
+            'user_id' => $row->intOrNull('user_id'),
+            'role' => $row->string('role_name'),
+            'permission' => $row->string('permission'),
+            'scope' => $row->string('scope'),
+            'details' => \json_decode($row->string('details'), true, 16, \JSON_THROW_ON_ERROR),
+        ], self::rows($this->withTables(fn(): array => $this->database->fetchRows(
             self::HISTORY,
             $criteria,
             orderBy: 'id',
             direction: SortDirection::Descending,
             limit: \clamp($limit, 1, 200),
             offset: \max(0, $offset),
-        )));
+        ))));
     }
 
     /**
@@ -473,13 +474,13 @@ final readonly class AccessStore
         }
         foreach ($roles as $name) {
             foreach ($this->read(self::USER_ROLES, ['role_name' => $name, 'scope' => ''], 'id') as $row) {
-                if ($row['expires_at'] === null) {
-                    $people[] = $row['user_id'];
+                if ($row->intOrNull('expires_at') === null) {
+                    $people[] = $row->int('user_id');
                 }
             }
         }
 
-        return \count(\array_unique(\array_map(\intval(...), $people)));
+        return \count(\array_unique(\array_map(Row::toInt(...), $people)));
     }
 
     /**
@@ -489,9 +490,9 @@ final readonly class AccessStore
      */
     public function usedNames(): array
     {
-        $distinct = fn(string $table, string $column): array => \array_column(
-            $this->database->rawQuery("SELECT DISTINCT {$column} FROM {$this->database->quotedTable($table)}"),
-            $column,
+        $distinct = fn(string $table, string $column): array => \array_map(
+            static fn(Row $row): string => $row->string($column),
+            self::rows($this->database->rawQuery("SELECT DISTINCT {$column} FROM {$this->database->quotedTable($table)}")),
         );
 
         return $this->withTables(static fn(): array => [
@@ -505,11 +506,30 @@ final readonly class AccessStore
 
     /**
      * @param array<string, mixed> $criteria
-     * @return list<array<string, mixed>> All rows, because a cut list could lose a refusal
+     * @return list<Row> All rows, because a cut list could lose a refusal
      */
     private function read(string $table, array $criteria, string $orderBy): array
     {
-        return $this->withTables(fn(): array => $this->database->fetchRows($table, $criteria, orderBy: $orderBy, limit: 0));
+        return self::rows($this->withTables(fn(): array => $this->database->fetchRows($table, $criteria, orderBy: $orderBy, limit: 0)));
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     * @return list<Row>
+     */
+    private static function rows(array $rows): array
+    {
+        return \array_map(static fn(array $row): Row => new Row($row), $rows);
+    }
+
+    /**
+     * @return list<mixed>
+     */
+    private static function arguments(string $json): array
+    {
+        $arguments = \json_decode($json, true, 8, \JSON_THROW_ON_ERROR);
+
+        return \is_array($arguments) ? \array_values($arguments) : throw new LogicException('The waiting change has no list of arguments.');
     }
 
     /**
@@ -529,15 +549,5 @@ final readonly class AccessStore
     private static function howToCreateTables(): string
     {
         return 'Run: php atom.php module:migrate PermissionManager';
-    }
-
-    private static function isYes(mixed $value): bool
-    {
-        return $value === true || (int) $value === 1;
-    }
-
-    private static function time(mixed $value): ?int
-    {
-        return $value === null ? null : (int) $value;
     }
 }

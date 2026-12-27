@@ -8,6 +8,7 @@ use Atom\FileSystem\ResourcesPath;
 use Atom\Terminal\Terminal;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
+use SplFileInfo;
 
 /**
  * Command `minify`: makes smaller copies of CSS and JavaScript files in `storage/assets`.
@@ -132,7 +133,7 @@ final readonly class MinifyCommand
         );
 
         foreach ($iterator as $item) {
-            if ($item->isFile() && \str_ends_with(\strtolower($item->getFilename()), $extension)) {
+            if ($item instanceof SplFileInfo && $item->isFile() && \str_ends_with(\strtolower($item->getFilename()), $extension)) {
                 $found[] = $item->getPathname();
             }
         }

@@ -114,7 +114,7 @@ enum HttpStatus: int
 
     public function isInformational(): bool
     {
-        return $this->value >= 100 && $this->value < 200;
+        return $this->value < 200;
     }
 
     public function isSuccessful(): bool
@@ -134,7 +134,7 @@ enum HttpStatus: int
 
     public function isServerError(): bool
     {
-        return $this->value >= 500 && $this->value < 600;
+        return $this->value >= 500;
     }
 
     public function isEmptyBody(): bool

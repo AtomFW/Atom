@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Head;
 
+use Atom\Config\Settings;
 use Atom\Head\Enum\ColorScheme;
 
 /**
@@ -22,9 +23,11 @@ final readonly class HeadGenerate
      */
     public static function autoGenerate(Head $head, array $option, object $data): string
     {
-        $title = (string) ($data->title ?? '');
-        $description = (string) ($data->description ?? '');
-        $separator = (string) ($option['separator'] ?? '-');
+        $page = Settings::of(\get_object_vars($data));
+        $settings = Settings::of($option);
+        $title = $page->string('title');
+        $description = $page->string('description');
+        $separator = $settings->string('separator', '-');
 
         if (!empty($option['autoGenerateTitle'])) {
             $title = self::TITLE_PLACEHOLDER . " {$separator} " . $title;
@@ -33,52 +36,53 @@ final readonly class HeadGenerate
             $description = self::DESCRIPTION_PLACEHOLDER . " {$separator} " . $description;
         }
 
-        $imageBase = (string) ($data->image ?? '');
-        $uri = (string) ($data->uri ?? '');
-        $canonical = (string) ($data->canonical ?? '');
+        $imageBase = $page->string('image');
+        $uri = $page->string('uri');
+        $canonical = $page->string('canonical');
         $rawColorScheme = $option['colorScheme'] ?? null;
         $colorScheme = $rawColorScheme instanceof ColorScheme
             ? $rawColorScheme
-            : (ColorScheme::tryFrom((string) ($rawColorScheme ?? 'light')) ?? ColorScheme::LIGHT);
+            : (ColorScheme::tryFrom($settings->string('colorScheme', 'light')) ?? ColorScheme::LIGHT);
 
         $head->charset()
             ->viewport()
             ->title($title)
             ->description($description)
-            ->favicon($imageBase . (string) ($option['iconSvg'] ?? ''))
-            ->shortcutIcon($imageBase . (string) ($option['iconIco'] ?? ''))
-            ->icon($imageBase . (string) ($option['iconPng'] ?? ''))
-            ->robots((string) ($option['robot'] ?? 'index,follow'))
+            ->favicon($imageBase . $settings->string('iconSvg'))
+            ->shortcutIcon($imageBase . $settings->string('iconIco'))
+            ->icon($imageBase . $settings->string('iconPng'))
+            ->robots($settings->string('robot', 'index,follow'))
             ->author('Atom Contributors')
             ->authoringTool('Atom')
-            ->generator('Atom ' . (string) config('atom.core.version', ''))
+            ->generator('Atom ' . Settings::of(['version' => config('atom.core.version')])->string('version'))
             ->base($uri)
-            ->themeColor((string) ($option['colorTheme'] ?? '#ffffff'), (bool) ($option['isDarkMode'] ?? false))
+            ->themeColor($settings->string('colorTheme', '#ffffff'), $settings->bool('isDarkMode'))
             ->colorScheme($colorScheme)
             ->canonical($uri . $canonical)
-            ->manifest((string) ($data->manifest ?? ''));
+            ->manifest($page->string('manifest'));
 
         if (!empty($option['autoGenerateOG'])) {
             $head->ogTitle($title)
                 ->ogDescription($description)
-                ->ogSiteName((string) ($data->title ?? ''))
+                ->ogSiteName($page->string('title'))
                 ->ogType('website')
                 ->ogUrl($uri . $canonical)
-                ->ogImage($imageBase . (string) ($option['iconSvg'] ?? ''))
-                ->ogImageWidth((string) ($option['iconWidth'] ?? '1200'))
-                ->ogImageHeight((string) ($option['iconHeight'] ?? '630'));
+                ->ogImage($imageBase . $settings->string('iconSvg'))
+                ->ogImageWidth($settings->string('iconWidth', '1200'))
+                ->ogImageHeight($settings->string('iconHeight', '630'));
         }
 
         if (!empty($option['autoGenerateApple'])) {
-            $iconPng = $imageBase . (string) ($option['iconPng'] ?? '');
-            $head->appleMobileWebAppTitle((string) ($data->title ?? ''))
+            $iconPng = $imageBase . $settings->string('iconPng');
+            $head->appleMobileWebAppTitle($page->string('title'))
                 ->appleMobileWebAppStatusBarStyle('black-translucent')
                 ->appleTouchIcon($iconPng)
                 ->appleTouchStartupImage($iconPng);
         }
 
-        if (!empty($data->script['scheme']) && \is_string($data->script['scheme'])) {
-            $head->scriptText($data->script['scheme'], true);
+        $scheme = $page->section('script')->string('scheme');
+        if ($scheme !== '') {
+            $head->scriptText($scheme, true);
         }
 
         return $head->build();

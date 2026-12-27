@@ -1,9 +1,10 @@
 parameters:
-    level: 5
+    level: 10
     tmpDir: runtime/cache/phpstan
     paths:
         - Atom
         - app
+        - tests/Atom/Modules/TranslatedProduct.php
     excludePaths:
         analyseAndScan:
             - vendor/*

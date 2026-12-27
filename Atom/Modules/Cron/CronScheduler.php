@@ -9,6 +9,7 @@ use Atom\Atom;
 use Atom\Cache\Contract\RedisAdapterInterface;
 use Atom\Cache\RespRedisAdapter;
 use Atom\Config\Config;
+use Atom\Config\Settings;
 use Atom\DataBase\Database;
 use Atom\DateTime\DateTime;
 use Atom\Log\T4LOG;
@@ -124,25 +125,37 @@ final class CronScheduler
         $resolvedRoot = $projectRoot
             ?? (Atom::$ROOT_DIR !== '' ? \rtrim(Atom::$ROOT_DIR, '/\\') : \dirname(__DIR__, 3));
 
-        $cfg = $cronConfig ?? (Config::isLoaded('cron') && \is_array($loaded = Config::get('cron')) ? $loaded : []);
-        $enabled = (bool) ($cfg['on'] ?? (\function_exists('env') ? env('CRON_ON', true) : true));
-        $runLate = (bool) ($cfg['runLate'] ?? (\function_exists('env') ? env('CRON_RUN_LATE', false) : false));
-        $modeStr = \strtolower(\trim((string) ($cfg['timingMode'] ?? (\function_exists('env') ? env('CRON_TIMING_MODE', 'early') : 'early'))));
+        $cfg = $cronConfig ?? (Config::isLoaded('cron') ? Config::get('cron') : []);
+        $env = static fn(string $name, string|int|float|bool $default): mixed => \function_exists('env') ? env($name, $default) : $default;
+        $settings = Settings::of([
+            'on' => $cfg['on'] ?? $env('CRON_ON', true),
+            'runLate' => $cfg['runLate'] ?? $env('CRON_RUN_LATE', false),
+            'timingMode' => $cfg['timingMode'] ?? $env('CRON_TIMING_MODE', 'early'),
+            'halfThresholdRatio' => $cfg['halfThresholdRatio'] ?? $env('CRON_HALF_RATIO', 0.5),
+            'tickSeconds' => $cfg['tickSeconds'] ?? $env('CRON_TICK_SECONDS', 0),
+            'async' => $cfg['async'] ?? $env('CRON_ASYNC', true),
+            'maxConcurrency' => $cfg['maxConcurrency'] ?? $env('CRON_MAX_CONCURRENCY', 8),
+            'lockTtlSeconds' => $cfg['lockTtlSeconds'] ?? $env('CRON_LOCK_TTL', 300),
+            'default' => $cfg['default'] ?? $env('CRON_DRIVER', 'database'),
+        ]);
+        $enabled = $settings->bool('on');
+        $runLate = $settings->bool('runLate');
+        $modeStr = \strtolower(\trim($settings->string('timingMode', 'early')));
 
         $timingMode = ($runLate || $modeStr === 'late' || $modeStr === 'strict')
             ? CronTimingMode::Late
             : CronTimingMode::Early;
 
-        $ratio = (float) ($cfg['halfThresholdRatio'] ?? (\function_exists('env') ? env('CRON_HALF_RATIO', 0.5) : 0.5));
-        $tickSec = (int) ($cfg['tickSeconds'] ?? (\function_exists('env') ? env('CRON_TICK_SECONDS', 0) : 0));
-        $asyncFlag = (bool) ($cfg['async'] ?? (\function_exists('env') ? env('CRON_ASYNC', true) : true));
-        $maxConcurrency = (int) ($cfg['maxConcurrency'] ?? (\function_exists('env') ? env('CRON_MAX_CONCURRENCY', 8) : 8));
-        $lockTtl = (int) ($cfg['lockTtlSeconds'] ?? (\function_exists('env') ? env('CRON_LOCK_TTL', 300) : 300));
+        $ratio = $settings->float('halfThresholdRatio', 0.5);
+        $tickSec = $settings->int('tickSeconds');
+        $asyncFlag = $settings->bool('async');
+        $maxConcurrency = $settings->int('maxConcurrency', 8);
+        $lockTtl = $settings->int('lockTtlSeconds', 300);
 
-        $driverBlock = \is_array($cfg['driver'] ?? null) ? $cfg['driver'] : [];
-        $driverName = \strtolower(\trim((string) ($driverBlock['driver'] ?? $cfg['default'] ?? (\function_exists('env') ? env('CRON_DRIVER', 'database') : 'database'))));
+        $driver = Settings::of($cfg)->section('driver');
+        $driverName = \strtolower(\trim($driver->string('driver', $settings->string('default', 'database'))));
 
-        $store = self::resolveStore($driverName, $driverBlock, $resolvedRoot, $pdo, $redis);
+        $store = self::resolveStore($driverName, $driver->all(), $resolvedRoot, $pdo, $redis);
 
         return new self(
             store: $store,
@@ -166,7 +179,7 @@ final class CronScheduler
     private static function namespacesFrom(mixed $configured): array
     {
         $names = \is_array($configured) ? $configured : \explode(',', \is_string($configured) ? $configured : '');
-        $names = \array_filter(\array_map(static fn(mixed $name): string => \trim((string) $name, '\\ '), $names));
+        $names = \array_filter(\array_map(static fn(string $name): string => \trim($name, '\\ '), Settings::texts($names)));
 
         return $names === [] ? self::DEFAULT_HANDLER_NAMESPACES : \array_values($names);
     }
@@ -274,9 +287,9 @@ final class CronScheduler
             timeoutSeconds: \clamp($timeoutSeconds, 1, 86_400),
             lastRunAt: $lastRun,
             nextDueAt: $nextDue,
-            lastDurationMs: $existing?->lastDurationMs ?? 0,
-            runCount: $existing?->runCount ?? 0,
-            lastStatus: $existing?->lastStatus ?? 'pending',
+            lastDurationMs: $existing->lastDurationMs ?? 0,
+            runCount: $existing->runCount ?? 0,
+            lastStatus: $existing->lastStatus ?? 'pending',
             lastError: $existing?->lastError,
             lastServer: $existing?->lastServer,
         );
@@ -445,9 +458,10 @@ final class CronScheduler
                 if ($outcome['status'] === 'fulfilled' && ($outcome['value'] ?? null) === null) {
                     $executed[] = $taskName;
                 } else {
+                    $answer = $outcome['value'] ?? null;
                     $errMsg = isset($outcome['reason'])
                         ? $outcome['reason']->getMessage()
-                        : (string) ($outcome['value'] ?? 'Unknown async cron failure');
+                        : (\is_string($answer) ? $answer : 'Unknown async cron failure');
                     $failed[$taskName] = $errMsg;
                 }
             }
@@ -639,19 +653,21 @@ final class CronScheduler
         PDO|Database|null $pdo,
         ?RedisAdapterInterface $redis,
     ): CronStoreInterface {
+        $driver = Settings::of($driverBlock);
+
         return match ($driverName) {
             'redis' => new RedisCronStore(
                 $redis ?? new RespRedisAdapter([
-                    'host' => (string) ($driverBlock['host'] ?? '127.0.0.1'),
-                    'port' => (int) ($driverBlock['port'] ?? 6379),
+                    'host' => $driver->string('host', '127.0.0.1'),
+                    'port' => $driver->int('port', 6379),
                     'password' => $driverBlock['password'] ?? null,
-                    'database' => (int) ($driverBlock['database'] ?? 0),
-                    'prefix' => (string) ($driverBlock['prefix'] ?? 'atom:cron:'),
-                    'timeoutMs' => (int) ($driverBlock['timeoutMs'] ?? 500),
+                    'database' => $driver->int('database'),
+                    'prefix' => $driver->string('prefix', 'atom:cron:'),
+                    'timeoutMs' => $driver->int('timeoutMs', 500),
                 ]),
             ),
             'file' => new FileCronStore(
-                (string) ($driverBlock['path'] ?? ($projectRoot . '/runtime/cache/cron/cron_tasks.json')),
+                $driver->string('path', $projectRoot . '/runtime/cache/cron/cron_tasks.json'),
             ),
             'memory' => new MemoryCronStore(),
             default => self::resolveDatabaseOrFallbackStore($driverBlock, $projectRoot, $pdo),
@@ -671,20 +687,18 @@ final class CronScheduler
         $configuredPrefix = '';
 
         if (Config::isLoaded('database')) {
-            $dbCfg = \is_array($d = Config::get('database')) ? $d : [];
-            $configuredPrefix = \is_array($dbCfg['driver'] ?? null)
-                ? (string) ($dbCfg['driver']['prefix'] ?? '')
-                : '';
+            $dbCfg = Config::get('database');
+            $configuredPrefix = Settings::of($dbCfg)->section('driver')->string('prefix');
 
             if ($resolvedPdo === null) {
-                $appCfg = Config::isLoaded('app') && \is_array($a = Config::get('app')) ? $a : [];
+                $appCfg = Config::isLoaded('app') ? Config::get('app') : [];
                 $noDb = Atom::resolveMicroserviceMode($appCfg)
                     || Atom::resolveFlag($appCfg['noDB'] ?? false)
                     || Atom::resolveFlag($dbCfg['noDB'] ?? false);
 
                 if (!$noDb && isset($dbCfg['driver']) && \is_array($dbCfg['driver'])) {
                     $dbClass = Database::resolveWrapperClass($dbCfg);
-                    $db = new $dbClass(new DateTime(), $dbCfg['driver']);
+                    $db = new $dbClass(new DateTime(), Settings::of($dbCfg['driver'])->all());
                     $resolvedPdo = $db;
                     $configuredPrefix = $db->getTablePrefix();
                 }
@@ -692,17 +706,18 @@ final class CronScheduler
         }
 
         if ($resolvedPdo !== null) {
-            $prefix = \array_key_exists('prefix', $driverBlock) && $driverBlock['prefix'] !== null
-                ? (string) $driverBlock['prefix']
+            $driver = Settings::of($driverBlock);
+            $prefix = isset($driverBlock['prefix'])
+                ? $driver->string('prefix')
                 : ($activeDb !== null && $activeDb->getTablePrefix() !== ''
                     ? $activeDb->getTablePrefix()
                     : $configuredPrefix);
 
             return new DatabaseCronStore(
                 pdo: $resolvedPdo,
-                tableName: (string) ($driverBlock['table'] ?? 'cron_tasks'),
+                tableName: $driver->string('table', 'cron_tasks'),
                 prefix: $prefix,
-                autoCreateTable: (bool) ($driverBlock['autoCreateTable'] ?? true),
+                autoCreateTable: $driver->bool('autoCreateTable', true),
             );
         }
 

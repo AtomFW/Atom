@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Atom\Cache;
 
+use Atom\Atom;
+use Atom\Config\Settings;
+use Closure;
 use Countable;
 use DateTimeInterface;
 use InvalidArgumentException;
@@ -22,6 +25,8 @@ use function array_values;
 use function clamp;
 use function count;
 use function crc32;
+use function dechex;
+use function dirname;
 use function extension_loaded;
 use function function_exists;
 use function in_array;
@@ -33,6 +38,7 @@ use function is_string;
 use function microtime;
 use function preg_match;
 use function preg_replace;
+use function realpath;
 use function restore_error_handler;
 use function set_error_handler;
 use function str_starts_with;
@@ -106,7 +112,7 @@ final class MemoryCacheManager implements Countable
 
         $resolvedBaseKey = $ipcBaseKey > 0
             ? $ipcBaseKey
-            : (crc32('atom-ram|' . $this->namespace) & 0x7fffffff);
+            : (crc32('atom-ram|' . self::projectId() . '|' . $this->namespace) & 0x7fffffff);
 
         $this->activeDriver = $this->initializeBackend(
             requested: $requestedDriver,
@@ -124,22 +130,22 @@ final class MemoryCacheManager implements Countable
      */
     public static function fromConfig(array $config): self
     {
-        $driverConfig = isset($config['driver']) && is_array($config['driver'])
-            ? $config['driver']
-            : $config;
+        $settings = Settings::of($config);
+        $driver = is_array($config['driver'] ?? null) ? $settings->section('driver') : $settings;
+        $defaultTtl = $driver->all()['defaultTtl'] ?? null;
 
         return new self(
-            namespace: (string) ($driverConfig['namespace'] ?? $config['prefix'] ?? 'atom_ram'),
-            defaultTtl: isset($driverConfig['defaultTtl']) && ($driverConfig['defaultTtl'] instanceof Duration || is_int($driverConfig['defaultTtl']))
-                ? $driverConfig['defaultTtl']
-                : (int) ($config['defaultTtl'] ?? 3600),
-            driver: (string) ($driverConfig['backend'] ?? 'auto'),
-            maxItems: (int) ($driverConfig['maxItems'] ?? 4096),
-            shmSize: (int) ($driverConfig['shmSize'] ?? 1_048_576),
-            ipcBaseKey: (int) ($driverConfig['ipcBaseKey'] ?? 0),
-            ipcPermissions: (int) ($driverConfig['ipcPermissions'] ?? 0600),
-            autoPruneInterval: (int) ($driverConfig['autoPruneInterval'] ?? 64),
-            strict: (bool) ($driverConfig['strict'] ?? false),
+            namespace: $driver->string('namespace', $settings->string('prefix', 'atom_ram')),
+            defaultTtl: $defaultTtl instanceof Duration || is_int($defaultTtl)
+                ? $defaultTtl
+                : $settings->int('defaultTtl', 3600),
+            driver: $driver->string('backend', 'auto'),
+            maxItems: $driver->int('maxItems', 4096),
+            shmSize: $driver->int('shmSize', 1_048_576),
+            ipcBaseKey: $driver->int('ipcBaseKey'),
+            ipcPermissions: $driver->int('ipcPermissions', 0600),
+            autoPruneInterval: $driver->int('autoPruneInterval', 64),
+            strict: $driver->bool('strict'),
         );
     }
 
@@ -412,7 +418,7 @@ final class MemoryCacheManager implements Countable
 
         if ($this->activeDriver === RamCacheDriver::Sysv && $this->shmManager !== null) {
             $ttlSec = $this->resolveTtlSeconds($ttl);
-            return $this->shmManager->touch($safeKey, $ttlSec);
+            return self::withRoom($this->shmManager, $safeKey, static fn(SysvSharedMemoryManager $shm): bool => $shm->touch($safeKey, $ttlSec));
         }
 
         return $this->writeRaw($safeKey, $value, $ttl);
@@ -586,7 +592,7 @@ final class MemoryCacheManager implements Countable
                 $this->set($safeKey, $next, $ttl);
                 return $next;
             }
-            $next = $this->shmManager->increment($safeKey, $step, $ttl);
+            $next = self::withRoom($this->shmManager, $safeKey, static fn(SysvSharedMemoryManager $shm): int => $shm->increment($safeKey, $step, $ttl));
             $this->recordSysvExpirationMeta($safeKey, $this->resolveTtlSeconds($ttl));
             return $next;
         }
@@ -661,7 +667,7 @@ final class MemoryCacheManager implements Countable
     {
         $safeKey = $this->validateKey($key);
 
-        return (int) $this->withLock(function () use ($safeKey, $values): int {
+        return $this->withLock(function () use ($safeKey, $values): int {
             [$found, $list] = $this->readRaw($safeKey, updateLru: false);
             if (!$found) {
                 $list = [];
@@ -708,7 +714,7 @@ final class MemoryCacheManager implements Countable
     {
         $safeKey = $this->validateKey($key);
 
-        return (int) $this->withLock(function () use ($safeKey, $values): int {
+        return $this->withLock(function () use ($safeKey, $values): int {
             [$found, $list] = $this->readRaw($safeKey, updateLru: false);
             if (!$found) {
                 $list = [];
@@ -752,7 +758,7 @@ final class MemoryCacheManager implements Countable
     {
         $safeKey = $this->validateKey($key);
 
-        return (int) $this->withLock(function () use ($safeKey, $members): int {
+        return $this->withLock(function () use ($safeKey, $members): int {
             [$found, $set] = $this->readRaw($safeKey, updateLru: false);
             $list = $found && is_array($set) ? array_values($set) : [];
 
@@ -774,7 +780,7 @@ final class MemoryCacheManager implements Countable
     {
         $safeKey = $this->validateKey($key);
 
-        return (int) $this->withLock(function () use ($safeKey, $members): int {
+        return $this->withLock(function () use ($safeKey, $members): int {
             [$found, $set] = $this->readRaw($safeKey, updateLru: false);
             if (!$found || !is_array($set) || $set === []) {
                 return 0;
@@ -1019,11 +1025,15 @@ final class MemoryCacheManager implements Countable
 
     /**
      * Executes `$callback` inside a cross-platform mutual exclusion lock.
+     *
+     * @template T
+     * @param callable(): T $callback
+     * @return T
      */
     public function withLock(callable $callback, bool $nowait = false): mixed
     {
         if ($this->semaphoreManager !== null) {
-            return $this->semaphoreManager->withLock(static fn(): mixed => $callback(), $nowait);
+            return $this->semaphoreManager->withLock(static fn() => $callback(), $nowait);
         }
 
         if ($this->activeDriver === RamCacheDriver::Apcu && $this->apcuManager !== null) {
@@ -1162,6 +1172,38 @@ final class MemoryCacheManager implements Countable
         ];
     }
 
+    /**
+     * Folder of the project. It is a part of the key of the memory, so other applications on the same server have their own
+     * counters of requests and other entries.
+     */
+    private static function projectId(): string
+    {
+        $root = Atom::$ROOT_DIR !== '' ? Atom::$ROOT_DIR : dirname(__DIR__, 2);
+
+        return realpath($root) ?: $root;
+    }
+
+    /**
+     * Repeats a write to the full shared memory after removing the oldest entries, as the `memory` driver does.
+     *
+     * @template T
+     * @param Closure(SysvSharedMemoryManager): T $write
+     * @return T
+     * @throws SysvIpcException When the value does not fit at all
+     */
+    private static function withRoom(SysvSharedMemoryManager $memory, string $key, Closure $write): mixed
+    {
+        while (true) {
+            try {
+                return $write($memory);
+            } catch (SysvIpcException $e) {
+                if ($e->getCode() !== SysvIpcException::MEMORY_FULL || $memory->evictOldest($key) === 0) {
+                    throw $e;
+                }
+            }
+        }
+    }
+
     private function initializeBackend(
         RamCacheDriver $requested,
         int $baseKey,
@@ -1171,7 +1213,7 @@ final class MemoryCacheManager implements Countable
     ): RamCacheDriver {
         if ($requested === RamCacheDriver::Auto || $requested === RamCacheDriver::Apcu) {
             if (self::isApcuAvailable()) {
-                $this->apcuManager = new ApcuManager($this->namespace, $this->defaultTtlSeconds, strict: true);
+                $this->apcuManager = new ApcuManager($this->namespace . '_' . dechex(crc32(self::projectId())), $this->defaultTtlSeconds, strict: true);
                 $this->attachOptionalSysvPrimitives($baseKey, $permissions);
                 return RamCacheDriver::Apcu;
             }
@@ -1270,7 +1312,16 @@ final class MemoryCacheManager implements Countable
         }
 
         if ($this->activeDriver === RamCacheDriver::Sysv && $this->shmManager !== null) {
-            $this->shmManager->set($key, $value, $ttlSeconds);
+            try {
+                self::withRoom($this->shmManager, $key, static fn(SysvSharedMemoryManager $shm) => $shm->set($key, $value, $ttlSeconds));
+            } catch (SysvIpcException $e) {
+                if (!in_array($e->getCode(), [SysvIpcException::MEMORY_FULL, SysvIpcException::VALUE_TOO_LARGE], true)) {
+                    throw $e;
+                }
+                // The caller wanted to replace the old value, so it must not be read any more.
+                $this->deleteRaw($key);
+                return false;
+            }
             if (!$this->isInternalKey($key)) {
                 $this->recordSysvExpirationMeta($key, $ttlSeconds);
             }
@@ -1385,7 +1436,8 @@ final class MemoryCacheManager implements Countable
             return;
         }
 
-        $this->shmManager->set($metaKey, time() + $ttlSeconds, $ttlSeconds);
+        $expiresAt = time() + $ttlSeconds;
+        self::withRoom($this->shmManager, $metaKey, static fn(SysvSharedMemoryManager $shm) => $shm->set($metaKey, $expiresAt, $ttlSeconds));
     }
 
     private function maybeAutoPrune(): void
@@ -1496,7 +1548,7 @@ final class MemoryCacheManager implements Countable
         }
 
         $sanitized = preg_replace('/[^A-Za-z0-9_\-:.]/', '_', $trimmed);
-        if ($sanitized === null || $sanitized === '') {
+        if ($sanitized === null) {
             throw new InvalidArgumentException('Invalid cache namespace.');
         }
 

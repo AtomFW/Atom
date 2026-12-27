@@ -98,11 +98,9 @@ final class RequestScope
     public function bindToCoroutine(): bool
     {
         $coroutine = Async::resolveSwooleCoroutineClass();
-        if ($coroutine === null || (int) $coroutine::getCid() <= 0) {
-            return false;
-        }
+        $id = $coroutine !== null ? self::number($coroutine::getCid()) : 0;
 
-        return self::store($coroutine, (int) $coroutine::getCid(), $this);
+        return $coroutine !== null && $id > 0 && self::store($coroutine, $id, $this);
     }
 
     /**
@@ -115,7 +113,7 @@ final class RequestScope
             return null;
         }
 
-        $currentId = (int) $coroutine::getCid();
+        $currentId = self::number($coroutine::getCid());
         $id = $currentId;
         for ($level = 0; $id > 0 && $level < self::MAX_PARENT_COROUTINES; $level++) {
             $context = $coroutine::getContext($id);
@@ -130,10 +128,18 @@ final class RequestScope
                 }
             }
 
-            $id = (int) $coroutine::getPcid($id);
+            $id = self::number($coroutine::getPcid($id));
         }
 
         return null;
+    }
+
+    /**
+     * @param mixed $id Answer of the extension, which is false when there is no such coroutine
+     */
+    private static function number(mixed $id): int
+    {
+        return \is_int($id) ? $id : 0;
     }
 
     private static function store(string $coroutine, int $id, self $scope): bool

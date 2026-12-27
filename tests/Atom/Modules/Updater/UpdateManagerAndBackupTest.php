@@ -22,10 +22,12 @@ use Atom\Modules\Updater\UpdaterException;
 use Atom\Terminal\Terminal;
 use InvalidArgumentException;
 use PDO;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use ReflectionClass;
+use RuntimeException;
 
 final class UpdateManagerAndBackupTest extends TestCase
 {
@@ -528,5 +530,80 @@ final class UpdateManagerAndBackupTest extends TestCase
         // Replay attack using the exact same nonce must be rejected
         $this->expectException(ForbiddenException::class);
         $updater->handleHttpRequest($validRequest, Response::createIsolated());
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     */
+    #[DataProvider('wrongUpdaterParameters')]
+    public function testSignedRequestWithAWrongParameterDoesNotWidenTheAction(array $payload, string $name): void
+    {
+        $secret = UpdaterCrypto::generateSecretKey();
+        $updater = new UpdateManager(
+            projectRoot: $this->sandboxRoot,
+            config: $this->buildUpdaterConfig([
+                'endpoint' => ['on' => true, 'path' => '/_atom/updater', 'secretKey' => $secret, 'keyId' => 'k1', 'allowedIps' => ['10.10.4.25']],
+            ]),
+            pdo: $this->pdo,
+        );
+        $rawBody = \json_encode($payload, \JSON_THROW_ON_ERROR);
+        $request = Request::fromRequest(
+            method: 'POST',
+            uri: '/_atom/updater',
+            headers: ['Content-Type' => 'application/json', ...UpdaterCrypto::createSignedHeaders('POST', '/_atom/updater', $rawBody, $secret, 'k1')],
+            serverParams: ['REMOTE_ADDR' => '10.10.4.25'],
+            rawBody: $rawBody,
+        );
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage("'{$name}'");
+
+        $updater->handleHttpRequest($request, Response::createIsolated());
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>, string}>
+     */
+    public static function wrongUpdaterParameters(): iterable
+    {
+        yield 'module as a list would update all modules' => [['action' => 'upgrade', 'module' => ['Mail']], 'module'];
+        yield 'one path as a text would restore all files' => [['action' => 'backup:restore', 'backupId' => 'b1', 'onlyPaths' => 'config/app.php'], 'onlyPaths'];
+        yield 'number of backups as a list' => [['action' => 'backup:prune', 'keep' => [5]], 'keep'];
+    }
+
+    public function testDamagedDescriptionOfABackupIsReported(): void
+    {
+        $manager = new BackupManager($this->sandboxRoot, $this->buildUpdaterConfig());
+        $id = $manager->createBackup()->backupId;
+        \file_put_contents($manager->getBackupDirectory() . "/{$id}.manifest.json", '"text"');
+
+        self::assertSame([], $manager->listBackups());
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('unreadable or corrupted');
+        $manager->getBackup($id);
+    }
+
+    public function testDescriptionWithAWrongListIsReported(): void
+    {
+        $manager = new BackupManager($this->sandboxRoot, $this->buildUpdaterConfig());
+        $id = $manager->createBackup()->backupId;
+        \file_put_contents($manager->getBackupDirectory() . "/{$id}.manifest.json", '{"databaseTables":[["users"]]}');
+
+        self::assertSame([], $manager->listBackups());
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('unreadable or corrupted');
+        $manager->getBackup($id);
+    }
+
+    public function testCheckpointWithAWrongListIsLeftOutOfTheList(): void
+    {
+        $directory = $this->sandboxRoot . '/runtime/backups/checkpoints';
+        \file_put_contents($directory . '/good.json', '{"updateId":"good","appliedAppMigrations":["app0001"]}');
+        \file_put_contents($directory . '/wrong.json', '{"updateId":"wrong","appliedAppMigrations":[["app0001"]]}');
+        $updater = new UpdateManager($this->sandboxRoot, $this->buildUpdaterConfig(), null);
+
+        self::assertSame(['good'], \array_map(static fn(UpdateCheckpoint $cp): string => $cp->updateId, $updater->listCheckpoints()));
+        $this->expectException(InvalidArgumentException::class);
+        $updater->getCheckpoint('wrong');
     }
 }

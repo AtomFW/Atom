@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Async;
 
 use Atom\Config\Config;
+use Atom\Config\Settings;
 
 /**
  * Stateless PHP runtime & configuration capability detector (`final readonly`).
@@ -54,8 +55,8 @@ final readonly class RuntimeDetector
         ?array $loadedExtensionsOverride = null,
         ?bool $inCoroutineOverride = null,
     ): self {
-        $resolvedAppCfg = $appConfig ?? (Config::isLoaded('app') && \is_array($cfg = Config::get('app')) ? $cfg : []);
-        $resolvedAsyncCfg = $asyncConfig ?? (Config::isLoaded('async') && \is_array($aCfg = Config::get('async')) ? $aCfg : []);
+        $resolvedAppCfg = $appConfig ?? (Config::isLoaded('app') ? Config::get('app') : []);
+        $resolvedAsyncCfg = $asyncConfig ?? (Config::isLoaded('async') ? Config::get('async') : []);
 
         $sapi = \strtolower(\trim($sapiOverride ?? \PHP_SAPI));
 
@@ -104,8 +105,7 @@ final readonly class RuntimeDetector
         $canFinishEarly = $hasFastCgiFinish
             || $hasFrankenFinish
             || $hasLiteSpeedFinish
-            || $isSwooleMode
-            || $isOpenSwooleMode;
+            || $isSwooleMode;
 
         $strategy = $canFinishEarly
             ? ResponseExecutionStrategy::ReturnThenContinue
@@ -314,7 +314,7 @@ final readonly class RuntimeDetector
     {
         $useEnvFallback = $appConfig === [];
         $stateless = \is_array($appConfig['stateless'] ?? null) ? $appConfig['stateless'] : [];
-        $runtimeEngine = \strtolower(\trim((string) ($stateless['runtimeEngine'] ?? ($useEnvFallback && \function_exists('env') ? env('APP_RUNTIME_ENGINE', '') : ''))));
+        $runtimeEngine = \strtolower(\trim(Settings::text($stateless['runtimeEngine'] ?? ($useEnvFallback && \function_exists('env') ? env('APP_RUNTIME_ENGINE', '') : ''))));
 
         $swooleBlock = \is_array($stateless['swoole'] ?? null) ? $stateless['swoole'] : [];
         $openSwooleBlock = \is_array($stateless['openswoole'] ?? null) ? $stateless['openswoole'] : [];
@@ -323,7 +323,7 @@ final readonly class RuntimeDetector
         $openSwooleOnFlag = (bool) ($openSwooleBlock['on'] ?? ($useEnvFallback && \function_exists('env') ? env('OPENSWOOLE_ON', false) : false));
 
         $useAsyncEnvFallback = $asyncConfig === [];
-        $asyncDefault = \strtolower(\trim((string) (
+        $asyncDefault = \strtolower(\trim(Settings::text(
             (\is_array($asyncConfig['driver'] ?? null) ? ($asyncConfig['driver']['driver'] ?? null) : null)
             ?? ($asyncConfig['default'] ?? ($useAsyncEnvFallback && \function_exists('env') ? env('ASYNC_DRIVER', '') : ''))
         )));

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Atom\Modules\PerformanceProfiler;
 
+use Atom\Config\Settings;
+
 /**
  * Complete immutable execution & resource trace of a single request or profiled workload,
  * supporting Visual HTML rendering, AI Agent analysis export, and raw Timonix Cloud telemetry.
@@ -176,7 +178,7 @@ final readonly class ProfileTrace
                 $this->spans,
             ),
             'bottleneckSpanIds' => \array_values(\array_unique(\array_map(
-                static fn(array $b): string => (string) ($b['spanId'] ?? ''),
+                static fn(array $b): string => Settings::of($b)->string('spanId'),
                 $this->bottlenecks,
             ))),
         ];

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Log;
 
+use Atom\Config\Settings;
 use Atom\Log\Contract\LogTraceObserverInterface;
 use Atom\Uuid\Uuid;
 use Closure;
@@ -145,7 +146,7 @@ class T4LOG implements LoggerInterface
     private bool $systemLogOpened = false;
     private string $driverMode = 'log';
 
-    private string $currentLogPath;
+    private string $currentLogPath = '';
     private string $currentDevLogPath;
     private string $currentAgentLogPath = '';
     private string $nameLogFileAgent = '';
@@ -198,6 +199,7 @@ class T4LOG implements LoggerInterface
     public function __construct(#[SensitiveParameter] array $params = [])
     {
         $this->weakObservers = new WeakMap();
+        $settings = Settings::of($params);
 
         if (\array_key_exists('driver', $params) && \is_string($params['driver'])) {
             $this->driverMode = \strtolower(\trim($params['driver']));
@@ -208,15 +210,15 @@ class T4LOG implements LoggerInterface
         }
 
         if (\array_key_exists('maxTraceListeners', $params)) {
-            $this->maxTraceListeners = \clamp((int) $params['maxTraceListeners'], 1, 256);
+            $this->maxTraceListeners = \clamp($settings->int('maxTraceListeners'), 1, 256);
         }
 
         if (\array_key_exists('maxTraceFrames', $params)) {
-            $this->maxTraceFrames = \clamp((int) $params['maxTraceFrames'], 1, 64);
+            $this->maxTraceFrames = \clamp($settings->int('maxTraceFrames'), 1, 64);
         }
 
         if (\array_key_exists('maxTraceMessageBytes', $params)) {
-            $this->maxTraceMessageBytes = \clamp((int) $params['maxTraceMessageBytes'], 128, 16_384);
+            $this->maxTraceMessageBytes = \clamp($settings->int('maxTraceMessageBytes'), 128, 16_384);
         }
 
         if (\array_key_exists('systemLog', $params)) {
@@ -235,21 +237,21 @@ class T4LOG implements LoggerInterface
         }
 
         if (\array_key_exists('logRootDevDir', $params)) {
-            self::$LOG_ROOT_DEV_DIR = (string) $params['logRootDevDir'];
+            self::$LOG_ROOT_DEV_DIR = $settings->string('logRootDevDir');
         }
 
         if (\array_key_exists('message', $params)) {
-            $this->message = (string) $params['message'];
+            $this->message = $settings->string('message');
         }
 
         $this->datetimeFile = $this->sanitizeFileName(\date($this->datetimeFile));
 
         $this->nameLogFile = \array_key_exists('logFileScheme', $params)
-            ? (string) $params['logFileScheme']
+            ? $settings->string('logFileScheme')
             : (string) $this->paramParse($this->logFileScheme);
 
         $this->nameLogFileT4LOG = \array_key_exists('logFileDevScheme', $params)
-            ? (string) $params['logFileDevScheme']
+            ? $settings->string('logFileDevScheme')
             : (string) $this->paramParse($this->logFileDevScheme);
 
         $resolvedRootDir = \rtrim((string) $this->paramParse(self::$LOG_ROOT_DIR), '/\\') . \DIRECTORY_SEPARATOR;
@@ -258,16 +260,16 @@ class T4LOG implements LoggerInterface
         $this->currentDevLogPath = $resolvedRootDir . $resolvedDevSubDir . $this->filterFileName($this->nameLogFileT4LOG);
         $this->currentLogPath = $resolvedRootDir . $this->filterFileName($this->nameLogFile);
 
-        $agentCfg = \is_array($params['agentLog'] ?? null) ? $params['agentLog'] : [];
-        $this->agentLogEnabled = (bool) ($agentCfg['on'] ?? $params['agentLogEnabled'] ?? false);
-        $this->agentLogSubDir = \trim((string) ($agentCfg['subDir'] ?? $params['agentLogSubDir'] ?? 'agent'), '/\\') ?: 'agent';
-        $this->agentLogFormat = \strtolower(\trim((string) ($agentCfg['format'] ?? $params['agentLogFormat'] ?? 'jsonl')));
-        $this->agentIncludeLifecycle = (bool) ($agentCfg['includeLifecycle'] ?? $params['agentIncludeLifecycle'] ?? false);
+        $agent = $settings->section('agentLog');
+        $this->agentLogEnabled = $agent->bool('on', $settings->bool('agentLogEnabled'));
+        $this->agentLogSubDir = \trim($agent->string('subDir', $settings->string('agentLogSubDir', 'agent')), '/\\') ?: 'agent';
+        $this->agentLogFormat = \strtolower(\trim($agent->string('format', $settings->string('agentLogFormat', 'jsonl'))));
+        $this->agentIncludeLifecycle = $agent->bool('includeLifecycle', $settings->bool('agentIncludeLifecycle'));
 
         $defaultAgentScheme = $this->agentLogFormat === 'text'
             ? '{{date_file}}_agent.log'
             : '{{date_file}}_agent.jsonl';
-        $rawAgentScheme = (string) ($agentCfg['fileScheme'] ?? $params['agentLogFileScheme'] ?? $defaultAgentScheme);
+        $rawAgentScheme = $agent->string('fileScheme', $settings->string('agentLogFileScheme', $defaultAgentScheme));
         $this->nameLogFileAgent = (string) $this->paramParse($rawAgentScheme);
         $this->currentAgentLogPath = $resolvedRootDir
             . $this->agentLogSubDir
@@ -276,32 +278,26 @@ class T4LOG implements LoggerInterface
 
         $defaultProjectRoot = \realpath(__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..')
             ?: (__DIR__ . \DIRECTORY_SEPARATOR . '..' . \DIRECTORY_SEPARATOR . '..');
-        $projectRoot = (string) ($agentCfg['projectRoot'] ?? $params['projectRoot'] ?? $defaultProjectRoot);
+        $projectRoot = $agent->string('projectRoot', $settings->string('projectRoot', $defaultProjectRoot));
 
-        $rawDbCfg = \is_array($params['databaseConfig'] ?? null)
-            ? $params['databaseConfig']
-            : (\is_array($agentCfg['databaseConfig'] ?? null) ? $agentCfg['databaseConfig'] : []);
-        $dbTargets = $rawDbCfg !== [] ? LogAnonymizer::extractDatabaseTargets($rawDbCfg) : ['dbNames' => [], 'dbHosts' => [], 'secrets' => []];
-
-        $extraDbNames = \is_array($agentCfg['knownDbNames'] ?? null) ? $agentCfg['knownDbNames'] : [];
-        $extraDbHosts = \is_array($agentCfg['knownDbHosts'] ?? null) ? $agentCfg['knownDbHosts'] : [];
-        $extraSecrets = \is_array($agentCfg['knownSecrets'] ?? null) ? $agentCfg['knownSecrets'] : [];
+        $database = \is_array($params['databaseConfig'] ?? null) ? $settings->section('databaseConfig') : $agent->section('databaseConfig');
+        $dbTargets = LogAnonymizer::extractDatabaseTargets($database->all());
 
         $this->agentAnonymizer = new LogAnonymizer(
             projectRoot: $projectRoot,
-            salt: (string) ($agentCfg['salt'] ?? $params['agentSalt'] ?? 'atom-agent-telemetry'),
-            relativePaths: (bool) ($agentCfg['relativePaths'] ?? $params['agentRelativePaths'] ?? true),
-            anonymizeSensitive: (bool) ($agentCfg['anonymizeSensitive'] ?? $params['agentAnonymizeSensitive'] ?? true),
-            knownDbNames: [...$dbTargets['dbNames'], ...$extraDbNames],
-            knownDbHosts: [...$dbTargets['dbHosts'], ...$extraDbHosts],
-            knownSecrets: [...$dbTargets['secrets'], ...$extraSecrets],
+            salt: $agent->string('salt', $settings->string('agentSalt', 'atom-agent-telemetry')),
+            relativePaths: $agent->bool('relativePaths', $settings->bool('agentRelativePaths', true)),
+            anonymizeSensitive: $agent->bool('anonymizeSensitive', $settings->bool('agentAnonymizeSensitive', true)),
+            knownDbNames: [...$dbTargets['dbNames'], ...Settings::texts($agent->section('knownDbNames')->all())],
+            knownDbHosts: [...$dbTargets['dbHosts'], ...Settings::texts($agent->section('knownDbHosts')->all())],
+            knownSecrets: [...$dbTargets['secrets'], ...Settings::texts($agent->section('knownSecrets')->all())],
         );
 
-        $this->maxFileSizeBytes = \max(0, (int) ($params['maxFileSizeBytes'] ?? 0));
-        $this->maxFiles = \max(0, (int) ($params['maxFiles'] ?? 0));
+        $this->maxFileSizeBytes = \max(0, $settings->int('maxFileSizeBytes'));
+        $this->maxFiles = \max(0, $settings->int('maxFiles'));
         $this->stdoutJson = (bool) ($params['stdoutJson'] ?? false);
 
-        $repeatSeconds = (int) ($params['repeatSeconds'] ?? 0);
+        $repeatSeconds = $settings->int('repeatSeconds');
         if ($repeatSeconds > 0 && !\in_array($this->driverMode, ['null', 'stdout', 'native'], true)) {
             $this->repeatedEntries = new RepeatedEntries($resolvedRootDir . '.repeats.json', $repeatSeconds);
         }
@@ -700,15 +696,15 @@ class T4LOG implements LoggerInterface
      */
     public static function optionsFrom(mixed $config): array
     {
-        $config = \is_array($config) ? $config : [];
-        $driver = \is_array($config['driver'] ?? null) ? $config['driver'] : [];
+        $settings = Settings::of($config);
+        $driver = $settings->section('driver');
 
         return [
-            'level' => $driver['level'] ?? '',
-            'maxFiles' => (int) ($driver['maxFiles'] ?? 0),
-            'maxFileSizeBytes' => (int) ($driver['maxFileSizeBytes'] ?? 0),
-            'stdoutJson' => (bool) ($driver['json'] ?? false),
-            'repeatSeconds' => (int) ($config['repeatSeconds'] ?? 0),
+            'level' => $driver->all()['level'] ?? '',
+            'maxFiles' => $driver->int('maxFiles'),
+            'maxFileSizeBytes' => $driver->int('maxFileSizeBytes'),
+            'stdoutJson' => $driver->bool('json'),
+            'repeatSeconds' => $settings->int('repeatSeconds'),
         ];
     }
 
@@ -1385,7 +1381,7 @@ class T4LOG implements LoggerInterface
 
     private static function visitorAddress(): string
     {
-        return (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
+        return Settings::of($_SERVER)->string('REMOTE_ADDR', '127.0.0.1');
     }
 
     /**
@@ -1393,6 +1389,7 @@ class T4LOG implements LoggerInterface
      * without altering or replacing standard operational logs.
      *
      * @param array<string, mixed> $context
+     * @param array{function: string, line: string, file: string, class: string} $place
      */
     private function writeAgentLogEntry(int $priority, string $message, array $context, array $place): void
     {
@@ -1708,7 +1705,7 @@ class T4LOG implements LoggerInterface
         $this->releaseGlobalHandlersInternal();
         // A folder removed in the meantime (temporary projects, tests) must not come back only for the closing entry.
         $writesToFile = !\in_array($this->driverMode, ['null', 'stdout', 'native'], true);
-        if (!$writesToFile || (isset($this->currentLogPath) && \is_dir(\dirname($this->filterFileName($this->currentLogPath))))) {
+        if (!$writesToFile || ($this->currentLogPath !== '' && \is_dir(\dirname($this->filterFileName($this->currentLogPath))))) {
             try {
                 $this->writeSummaries($this->repeatedEntries?->finish() ?? []);
             } catch (Throwable) {

@@ -7,8 +7,10 @@ namespace Atom\Async;
 use Atom\Atom;
 use Atom\Cache\RespConnections;
 use Atom\Config\Config;
+use Atom\Config\Settings;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
+use ReflectionMethod;
 use RuntimeException;
 use Throwable;
 
@@ -20,6 +22,7 @@ use Throwable;
  * - Automatically detects `OpenSwoole\Http\Server` or `Swoole\Http\Server` and enables preemptive coroutine I/O hooks.
  * - Translates incoming coroutine HTTP requests into isolated stateless `Atom\HttpFoundation\Request` DTOs.
  * - Captures status, headers, and cookies via `Response::createIsolated()` without calling native `header()`.
+ * - Serves HTTPS itself when `sslCertFile` and `sslKeyFile` are set; behind a proxy that does it they stay empty.
  * - Calls `$rawResponse->end($body)` FIRST to send the response immediately to the user, and THEN executes
  *   all queued post-response async tasks (`$app->flushAfterResponse()`) with zero client wait time!
  */
@@ -36,6 +39,8 @@ final class OpenSwooleServer
     private int $maxCoroutine;
     private string $pidFile;
     private bool $preferOpenSwoole;
+    private readonly string $sslCertFile;
+    private readonly string $sslKeyFile;
 
     /**
      * @param array<string, mixed> $options
@@ -44,33 +49,40 @@ final class OpenSwooleServer
         private readonly Atom $app,
         array $options = [],
     ) {
-        $this->host = (string) ($options['host'] ?? '0.0.0.0');
-        $this->port = \clamp((int) ($options['port'] ?? 9501), 1, 65535);
-        $this->workerNum = \clamp((int) ($options['workerNum'] ?? 0), 0, 1024);
-        $this->maxRequest = \clamp((int) ($options['maxRequest'] ?? 10_000), 0, 10_000_000);
-        $this->maxWaitTime = \clamp((int) ($options['maxWaitTime'] ?? 30), 1, 3600);
-        $this->enableCoroutine = (bool) ($options['enableCoroutine'] ?? true);
-        $this->maxCoroutine = \clamp((int) ($options['maxCoroutine'] ?? 100_000), 64, 10_000_000);
-        $this->preferOpenSwoole = (bool) ($options['preferOpenSwoole'] ?? true);
+        $settings = Settings::of($options);
+        $this->sslCertFile = $settings->string('sslCertFile');
+        $this->sslKeyFile = $settings->string('sslKeyFile');
+        $this->host = $settings->string('host', '0.0.0.0');
+        $this->port = \clamp($settings->int('port', 9501), 1, 65535);
+        $this->workerNum = \clamp($settings->int('workerNum'), 0, 1024);
+        $this->maxRequest = \clamp($settings->int('maxRequest', 10_000), 0, 10_000_000);
+        $this->maxWaitTime = \clamp($settings->int('maxWaitTime', 30), 1, 3600);
+        $this->enableCoroutine = $settings->bool('enableCoroutine', true);
+        $this->maxCoroutine = \clamp($settings->int('maxCoroutine', 100_000), 64, 10_000_000);
+        $this->preferOpenSwoole = $settings->bool('preferOpenSwoole', true);
 
         $defaultPid = (Atom::$ROOT_DIR !== '' ? \rtrim(Atom::$ROOT_DIR, '/\\') : \dirname(__DIR__, 2))
             . \DIRECTORY_SEPARATOR . 'runtime' . \DIRECTORY_SEPARATOR . 'temp' . \DIRECTORY_SEPARATOR . 'openswoole.pid';
-        $this->pidFile = (string) ($options['pidFile'] ?? $defaultPid);
+        $this->pidFile = $settings->string('pidFile', $defaultPid);
     }
 
     /**
      * Builds an `OpenSwooleServer` from `config/app.php` (`stateless.openswoole` / `stateless.swoole`).
      *
      * @param array<string, mixed>|null $appConfig
+     * @param array<string, mixed> $options Settings that replace those from the configuration
      */
-    public static function fromConfig(Atom $app, ?array $appConfig = null): self
-    {
-        $cfg = $appConfig ?? (Config::isLoaded('app') && \is_array($loaded = Config::get('app')) ? $loaded : []);
-        $stateless = \is_array($cfg['stateless'] ?? null) ? $cfg['stateless'] : [];
-        $engine = \strtolower(\trim((string) ($stateless['runtimeEngine'] ?? 'openswoole')));
+    public static function fromConfig(
+        Atom $app,
+        ?array $appConfig = null,
+        array $options = [],
+    ): self {
+        $cfg = $appConfig ?? (Config::isLoaded('app') ? Config::get('app') : []);
+        $stateless = Settings::of($cfg)->section('stateless');
+        $engine = \strtolower(\trim($stateless->string('runtimeEngine', 'openswoole')));
 
-        $swooleCfg = \is_array($stateless['swoole'] ?? null) ? $stateless['swoole'] : [];
-        $openSwooleCfg = \is_array($stateless['openswoole'] ?? null) ? $stateless['openswoole'] : [];
+        $swooleCfg = $stateless->section('swoole')->all();
+        $openSwooleCfg = $stateless->section('openswoole')->all();
 
         $preferOpen = $engine === 'openswoole'
             || !empty($openSwooleCfg['on'])
@@ -82,7 +94,7 @@ final class OpenSwooleServer
 
         $merged['preferOpenSwoole'] = $preferOpen;
 
-        return new self($app, $merged);
+        return new self($app, Settings::of(\array_replace($merged, $options))->all());
     }
 
     /**
@@ -148,7 +160,7 @@ final class OpenSwooleServer
             : [\implode('\\', ['Swoole', 'Runtime']), \implode('\\', ['OpenSwoole', 'Runtime'])];
 
         foreach ($candidates as $runtimeCls) {
-            if (\class_exists($runtimeCls) && \method_exists($runtimeCls, 'enableCoroutine')) {
+            if (\class_exists($runtimeCls)) {
                 try {
                     $ref = new \ReflectionMethod($runtimeCls, 'enableCoroutine');
                     if ($ref->getNumberOfParameters() >= 2 && \defined($runtimeCls . '::HOOK_ALL')) {
@@ -156,7 +168,8 @@ final class OpenSwooleServer
                         $hookAll = \constant($runtimeCls . '::HOOK_ALL');
                         foreach (['HOOK_FILE', 'HOOK_STDIO'] as $fileHook) {
                             if (\defined("{$runtimeCls}::{$fileHook}")) {
-                                $hookAll &= ~(int) \constant("{$runtimeCls}::{$fileHook}");
+                                $hook = \constant("{$runtimeCls}::{$fileHook}");
+                                $hookAll &= \is_int($hook) ? ~$hook : -1;
                             }
                         }
                         $runtimeCls::enableCoroutine(true, $hookAll);
@@ -175,8 +188,10 @@ final class OpenSwooleServer
 
     /**
      * Converts an `OpenSwoole\Http\Request` / `Swoole\Http\Request` (or compatible object) into an isolated `Atom\HttpFoundation\Request`.
+     *
+     * @param bool $isHttps True when this server encrypts the connection itself, because the extension does not tell it
      */
-    public static function createAtomRequest(object $rawRequest): Request
+    public static function createAtomRequest(object $rawRequest, bool $isHttps = false): Request
     {
         $rawServer = isset($rawRequest->server) && \is_array($rawRequest->server) ? $rawRequest->server : [];
         $rawHeaders = isset($rawRequest->header) && \is_array($rawRequest->header) ? $rawRequest->header : [];
@@ -193,11 +208,14 @@ final class OpenSwooleServer
             }
             $normalizedServer['HTTP_' . $upper] = $hVal;
         }
+        if ($isHttps) {
+            $normalizedServer['HTTPS'] = 'on';
+        }
 
-        $query = isset($rawRequest->get) && \is_array($rawRequest->get) ? $rawRequest->get : [];
-        $post = isset($rawRequest->post) && \is_array($rawRequest->post) ? $rawRequest->post : [];
-        $cookies = isset($rawRequest->cookie) && \is_array($rawRequest->cookie) ? $rawRequest->cookie : [];
-        $files = isset($rawRequest->files) && \is_array($rawRequest->files) ? $rawRequest->files : [];
+        $query = Settings::of($rawRequest->get ?? null)->all();
+        $post = Settings::of($rawRequest->post ?? null)->all();
+        $cookies = Settings::of($rawRequest->cookie ?? null)->all();
+        $files = Settings::of($rawRequest->files ?? null)->all();
 
         $rawBody = null;
         if (\method_exists($rawRequest, 'rawContent')) {
@@ -227,7 +245,7 @@ final class OpenSwooleServer
      */
     public function dispatchRequest(object $rawRequest, object $rawResponse): string
     {
-        $atomRequest = self::createAtomRequest($rawRequest);
+        $atomRequest = self::createAtomRequest($rawRequest, $this->isHttps());
         $atomResponse = Response::createIsolated();
         $body = '';
         $this->app->becomeServer($this->preferOpenSwoole);
@@ -318,6 +336,7 @@ final class OpenSwooleServer
             );
         }
 
+        $httpsSettings = $this->httpsSettings();
         if ($this->enableCoroutine) {
             self::enableCoroutineRuntimeHooks($this->preferOpenSwoole);
         }
@@ -330,7 +349,9 @@ final class OpenSwooleServer
             \mkdir($pidDir, 0750, true);
         }
 
-        $server = new $serverClass($this->host, $this->port);
+        $server = $this->isHttps()
+            ? new $serverClass($this->host, $this->port, self::defaultMode($serverClass), self::flag('SWOOLE_SOCK_TCP') | self::flag('SWOOLE_SSL'))
+            : new $serverClass($this->host, $this->port);
         if (\method_exists($server, 'set')) {
             $settings = [
                 'max_request' => $this->maxRequest,
@@ -339,6 +360,7 @@ final class OpenSwooleServer
                 'max_coroutine' => $this->maxCoroutine,
                 'pid_file' => $this->pidFile,
                 'http_compression' => true,
+                ...$httpsSettings,
             ];
             if ($this->workerNum > 0) {
                 $settings['worker_num'] = $this->workerNum;
@@ -367,6 +389,64 @@ final class OpenSwooleServer
         if (\method_exists($server, 'start')) {
             $server->start();
         }
+    }
+
+    public function isHttps(): bool
+    {
+        return $this->sslCertFile !== '' || $this->sslKeyFile !== '';
+    }
+
+    /**
+     * @return array<string, string|int> Settings of the extension, empty when the server works without encryption
+     * @throws RuntimeException When the certificate cannot be used, so the server never starts without it by mistake
+     */
+    private function httpsSettings(): array
+    {
+        if (!$this->isHttps()) {
+            return [];
+        }
+
+        foreach (['sslCertFile' => $this->sslCertFile, 'sslKeyFile' => $this->sslKeyFile] as $name => $file) {
+            if ($file === '' || !\is_file($file) || !\is_readable($file)) {
+                throw new RuntimeException("HTTPS needs a certificate and its key, but the file from `{$name}` is missing or not readable: '{$file}'.");
+            }
+        }
+        if (\extension_loaded('openssl')) {
+            $pem = (string) \file_get_contents($this->sslKeyFile);
+            if (\str_contains($pem, 'ENCRYPTED')) {
+                throw new RuntimeException('The key from `sslKeyFile` is protected with a passphrase, which the extension cannot open. Use a key without it, readable only by the user of the server.');
+            }
+            $key = \openssl_pkey_get_private($pem);
+            if ($key === false || !\openssl_x509_check_private_key((string) \file_get_contents($this->sslCertFile), $key)) {
+                throw new RuntimeException('The key from `sslKeyFile` does not belong to the certificate from `sslCertFile`.');
+            }
+        }
+
+        return [
+            'ssl_cert_file' => $this->sslCertFile,
+            'ssl_key_file' => $this->sslKeyFile,
+            'ssl_protocols' => self::flag('SWOOLE_SSL_TLSv1_2') | self::flag('SWOOLE_SSL_TLSv1_3'),
+        ];
+    }
+
+    /**
+     * Value of a constant that both extensions define, unless they were built without OpenSSL.
+     */
+    private static function flag(string $name): int
+    {
+        $value = \defined($name) ? \constant($name) : null;
+
+        return \is_int($value) ? $value : throw new RuntimeException("The installed extension cannot serve HTTPS, because it has no {$name}.");
+    }
+
+    /**
+     * Mode of processes that the extension uses when none is given. It has to be given to set the type of the socket.
+     */
+    private static function defaultMode(string $serverClass): int
+    {
+        $mode = new ReflectionMethod($serverClass, '__construct')->getParameters()[2]->getDefaultValue();
+
+        return \is_int($mode) ? $mode : self::flag('SWOOLE_PROCESS');
     }
 
     /**
@@ -422,6 +502,7 @@ final class OpenSwooleServer
             'extensionInstalled' => $resolvedCls !== null,
             'host' => $this->host,
             'port' => $this->port,
+            'https' => $this->isHttps(),
             'workerNum' => $this->workerNum,
             'maxRequest' => $this->maxRequest,
             'maxWaitTime' => $this->maxWaitTime,

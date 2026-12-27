@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Permission;
 
+use Atom\Config\Settings;
 use InvalidArgumentException;
 
 /**
@@ -66,15 +67,16 @@ final readonly class RoleBook
         foreach ((array) ($config['permissions'] ?? []) as $name => $description) {
             // Both 'articles.edit' and 'articles.edit' => 'Editing articles' are accepted.
             $isDescribed = \is_string($name);
-            $permissions[PermissionPattern::assertName($isDescribed ? $name : (string) $description)] = $isDescribed ? (string) $description : '';
+            $description = self::text($description);
+            $permissions[PermissionPattern::assertName($isDescribed ? $name : $description)] = $isDescribed ? $description : '';
         }
 
         $book = new self(
             (array) ($config['roles'] ?? []),
             self::readNames($config['superRoles'] ?? 'super_admin'),
             $permissions === [] ? [] : $permissions + self::MANAGEMENT,
-            (string) ($config['guestRole'] ?? 'guest'),
-            (string) ($config['signedInRole'] ?? 'user'),
+            self::text($config['guestRole'] ?? 'guest'),
+            self::text($config['signedInRole'] ?? 'user'),
             self::readAutomatic((array) ($config['automaticRoles'] ?? [])),
         );
         foreach ($book->automaticRoles as $list => $roles) {
@@ -221,8 +223,7 @@ final readonly class RoleBook
      */
     private static function readRole(string $name, mixed $role, string $from): array
     {
-        $unknown = \is_array($role) ? \array_diff(\array_keys($role), ['inherits', 'allow', 'deny']) : ['?'];
-        if ($unknown !== []) {
+        if (!\is_array($role) || \array_diff(\array_keys($role), ['inherits', 'allow', 'deny']) !== []) {
             throw new InvalidArgumentException("The role \"{$name}\" must be an array with the keys inherits, allow and deny.");
         }
 
@@ -241,7 +242,8 @@ final readonly class RoleBook
         $read = [];
         foreach (\is_array($rules) ? $rules : self::readNames($rules) as $key => $value) {
             $isSourced = \is_string($key);
-            $read[PermissionPattern::assertPattern($isSourced ? $key : (string) $value)] = $isSourced ? (string) $value : $from;
+            $value = self::text($value);
+            $read[PermissionPattern::assertPattern($isSourced ? $key : $value)] = $isSourced ? $value : $from;
         }
 
         return $read;
@@ -259,7 +261,7 @@ final readonly class RoleBook
                 throw new InvalidArgumentException('"automaticRoles" must look like [\'users.status_id\' => [\'pending_verification\' => \'unverified\']].');
             }
             foreach ($roles as $value => $role) {
-                $read[(string) $list][(string) $value] = self::assertRole((string) $role);
+                $read[(string) $list][(string) $value] = self::assertRole(self::text($role));
             }
         }
 
@@ -271,8 +273,18 @@ final readonly class RoleBook
      */
     private static function readNames(mixed $names): array
     {
-        $names = \is_array($names) ? $names : \explode(',', (string) $names);
+        $names = \is_array($names) ? Settings::texts($names) : \explode(',', self::text($names));
 
-        return \array_values(\array_diff(\array_map(static fn(mixed $name): string => \trim((string) $name), $names), ['']));
+        return \array_values(\array_diff(\array_map(\trim(...), $names), ['']));
+    }
+
+    /**
+     * @throws InvalidArgumentException When a list was written where one text belongs
+     */
+    private static function text(mixed $value): string
+    {
+        [$text] = Settings::texts([$value]);
+
+        return $text;
     }
 }

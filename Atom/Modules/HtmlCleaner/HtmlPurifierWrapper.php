@@ -202,9 +202,7 @@ final class HtmlPurifierWrapper
 
     public function purify(string $html, mixed $configSpec = null): string
     {
-        return $configSpec === null
-            ? $this->purifier->purify($html)
-            : $this->purifier->purify($html, $configSpec);
+        return $this->purifier->purify($html, $configSpec ? \HTMLPurifier_Config::create($configSpec) : null);
     }
 
     /**

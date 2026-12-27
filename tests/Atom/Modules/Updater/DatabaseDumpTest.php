@@ -182,4 +182,15 @@ final class DatabaseDumpTest extends TestCase
 
         return $snapshot;
     }
+
+    public function testBinaryValueGivenAsAStreamIsWrittenWithItsContent(): void
+    {
+        $stream = \fopen('php://memory', 'w+b');
+        self::assertIsResource($stream);
+        \fwrite($stream, "a\0b");
+        \rewind($stream);
+        $dump = new DatabaseDump($this->databaseWithRows('sqlite'));
+
+        self::assertSame("a\0b", new \ReflectionMethod($dump, 'literal')->invoke($dump, $stream, true));
+    }
 }

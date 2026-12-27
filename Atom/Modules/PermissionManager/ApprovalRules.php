@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\PermissionManager;
 
+use Atom\Config\Settings;
 use Atom\Permission\PermissionComparison;
 use Atom\Permission\PermissionGrants;
 use Atom\Permission\PermissionPattern;
@@ -32,14 +33,14 @@ final readonly class ApprovalRules
     public static function fromConfig(array $config): self
     {
         $names = static fn(mixed $names): array => \array_values(\array_diff(
-            \array_map(static fn(mixed $name): string => \trim((string) $name), \is_array($names) ? $names : \explode(',', (string) $names)),
+            \array_map(\trim(...), \is_array($names) ? Settings::texts($names) : \explode(',', Settings::text($names))),
             [''],
         ));
 
         return new self(
             \array_map(RoleBook::assertRole(...), $names($config['roles'] ?? '')),
             \array_map(PermissionPattern::assertPattern(...), $names($config['permissions'] ?? '')),
-            \max(1, (int) ($config['hours'] ?? 72)),
+            \max(1, Settings::of($config)->int('hours', 72)),
         );
     }
 

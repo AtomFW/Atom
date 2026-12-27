@@ -273,10 +273,11 @@ final readonly class TranslationExchange
                 continue;
             }
             $text = \str_replace("\r\n", "\n", self::unquote($text));
+            $known = $texts[$key] ?? [];
             if ($form === '') {
                 $texts[$key] = $text;
-            } elseif (!\is_string($texts[$key] ?? [])) {
-                $texts[$key][$form] = $text;
+            } elseif (\is_array($known)) {
+                $texts[$key] = [...$known, $form => $text];
             } else {
                 throw new TranslationException("The text \"{$key}\" is in the file with forms and without them.");
             }
@@ -303,13 +304,15 @@ final readonly class TranslationExchange
             $key = (string) $key;
             $end = (int) \strrpos($key, '.');
             $form = \substr($key, $end + 1);
+            $whole = \substr($key, 0, $end);
+            $known = $texts[$whole] ?? [];
             // A text may also be named "other", without being a form.
             if ($end === 0 || !TranslationText::isForm($form) || $this->translator->has($key)) {
                 $texts[$key] = $text;
-            } elseif (!\is_string($texts[\substr($key, 0, $end)] ?? [])) {
-                $texts[\substr($key, 0, $end)][$form] = $text;
+            } elseif (\is_array($known)) {
+                $texts[$whole] = [...$known, $form => $text];
             } else {
-                throw new TranslationException('The text "' . \substr($key, 0, $end) . '" is in the file with forms and without them.');
+                throw new TranslationException("The text \"{$whole}\" is in the file with forms and without them.");
             }
         }
 
@@ -335,10 +338,15 @@ final readonly class TranslationExchange
             if ($text === null || $text === '' || $text === []) {
                 continue;
             }
-            if (!\is_string($text) && !(\is_array($text) && \array_all($text, static fn(mixed $form): bool => \is_string($form)))) {
+            $correct = match (true) {
+                \is_string($text) => $text,
+                \is_array($text) => TranslationText::forms($text),
+                default => null,
+            };
+            if ($correct === null) {
                 throw new TranslationException("The text \"{$key}\" must be a text or forms for numbers.");
             }
-            $texts[(string) $key] = $text;
+            $texts[(string) $key] = $correct;
         }
 
         return $texts;

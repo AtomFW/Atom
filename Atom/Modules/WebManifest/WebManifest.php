@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\WebManifest;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\Modules\Contract\Module;
 use Atom\Modules\Contract\PageModuleInterface;
 use Override;
@@ -23,9 +24,9 @@ final class WebManifest extends Module implements PageModuleInterface
     #[Override]
     public function preparePage(Atom $app): void
     {
-        $settings = $app->config->get('app')['webManifest'] ?? [];
+        $settings = Settings::of($app->config->get('app'))->section('webManifest');
         $path = $app->resourcesPath->all()['webManifest'];
-        if (empty($settings['on']) || empty($settings['autoSave']) || $app->isMicroserviceMode() || \file_exists($path)) {
+        if (!$settings->bool('on') || !$settings->bool('autoSave') || $app->isMicroserviceMode() || \file_exists($path)) {
             return;
         }
 
@@ -44,14 +45,16 @@ final class WebManifest extends Module implements PageModuleInterface
         }
 
         $config = ($app ?? Atom::$app)->config->get('app');
+        $look = Settings::of($config)->section('webManifest')->all();
+        $head = Settings::of($config)->section('head')->all();
 
         return $this->manifest = new WebAppManifest([
             'name' => $config['name'],
             'short_name' => $config['name'],
             'start_url' => $config['uri'],
-            'theme_color' => $config['webManifest']['colorTheme'],
-            'background_color' => $config['webManifest']['backgroundColor'],
-            'description' => $config['head']['description'],
+            'theme_color' => $look['colorTheme'] ?? null,
+            'background_color' => $look['backgroundColor'] ?? null,
+            'description' => $head['description'] ?? null,
             'lang' => $config['locale'],
         ]);
     }

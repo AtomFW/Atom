@@ -27,8 +27,7 @@ final readonly class RouteReview
     {
         $input = CommandInput::read('route:review', $written, options: ['all?']);
         $routes = $this->routes();
-        $isForgotten = static fn(array $route): bool => $route['access']->isOpen() && !$route['access']->isPublic;
-        $forgotten = \array_filter($routes, $isForgotten);
+        $forgotten = \array_filter($routes, static fn(array $route): bool => $route['access']->isOpen() && !$route['access']->isPublic);
         $shown = $input->has('all') ? $routes : $forgotten;
 
         if ($shown !== []) {

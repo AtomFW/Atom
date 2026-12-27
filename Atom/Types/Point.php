@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Types;
 
+use Atom\Config\Settings;
 use Atom\DataBase\Schema\Type\PointType;
 use Atom\Filter\TypeConvertibleInterface;
 use InvalidArgumentException;
@@ -120,9 +121,11 @@ final readonly class Point implements TypeConvertibleInterface, Stringable
         }
 
         if (is_array($value)) {
-            $lat = (float) ($value['latitude'] ?? $value['lat'] ?? $value[0] ?? 0.0);
-            $lng = (float) ($value['longitude'] ?? $value['lng'] ?? $value['lon'] ?? $value[1] ?? 0.0);
-            return new self($lat, $lng);
+            $given = Settings::of($value);
+            return new self(
+                $given->float('latitude', $given->float('lat', $given->float('0'))),
+                $given->float('longitude', $given->float('lng', $given->float('lon', $given->float('1')))),
+            );
         }
 
         if (is_string($value)) {

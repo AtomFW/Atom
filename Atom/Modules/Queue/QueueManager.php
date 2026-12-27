@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Queue;
 
+use Atom\Config\Settings;
 use Atom\DataBase\Database;
 use Atom\Modules\Queue\Driver\DoctrineDriver;
 use Atom\Modules\Queue\Driver\MessageDriverInterface;
@@ -48,12 +49,13 @@ final class QueueManager
      */
     public function __construct(#[SensitiveParameter] QueueConfig|array $cfg, array $handlers = [], ?callable $onFailure = null)
     {
-        $this->config = $cfg instanceof QueueConfig ? $cfg : new QueueConfig(...$cfg);
+        $this->config = $cfg instanceof QueueConfig ? $cfg : QueueConfig::fromArray($cfg);
         $this->serializer = new Serializer([new ObjectNormalizer()], [new JsonEncoder()]);
         $this->onFailure = $onFailure !== null ? $onFailure(...) : null;
 
         foreach ($handlers as $msgClass => $handlerList) {
-            $this->handlers[$msgClass] = \is_array($handlerList) ? \array_values($handlerList) : [$handlerList];
+            // One handler may also be an array: [$object, 'method'].
+            $this->handlers[$msgClass] = \is_callable($handlerList) ? [$handlerList] : \array_values($handlerList);
         }
 
         foreach ($this->config->drivers as $name => $info) {
@@ -66,6 +68,7 @@ final class QueueManager
      */
     private function createDriverFromDsn(#[SensitiveParameter] string $dsn, #[SensitiveParameter] array $options = []): MessageDriverInterface
     {
+        $settings = Settings::of($options);
         $lower = \strtolower($dsn);
         if (\str_starts_with($lower, 'redis://') || \str_starts_with($lower, 'rediss://')) {
             $uri = new Uri($dsn);
@@ -80,8 +83,8 @@ final class QueueManager
             }
 
             $tls = \str_starts_with($lower, 'rediss://');
-            $timeout = isset($options['timeout']) ? (float) $options['timeout'] : 2.5;
-            $queueName = $path !== '' ? $path : (string) ($options['queue'] ?? 'default');
+            $timeout = $settings->float('timeout', 2.5);
+            $queueName = $path !== '' ? $path : $settings->string('queue', 'default');
 
             if (!empty($options['redis']) && $options['redis'] instanceof \Redis) {
                 return new RedisDriver($options['redis'], $queueName);
@@ -108,7 +111,7 @@ final class QueueManager
                 );
             }
 
-            return new DoctrineDriver($database, (string) ($options['table'] ?? 'queue_messages'));
+            return new DoctrineDriver($database, $settings->string('table', 'queue_messages'));
         }
 
         throw new \InvalidArgumentException('Unsupported DSN: ' . $dsn);
@@ -241,7 +244,7 @@ final class QueueManager
     private function takeMessage(MessageDriverInterface $driver, string $id, int $leaseMs): ?array
     {
         $env = $driver->getMessage($id);
-        if ($env === null || (int) ($env['available_at'] ?? 0) > (int) (\microtime(true) * 1000)) {
+        if ($env === null || Settings::of($env)->int('available_at') > (int) (\microtime(true) * 1000)) {
             return null;
         }
 
@@ -254,7 +257,7 @@ final class QueueManager
     private function processMessage(MessageDriverInterface $driver, string $id, array $env): void
     {
         try {
-            $class = (string) ($env['class'] ?? '');
+            $class = Settings::of($env)->string('class');
             $handlers = $this->handlers[$class] ?? [];
             if ($handlers === []) {
                 throw new \RuntimeException("No handler is registered for the task {$class}.");
@@ -278,7 +281,7 @@ final class QueueManager
      */
     private function retryOrDrop(MessageDriverInterface $driver, string $id, array $env, \Throwable $e): void
     {
-        $env['attempts'] = (int) ($env['attempts'] ?? 0) + 1;
+        $env['attempts'] = Settings::of($env)->int('attempts') + 1;
         $meta = \is_array($env['meta'] ?? null) ? $env['meta'] : [];
         $env['meta'] = [...$meta, 'run_by' => ServerIdentity::current()->uuid];
         $rp = $this->config->retryPolicy;
@@ -303,7 +306,7 @@ final class QueueManager
      */
     private function serverIn(array $env, string $role): string
     {
-        return (string) ($env['meta'][$role] ?? 'unknown');
+        return Settings::of($env)->section('meta')->string($role, 'unknown');
     }
 
     /**

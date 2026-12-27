@@ -941,7 +941,7 @@ Temporary files created during test runs are stored in `runtime/temp/` and clean
 # Run PHPUnit tests (Core + App + Modules)
 composer test
 
-# Run PHPStan static analysis (level 5)
+# Run PHPStan static analysis (level 10)
 composer stan
 
 # Run PHPCS code style check / auto-fix

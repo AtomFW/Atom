@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Queue\Driver;
 
+use Atom\Config\Settings;
 use Atom\DataBase\Database;
+use Atom\DataBase\Row;
 use Atom\DataBase\Schema\Collation;
 use Atom\DataBase\Schema\SchemaBuilder;
 use Atom\DataBase\Schema\TableDefinition;
@@ -42,7 +44,7 @@ final readonly class DoctrineDriver implements MessageDriverInterface
             fn(): array => $this->database->pluck($this->table, 'id', orderBy: 'created_at', limit: 0),
         );
 
-        return \array_values(\array_map(static fn(mixed $key): string => (string) $key, $keys));
+        return \array_values(\array_map(Row::toString(...), $keys));
     }
 
     #[\Override]
@@ -58,13 +60,15 @@ final readonly class DoctrineDriver implements MessageDriverInterface
             ? \json_decode($row['meta'], true)
             : [];
 
+        $saved = new Row($row);
+
         return [
-            'id' => (string) $row['id'],
-            'class' => (string) $row['class'],
+            'id' => $saved->string('id'),
+            'class' => $saved->string('class'),
             'body' => $decodedBody,
-            'attempts' => (int) $row['attempts'],
-            'available_at' => (int) $row['available_at'],
-            'created_at' => (int) $row['created_at'],
+            'attempts' => $saved->int('attempts'),
+            'available_at' => $saved->int('available_at'),
+            'created_at' => $saved->int('created_at'),
             'meta' => \is_array($decodedMeta) ? $decodedMeta : [],
         ];
     }
@@ -72,17 +76,18 @@ final readonly class DoctrineDriver implements MessageDriverInterface
     #[\Override]
     public function saveMessage(array $envelope, string $position = 'append'): string
     {
-        $id = !empty($envelope['id']) ? (string) $envelope['id'] : \bin2hex(\random_bytes(8));
+        $message = Settings::of($envelope);
+        $id = $message->string('id') ?: \bin2hex(\random_bytes(8));
         $nowMs = (int) (\microtime(true) * 1000);
         $flags = \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_UNICODE;
 
         $row = [
             'id' => $id,
-            'class' => (string) ($envelope['class'] ?? ''),
+            'class' => $message->string('class'),
             'body' => \json_encode($envelope['body'] ?? [], $flags),
-            'attempts' => (int) ($envelope['attempts'] ?? 0),
-            'available_at' => (int) ($envelope['available_at'] ?? $nowMs),
-            'created_at' => (int) ($envelope['created_at'] ?? $nowMs),
+            'attempts' => $message->int('attempts'),
+            'available_at' => $message->int('available_at', $nowMs),
+            'created_at' => $message->int('created_at', $nowMs),
             'meta' => isset($envelope['meta']) ? \json_encode($envelope['meta'], $flags) : null,
         ];
 

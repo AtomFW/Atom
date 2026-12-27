@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\HttpFoundation;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\HttpFoundation\Exception\ResponseFormatViolationException;
 use Closure;
 use Generator;
@@ -259,7 +260,7 @@ class Response
                 \http_response_code($numericCode);
             } else {
                 // Apache answers 500 to a code it does not know, unless it gets the whole line with a description.
-                $protocol = (string) ($_SERVER['SERVER_PROTOCOL'] ?? 'HTTP/1.1');
+                $protocol = Settings::of($_SERVER)->string('SERVER_PROTOCOL', 'HTTP/1.1');
                 \header("{$protocol} {$numericCode} Status {$numericCode}", true, $numericCode);
             }
         }
@@ -379,7 +380,7 @@ class Response
         $this->statusCode($status);
         $this->setHeader('Content-Type', ResponseFormat::Json->contentType());
 
-        return \json_encode($data, $flags);
+        return \json_encode($data, $flags | \JSON_THROW_ON_ERROR);
     }
 
     /**
@@ -710,13 +711,19 @@ class Response
         ];
 
         if ($this->emitNativeHeaders && !\headers_sent()) {
+            $policy = match (\strtolower($sameSite)) {
+                '' => [],
+                'none' => ['samesite' => 'None'],
+                'strict' => ['samesite' => 'Strict'],
+                default => ['samesite' => 'Lax'],
+            };
             \setcookie($safeName, $safeValue, [
                 'expires' => $expires,
                 'path' => $path,
                 'domain' => $domain,
                 'secure' => $secure,
                 'httponly' => $httpOnly,
-                'samesite' => $sameSite,
+                ...$policy,
             ]);
         }
     }

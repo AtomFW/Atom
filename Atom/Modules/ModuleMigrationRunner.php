@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules;
 
 use Atom\DataBase\Database;
+use Atom\DataBase\Row;
 use Atom\DataBase\Schema\Collation;
 use Atom\DataBase\Schema\ColumnKind;
 use Atom\DataBase\Schema\MigrationContext;
@@ -542,7 +543,7 @@ final readonly class ModuleMigrationRunner
 
         $map = [];
         foreach ($rows as $row) {
-            $map[(string) $row['migration']] = (string) ($row['applied_at'] ?? '');
+            $map[Row::toString($row['migration'])] = Row::toString($row['applied_at']);
         }
 
         return $map;
@@ -563,7 +564,7 @@ final readonly class ModuleMigrationRunner
         );
 
         return \array_map(
-            static fn(array $row): array => ['module' => (string) $row['module'], 'migration' => (string) $row['migration']],
+            static fn(array $row): array => ['module' => Row::toString($row['module']), 'migration' => Row::toString($row['migration'])],
             $rows,
         );
     }

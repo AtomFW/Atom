@@ -179,6 +179,9 @@ final readonly class AtpiEnvelope implements JsonSerializable
         return $payload;
     }
 
+    /**
+     * @return array<string, mixed>
+     */
     #[Override]
     public function jsonSerialize(): array
     {
@@ -187,7 +190,7 @@ final readonly class AtpiEnvelope implements JsonSerializable
 
     public function toJson(int $flags = \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR): string
     {
-        return \json_encode($this->toArray(), $flags);
+        return \json_encode($this->toArray(), $flags | \JSON_THROW_ON_ERROR);
     }
 
     public function toXml(string $rootElement = 'response'): string

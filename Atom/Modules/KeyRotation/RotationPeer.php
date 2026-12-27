@@ -24,7 +24,8 @@ final readonly class RotationPeer
         self::assertName($name);
         $address = Uri::parse($url);
         if (
-            !\in_array(\strtolower((string) $address?->getScheme()), ['http', 'https'], true)
+            $address === null
+            || !\in_array(\strtolower((string) $address->getScheme()), ['http', 'https'], true)
             || (string) $address->getHost() === ''
             || \preg_match('/[|,\s\'"]/', $url) === 1
         ) {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Mail\Driver;
 
+use Atom\Config\Settings;
 use Atom\Modules\Mail\Interface\MailerDriverInterface;
 use Atom\Modules\Mail\Support\PHPMailerSmtpConfigurator;
 use PHPMailer\PHPMailer\Exception as PHPMailerException;
@@ -161,14 +162,15 @@ final class PHPMailerDriver implements MailerDriverInterface
             return;
         }
 
-        $this->mail->DKIM_domain = (string) $options['domain'];
-        $this->mail->DKIM_private = (string) $options['private_key_file'];
-        $this->mail->DKIM_selector = (string) $options['selector'];
+        $settings = Settings::of($options);
+        $this->mail->DKIM_domain = $settings->string('domain');
+        $this->mail->DKIM_private = $settings->string('private_key_file');
+        $this->mail->DKIM_selector = $settings->string('selector');
         if (!empty($options['passphrase'])) {
-            $this->mail->DKIM_passphrase = (string) $options['passphrase'];
+            $this->mail->DKIM_passphrase = $settings->string('passphrase');
         }
         if (!empty($options['identity'])) {
-            $this->mail->DKIM_identity = (string) $options['identity'];
+            $this->mail->DKIM_identity = $settings->string('identity');
         }
     }
 

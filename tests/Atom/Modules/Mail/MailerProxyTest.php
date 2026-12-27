@@ -327,4 +327,19 @@ final class MailerProxyTest extends PHPUnitTestCase
         $this->assertSame(['a@example.com'], $proxy->getToEmails());
         $this->assertSame(['a@example.com', 'user@bücher.example'], $proxy->getToEmails(includeQueued: true));
     }
+
+    public function testRefusesAMessageWithAPartThatIsNotAText(): void
+    {
+        $proxy = new MailerProxy(['test_mode' => true], new NullLogger());
+
+        $result = $proxy->sendLoop([
+            ['to' => ['a@example.com'], 'subject' => 'S', 'body' => ['a list']],
+            ['to' => ['b@example.com'], 'subject' => 'S', 'body' => 'text'],
+        ]);
+        $this->assertSame(['ok' => 1, 'failed' => 1], $result);
+
+        $isSent = $proxy->sendText('a@example.com', 'S', 'text', addStringAttachments: [['content' => ['a list'], 'filename' => 'a.txt']]);
+        $this->assertFalse($isSent);
+        $this->assertStringContainsString('must be a text, array given', (string) $proxy->getLastError());
+    }
 }

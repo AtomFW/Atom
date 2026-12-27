@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\Updater;
 
 use Atom\DataBase\Database;
+use Atom\DataBase\Row;
 use Atom\DataBase\Schema\SchemaCompiler;
 use Atom\DataBase\Schema\SchemaInspector;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
@@ -134,7 +135,7 @@ final readonly class DatabaseDump
         }
 
         $enforced = $this->platform instanceof SQLitePlatform
-            ? (int) $this->database->fetchOne('PRAGMA foreign_keys') === 1
+            ? Row::toInt($this->database->fetchOne('PRAGMA foreign_keys')) === 1
             : true;
 
         try {
@@ -323,7 +324,7 @@ final readonly class DatabaseDump
 
         $columns = [];
         foreach ($this->database->fetchAllNumeric($sql, [$table]) as [$name, $type]) {
-            $columns[(string) $name] = \preg_match($binary, (string) $type) === 1;
+            $columns[Row::toString($name)] = \preg_match($binary, Row::toString($type)) === 1;
         }
 
         return $columns;
@@ -344,13 +345,21 @@ final readonly class DatabaseDump
 
     private function literal(mixed $value, bool $isBinary): string
     {
+        // PostgreSQL and Oracle give binary values as streams.
+        if (\is_resource($value)) {
+            $value = \stream_get_contents($value);
+            if ($value === false) {
+                throw new RuntimeException('Failed reading a binary value during the database backup.');
+            }
+        }
+
         return match (true) {
             $value === null => 'NULL',
-            $this->platform instanceof SQLitePlatform, \is_int($value) => (string) $value,
+            $this->platform instanceof SQLitePlatform, \is_int($value) => Row::toString($value),
             \is_float($value) => (string) \json_encode($value, \JSON_THROW_ON_ERROR),
             \is_bool($value) => $this->platform instanceof PostgreSQLPlatform ? ($value ? 'TRUE' : 'FALSE') : ($value ? '1' : '0'),
-            $isBinary => $this->binaryLiteral((string) $value),
-            default => $this->database->quote((string) $value),
+            $isBinary => $this->binaryLiteral(Row::toString($value)),
+            default => $this->database->quote(Row::toString($value)),
         };
     }
 
@@ -390,7 +399,7 @@ final readonly class DatabaseDump
     private function attachedDefinitions(string $table): array
     {
         if ($this->platform instanceof SQLitePlatform) {
-            return \array_map(\strval(...), $this->database->fetchFirstColumn(
+            return \array_map(Row::toString(...), $this->database->fetchFirstColumn(
                 "SELECT sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND tbl_name = ? AND sql IS NOT NULL ORDER BY type, name",
                 [$table],
             ));
@@ -402,7 +411,7 @@ final readonly class DatabaseDump
 
         $definitions = [];
         foreach ($this->database->fetchFirstColumn('SHOW TRIGGERS WHERE `Table` = ' . $this->database->quote($table)) as $trigger) {
-            $row = $this->database->fetchNumeric("SHOW CREATE TRIGGER {$this->quote((string) $trigger)}");
+            $row = $this->database->fetchNumeric("SHOW CREATE TRIGGER {$this->quote(Row::toString($trigger))}");
             if (\is_array($row) && \is_string($row[2] ?? null)) {
                 $definitions[] = $row[2];
             }

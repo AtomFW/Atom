@@ -317,12 +317,12 @@ abstract class AtpiController extends Controller
 
     protected function request(): Request
     {
-        return Atom::$app->request;
+        return Atom::$app->currentRequest();
     }
 
     protected function response(): Response
     {
-        return Atom::$app->response;
+        return Atom::$app->currentResponse();
     }
 
     protected function atpi(): Atpi

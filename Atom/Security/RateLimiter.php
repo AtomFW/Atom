@@ -9,6 +9,7 @@ use Atom\Cache\Contract\RedisAdapterInterface;
 use Atom\Cache\MemoryCacheManager;
 use Atom\Cache\RamCacheDriver;
 use Atom\Cache\RespRedisAdapter;
+use Atom\Config\Settings;
 use Atom\Exception\PayloadTooLargeException;
 use Atom\Exception\TooManyRequestsException;
 use Atom\HttpFoundation\Request;
@@ -31,6 +32,8 @@ final class RateLimiter
 {
     public const string VERSION = '1.0.0';
 
+    private const int MAX_FORGETTABLE_POLICIES = 128;
+
     private bool $enabled;
     private bool $enforceInCli;
     private bool $trustProxy;
@@ -41,11 +44,14 @@ final class RateLimiter
     private array $exemptIps = [];
 
     /**
-     * Bounded map of named rate-limit policies (`policy => [maxAttempts, decaySeconds]`).
+     * Map of named rate-limit policies; the ones used most recently are last (`policy => [maxAttempts, decaySeconds]`).
      *
      * @var array<string, array{maxAttempts: int, decaySeconds: int}>
      */
     private array $policies = [];
+
+    /** @var array<string, true> Policies of the configuration and of the framework, which are never forgotten */
+    private array $permanentPolicies = [];
 
     /** @var array<string, string> Names of policies by the path of the request */
     private array $pathPolicies = [];
@@ -84,7 +90,7 @@ final class RateLimiter
             }
         }
 
-        $this->registerPolicy('global', $defaultMaxAttempts, $defaultDecay);
+        $this->registerPolicy('global', $defaultMaxAttempts, $defaultDecay, isPermanent: true);
     }
 
     /**
@@ -102,34 +108,36 @@ final class RateLimiter
         ?MemoryCacheManager $memoryCache = null,
         ?RedisAdapterInterface $redisOverride = null,
     ): self {
-        $security = \is_array($appConfig['security'] ?? null) ? $appConfig['security'] : [];
-        $rlCfg = \is_array($security['rateLimiter'] ?? null) ? $security['rateLimiter'] : [];
+        $security = Settings::of($appConfig)->section('security');
+        $limits = $security->section('rateLimiter');
+        $cache = Settings::of($cacheConfig);
 
-        $enabled = (bool) ($rlCfg['on'] ?? true);
-        $maxAttempts = \clamp((int) ($rlCfg['maxAttempts'] ?? 120), 1, 1_000_000);
-        $decaySeconds = \clamp((int) ($rlCfg['decaySeconds'] ?? 60), 1, 86_400);
-        $maxBodyBytes = \max(0, (int) ($security['maxBodyBytes'] ?? 10_485_760));
-        $trustedProxies = $security['trustedProxies'] ?? '';
-        $trustProxy = \is_array($trustedProxies) ? $trustedProxies !== [] : \trim((string) $trustedProxies) !== '';
-        $enforceInCli = (bool) ($rlCfg['enforceInCli'] ?? false);
+        $enabled = $limits->bool('on', true);
+        $maxAttempts = \clamp($limits->int('maxAttempts', 120), 1, 1_000_000);
+        $decaySeconds = \clamp($limits->int('decaySeconds', 60), 1, 86_400);
+        $maxBodyBytes = \max(0, $security->int('maxBodyBytes', 10_485_760));
+        $trustedProxies = $security->all()['trustedProxies'] ?? '';
+        $trustProxy = \is_array($trustedProxies) ? $trustedProxies !== [] : \trim($security->string('trustedProxies')) !== '';
+        $enforceInCli = $limits->bool('enforceInCli');
 
-        $rawExempt = $rlCfg['exemptIps'] ?? '';
+        $rawExempt = $limits->all()['exemptIps'] ?? '';
         $exemptList = \is_array($rawExempt)
-            ? \array_values(\array_map(\strval(...), $rawExempt))
+            ? Settings::texts($rawExempt)
             : (\is_string($rawExempt) && $rawExempt !== '' ? \array_map(\trim(...), \explode(',', $rawExempt)) : []);
 
         $redis = $redisOverride;
-        $preferredStore = \strtolower(\trim((string) ($rlCfg['driver'] ?? ($cacheConfig['default'] ?? 'memory'))));
+        $preferredStore = \strtolower(\trim($limits->string('driver', $cache->string('default', 'memory'))));
         if ($redis === null && $enabled && $preferredStore === 'redis') {
-            $redisChoices = \is_array($cacheConfig['choices']['redis'] ?? null) ? $cacheConfig['choices']['redis'] : [];
+            $redisChoices = $cache->section('choices')->section('redis')->all();
+            $connection = Settings::of($redisChoices);
             if ($redisChoices !== []) {
                 $candidate = new RespRedisAdapter([
-                    'host' => (string) ($redisChoices['host'] ?? '127.0.0.1'),
-                    'port' => (int) ($redisChoices['port'] ?? 6379),
+                    'host' => $connection->string('host', '127.0.0.1'),
+                    'port' => $connection->int('port', 6379),
                     'username' => $redisChoices['username'] ?? null,
                     'password' => $redisChoices['password'] ?? null,
-                    'database' => (int) ($redisChoices['database'] ?? 0),
-                    'prefix' => (string) ($cacheConfig['prefix'] ?? 'atom_rl_'),
+                    'database' => $connection->int('database'),
+                    'prefix' => $cache->string('prefix', 'atom_rl_'),
                     'timeout' => $redisChoices['timeout'] ?? null,
                     'readTimeout' => $redisChoices['readTimeout'] ?? null,
                 ]);
@@ -157,15 +165,15 @@ final class RateLimiter
         }
 
         // Pre-register dedicated policies if configured under `security.rateLimiter.policies`
-        if (\is_array($rlCfg['policies'] ?? null)) {
-            foreach ($rlCfg['policies'] as $policyName => $spec) {
-                if (\is_array($spec)) {
-                    $limiter->registerPolicy(
-                        (string) $policyName,
-                        (int) ($spec['maxAttempts'] ?? $maxAttempts),
-                        (int) ($spec['decaySeconds'] ?? $decaySeconds),
-                    );
-                }
+        foreach ($limits->section('policies')->all() as $policyName => $spec) {
+            if (\is_array($spec)) {
+                $policy = Settings::of($spec);
+                $limiter->registerPolicy(
+                    (string) $policyName,
+                    $policy->int('maxAttempts', $maxAttempts),
+                    $policy->int('decaySeconds', $decaySeconds),
+                    isPermanent: true,
+                );
             }
         }
 
@@ -199,22 +207,33 @@ final class RateLimiter
 
     /**
      * Registers or updates a named rate-limit policy (e.g. `'global'`, `'atpi'`, `'livedata'`, `'login'`).
+     *
+     * @param bool $isPermanent Without it the policy is forgotten when 128 other ones were used later, and its name then
+     *     means the limit of 'global'. Policies from the configuration are always permanent.
      */
-    public function registerPolicy(string $policy, int $maxAttempts, int|Duration $decay): self
+    public function registerPolicy(string $policy, int $maxAttempts, int|Duration $decay, bool $isPermanent = false): self
     {
         $cleanName = \trim($policy) !== '' ? \trim($policy) : 'global';
-        if (!isset($this->policies[$cleanName]) && \count($this->policies) >= 128) {
-            $oldest = \array_key_first($this->policies);
-            if ($oldest !== null && $oldest !== 'global') {
-                unset($this->policies[$oldest]);
-            }
+        if ($isPermanent) {
+            $this->permanentPolicies[$cleanName] = true;
         }
 
         $decaySec = $decay instanceof Duration ? (int) $decay->seconds : $decay;
+        unset($this->policies[$cleanName]);
         $this->policies[$cleanName] = [
             'maxAttempts' => \clamp($maxAttempts, 1, 10_000_000),
             'decaySeconds' => \clamp($decaySec, 1, 604_800),
         ];
+
+        if (\count($this->policies) - \count($this->permanentPolicies) > self::MAX_FORGETTABLE_POLICIES) {
+            $longestUnused = \array_find_key(
+                $this->policies,
+                fn(array $spec, int|string $name): bool => !isset($this->permanentPolicies[$name]),
+            );
+            if ($longestUnused !== null) {
+                unset($this->policies[$longestUnused]);
+            }
+        }
 
         return $this;
     }
@@ -232,7 +251,7 @@ final class RateLimiter
         int $cost = 1,
         ?int $nowEpoch = null,
     ): RateLimitDecision {
-        $spec = $this->policies[$policy] ?? $this->policies['global'] ?? ['maxAttempts' => 120, 'decaySeconds' => 60];
+        $spec = $this->specOf($policy);
         $limit = $maxAttempts !== null ? \clamp($maxAttempts, 1, 10_000_000) : $spec['maxAttempts'];
         $decaySec = $decay !== null
             ? \clamp($decay instanceof Duration ? (int) $decay->seconds : $decay, 1, 604_800)
@@ -281,7 +300,7 @@ final class RateLimiter
      */
     public function checkRequest(Request $request, string $policy = 'global', ?int $nowEpoch = null): RateLimitDecision
     {
-        $spec = $this->policies[$policy] ?? $this->policies['global'] ?? ['maxAttempts' => 120, 'decaySeconds' => 60];
+        $spec = $this->specOf($policy);
         $now = $nowEpoch ?? \time();
         $resetAt = (\intdiv($now, $spec['decaySeconds']) + 1) * $spec['decaySeconds'];
 
@@ -389,13 +408,31 @@ final class RateLimiter
     }
 
     /**
+     * @return array{maxAttempts: int, decaySeconds: int}
+     */
+    private function specOf(string $policy): array
+    {
+        $spec = $this->policies[$policy] ?? null;
+        if ($spec === null) {
+            return $this->policies['global'] ?? ['maxAttempts' => 120, 'decaySeconds' => 60];
+        }
+
+        if (!isset($this->permanentPolicies[$policy])) {
+            unset($this->policies[$policy]);
+            $this->policies[$policy] = $spec;
+        }
+
+        return $spec;
+    }
+
+    /**
      * Counts requests to one path separately, so other requests from the same address do not use up its limit.
      */
     public function limitPathSeparately(string $path, string $policy, int $maxAttempts, int|Duration $decay): self
     {
         $this->pathPolicies[$path] = $policy;
 
-        return $this->registerPolicy($policy, $maxAttempts, $decay);
+        return $this->registerPolicy($policy, $maxAttempts, $decay, isPermanent: true);
     }
 
     /**
@@ -403,7 +440,7 @@ final class RateLimiter
      */
     public function reset(#[SensitiveParameter] string $identifier, string $policy = 'global', ?int $nowEpoch = null): void
     {
-        $spec = $this->policies[$policy] ?? $this->policies['global'] ?? ['maxAttempts' => 120, 'decaySeconds' => 60];
+        $spec = $this->specOf($policy);
         $now = $nowEpoch ?? \time();
         $windowIndex = \intdiv($now, $spec['decaySeconds']);
         $hashedId = \hash('xxh3', $identifier);

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Mail;
 
+use Atom\Config\Settings;
 use Atom\Modules\Mail\Support\PHPMailerSmtpConfigurator;
 use Atom\Security\SecretMasker;
 use PHPMailer\PHPMailer\Exception as PHPMailerException;
@@ -54,7 +55,7 @@ final class MailerProxy extends PHPMailer
     private bool $testMode = false;
     private ?string $lastError = null;
 
-    /** @var array{address?: string, name?: string}|null */
+    /** @var array{address: string, name: string}|null */
     private ?array $from = null;
 
     /**
@@ -77,10 +78,11 @@ final class MailerProxy extends PHPMailer
         $this->Debugoutput = $this->logger;
 
         $this->opts = $this->normalizeOptions($options);
+        $settings = Settings::of($this->opts);
 
-        $this->CharSet = (string) ($this->opts['charset'] ?? 'UTF-8');
+        $this->CharSet = $settings->string('charset', 'UTF-8');
         $this->Timeout = \clamp(
-            (int) ($this->opts['timeout'] ?? self::DEFAULT_TIMEOUT),
+            $settings->int('timeout', self::DEFAULT_TIMEOUT),
             PHPMailerSmtpConfigurator::MIN_TIMEOUT,
             PHPMailerSmtpConfigurator::MAX_TIMEOUT,
         );
@@ -91,20 +93,23 @@ final class MailerProxy extends PHPMailer
             $this->setTransport($this->opts['mailer']);
         }
 
-        if (!empty($this->opts['smtp']) && \is_array($this->opts['smtp'])) {
-            $this->configureSMTP($this->opts['smtp']);
+        $smtp = $settings->section('smtp')->all();
+        if ($smtp !== []) {
+            $this->configureSMTP($smtp);
         }
 
-        if (!empty($this->opts['dkim']) && \is_array($this->opts['dkim'])) {
-            $this->setDKIM($this->opts['dkim']);
+        $dkim = $settings->section('dkim')->all();
+        if ($dkim !== []) {
+            $this->setDKIM($dkim);
         }
 
         if (!empty($this->opts['testMode']) || !empty($this->opts['test_mode'])) {
             $this->setTestMode(true);
         }
 
-        if (!empty($this->opts['from']) && \is_array($this->opts['from'])) {
-            $this->from = $this->opts['from'];
+        $sender = $settings->section('from');
+        if ($sender->string('address') !== '') {
+            $this->from = ['address' => $sender->string('address'), 'name' => $sender->string('name')];
         }
 
         $this->logger->debug('PHPMailerWrapper initialized', ['opts' => $this->masker->maskArray($this->opts)]);
@@ -124,7 +129,7 @@ final class MailerProxy extends PHPMailer
             $options = \get_object_vars($options);
         }
 
-        return \array_replace_recursive([
+        return Settings::of(\array_replace_recursive([
             'mailer' => $options['mailer'] ?? $options['transport'] ?? null,
             'charset' => $options['charset'] ?? 'UTF-8',
             'timeout' => $options['timeout'] ?? self::DEFAULT_TIMEOUT,
@@ -133,7 +138,7 @@ final class MailerProxy extends PHPMailer
             'smtp_keepalive' => $options['smtp_keepalive'] ?? false,
             'smtp_options' => $options['smtp_options'] ?? [],
             'test_mode' => $options['test_mode'] ?? false,
-        ], $options);
+        ], $options))->all();
     }
 
     public function setTransport(string $mode): void
@@ -155,7 +160,7 @@ final class MailerProxy extends PHPMailer
     public function configureSMTP(#[SensitiveParameter] array|object $cfg): void
     {
         if (\is_object($cfg)) {
-            $cfg = \get_object_vars($cfg);
+            $cfg = Settings::of(\get_object_vars($cfg))->all();
         }
 
         $this->isSMTP();
@@ -183,14 +188,15 @@ final class MailerProxy extends PHPMailer
             return;
         }
 
-        $this->DKIM_domain = (string) $opts['domain'];
-        $this->DKIM_selector = (string) $opts['selector'];
-        $this->DKIM_private = (string) $opts['private_key_file'];
+        $settings = Settings::of($opts);
+        $this->DKIM_domain = $settings->string('domain');
+        $this->DKIM_selector = $settings->string('selector');
+        $this->DKIM_private = $settings->string('private_key_file');
         if (!empty($opts['passphrase'])) {
-            $this->DKIM_passphrase = (string) $opts['passphrase'];
+            $this->DKIM_passphrase = $settings->string('passphrase');
         }
         if (!empty($opts['identity'])) {
-            $this->DKIM_identity = (string) $opts['identity'];
+            $this->DKIM_identity = $settings->string('identity');
         }
 
         $this->opts['dkim'] = $this->masker->maskArray($opts);
@@ -330,11 +336,11 @@ final class MailerProxy extends PHPMailer
 
             foreach ($addStringAttachments ?? [] as $attachment) {
                 $this->addStringAttachment(
-                    (string) ($attachment['content'] ?? ''),
-                    (string) ($attachment['filename'] ?? 'attachment.bin'),
-                    (string) ($attachment['encoding'] ?? self::ENCODING_BASE64),
-                    (string) ($attachment['type'] ?? ''),
-                    (string) ($attachment['disposition'] ?? 'attachment'),
+                    self::text($attachment['content'] ?? ''),
+                    self::text($attachment['filename'] ?? 'attachment.bin'),
+                    self::text($attachment['encoding'] ?? self::ENCODING_BASE64),
+                    self::text($attachment['type'] ?? ''),
+                    self::text($attachment['disposition'] ?? 'attachment'),
                 );
             }
 
@@ -397,28 +403,28 @@ final class MailerProxy extends PHPMailer
             $tos = $env['to'] ?? [];
             foreach (\is_array($tos) ? $tos : [$tos] as $t) {
                 if (\is_array($t)) {
-                    $this->addAddress((string) ($t[0] ?? ''), (string) ($t[1] ?? ''));
+                    $this->addAddress(self::text($t[0] ?? ''), self::text($t[1] ?? ''));
                 } else {
-                    [$addr, $name] = $this->splitAddressAndName((string) $t);
+                    [$addr, $name] = $this->splitAddressAndName(self::text($t));
                     $this->addAddress($addr, $name);
                 }
             }
 
             if (!empty($env['headers']) && \is_array($env['headers'])) {
                 foreach ($env['headers'] as $hn => $hv) {
-                    $this->addCustomHeader((string) $hn, (string) $hv);
+                    $this->addCustomHeader(self::text($hn), self::text($hv));
                 }
             }
 
-            $this->Subject = (string) ($env['subject'] ?? '');
+            $this->Subject = self::text($env['subject'] ?? '');
             $this->isHTML((bool) ($env['is_html'] ?? false));
-            $this->Body = (string) ($env['body'] ?? '');
-            $this->AltBody = (string) ($env['alt'] ?? '');
+            $this->Body = self::text($env['body'] ?? '');
+            $this->AltBody = self::text($env['alt'] ?? '');
 
             if (!empty($env['attachments']) && \is_array($env['attachments'])) {
                 foreach ($env['attachments'] as $att) {
                     if (\is_array($att) && !empty($att[0])) {
-                        $this->addAttachment((string) $att[0], (string) ($att[1] ?? ''));
+                        $this->addAttachment(self::text($att[0]), self::text($att[1] ?? ''));
                     }
                 }
             }
@@ -432,12 +438,12 @@ final class MailerProxy extends PHPMailer
     /**
      * Sender resolution order: explicit value -> configured default `from` -> PHPMailer initial sender.
      *
-     * @param string|array<int, mixed>|null $from
+     * @param string|array<array-key, mixed>|null $from
      */
     private function applySender(string|array|null $from): void
     {
         if (\is_array($from) && !empty($from[0])) {
-            $this->setFrom((string) $from[0], (string) ($from[1] ?? ''));
+            $this->setFrom(self::text($from[0]), self::text($from[1] ?? ''));
             return;
         }
 
@@ -447,8 +453,8 @@ final class MailerProxy extends PHPMailer
             return;
         }
 
-        if ($this->from !== null && !empty($this->from['address'])) {
-            $this->setFrom((string) $this->from['address'], (string) ($this->from['name'] ?? ''));
+        if ($this->from !== null) {
+            $this->setFrom($this->from['address'], $this->from['name']);
             return;
         }
 
@@ -461,16 +467,16 @@ final class MailerProxy extends PHPMailer
      */
     private function attachEmbeddedImage(array $image): void
     {
-        $cid = (string) ($image['cid'] ?? '');
-        $encoding = (string) ($image['encoding'] ?? self::ENCODING_BASE64);
-        $type = (string) ($image['type'] ?? '');
-        $disposition = (string) ($image['disposition'] ?? 'inline');
+        $cid = self::text($image['cid'] ?? '');
+        $encoding = self::text($image['encoding'] ?? self::ENCODING_BASE64);
+        $type = self::text($image['type'] ?? '');
+        $disposition = self::text($image['disposition'] ?? 'inline');
 
         if (isset($image['content'])) {
             $this->addStringEmbeddedImage(
-                (string) $image['content'],
+                self::text($image['content']),
                 $cid,
-                (string) ($image['filename'] ?? $image['name'] ?? $cid),
+                self::text($image['filename'] ?? $image['name'] ?? $cid),
                 $encoding,
                 $type,
                 $disposition,
@@ -479,9 +485,9 @@ final class MailerProxy extends PHPMailer
         }
 
         $this->addEmbeddedImage(
-            (string) ($image['path'] ?? $image['filename'] ?? ''),
+            self::text($image['path'] ?? $image['filename'] ?? ''),
             $cid,
-            (string) ($image['name'] ?? ''),
+            self::text($image['name'] ?? ''),
             $encoding,
             $type,
             $disposition,
@@ -499,6 +505,16 @@ final class MailerProxy extends PHPMailer
 
         $identity = (new Randomizer(new Secure()))->getInt(self::IDENTITY_MIN, self::IDENTITY_MAX);
         $this->addCustomHeader('X-Identity', (string) $identity);
+    }
+
+    /**
+     * @throws \ValueError When a part of the message is not a text, so it is refused instead of being sent as "Array"
+     */
+    private static function text(mixed $value): string
+    {
+        return $value === null || \is_scalar($value) || $value instanceof \Stringable
+            ? (string) $value
+            : throw new \ValueError('A part of the message must be a text, ' . \get_debug_type($value) . ' given.');
     }
 
     private function fail(string $message, \Throwable $e): false
@@ -570,12 +586,12 @@ final class MailerProxy extends PHPMailer
         if ($includeQueued) {
             $queued = \array_filter(
                 $this->RecipientsQueue,
-                static fn(array $params): bool => ($params[0] ?? null) === 'to',
+                static fn(mixed $params): bool => \is_array($params) && ($params[0] ?? null) === 'to',
             );
             $emails = [...$emails, ...\array_column($queued, 1)];
         }
 
-        return \array_values(\array_unique($emails));
+        return \array_values(\array_unique(\array_filter($emails, \is_string(...))));
     }
 
     #[\Override]

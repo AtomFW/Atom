@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\HttpClient\Engine;
 
 use Atom\Async\Future;
+use Atom\Config\Settings;
 use Atom\HttpClient\Exception\ConnectionException;
 use Atom\HttpClient\Exception\HttpClientException;
 use Atom\HttpClient\Exception\RequestException;
@@ -49,8 +50,6 @@ final class Flight
         \CURLOPT_WRITEHEADER,
     ];
 
-    /** @var Future<mixed> */
-    private Future $future;
     private UrlGuard $guard;
     private ?Transfer $transfer = null;
     private bool $streamOpen = false;
@@ -76,19 +75,19 @@ final class Flight
     private ?string $cacheKey = null;
     private string $span = '';
 
+    /**
+     * @param Future<HttpResponse>|Future<HttpStream> $future Gets `HttpStream` when `$streaming` is on, otherwise `HttpResponse`
+     */
     public function __construct(
         private readonly HttpRunner $runner,
         private readonly CurlEngine $engine,
         private HttpRequest $request,
+        private Future $future,
         private readonly bool $streaming,
     ) {}
 
-    /**
-     * @return Future<mixed>
-     */
-    public function start(): Future
+    public function start(): void
     {
-        $this->future = $this->engine->createFuture();
         $this->future->onSettle(function (Future $future): void {
             $this->dispose($future);
         });
@@ -116,8 +115,6 @@ final class Flight
         } catch (Throwable $e) {
             $this->future->reject($e);
         }
-
-        return $this->future;
     }
 
     private function nextAttempt(): void
@@ -143,7 +140,7 @@ final class Flight
         }
 
         $options = $fake === null ? $this->curlOptions() : [];
-        $this->transfer = new Transfer(
+        $transfer = new Transfer(
             options: $options,
             hostKey: self::origin($this->request->url),
             onDone: function (Transfer $done): void {
@@ -153,6 +150,7 @@ final class Flight
             onBody: $this->onBody(...),
             challengeAuth: $this->request->options->auth !== null,
         );
+        $this->transfer = $transfer;
 
         // A stream has no total timeout, but its headers have to come in the regular time.
         if ($this->streaming && $this->request->options->timeout > 0.0) {
@@ -162,11 +160,10 @@ final class Flight
         }
 
         if ($fake === null) {
-            $this->engine->submit($this->transfer);
+            $this->engine->submit($transfer);
             return;
         }
 
-        $transfer = $this->transfer;
         $result = $fake->respond($this->request);
         $this->engine->postpone(static function () use ($transfer, $result): void {
             self::simulate($transfer, $result);
@@ -407,7 +404,7 @@ final class Flight
             if (\stream_get_meta_data($sink)['seekable']) {
                 $this->sinkOffset ??= (int) \ftell($sink);
                 \fseek($sink, $this->sinkOffset);
-                \ftruncate($sink, $this->sinkOffset);
+                \ftruncate($sink, \max(0, $this->sinkOffset));
             }
             $this->sinkHandle = $sink;
             return;
@@ -482,15 +479,28 @@ final class Flight
             return false;
         }
 
-        $this->settle(new HttpResponse(...$cached, attempts: 0, fromCache: true));
+        $saved = Settings::of($cached);
+        $headers = [];
+        foreach ($saved->section('headers')->all() as $name => $values) {
+            $headers[$name] = Settings::texts((array) $values);
+        }
+        $this->settle(new HttpResponse(
+            status: $saved->int('status'),
+            headers: $headers,
+            body: $saved->string('body'),
+            url: $saved->string('url'),
+            httpVersion: $saved->string('httpVersion'),
+            attempts: 0,
+            fromCache: true,
+        ));
 
         return true;
     }
 
     private function response(Transfer $transfer): HttpResponse
     {
-        $info = $transfer->info;
-        $ms = static fn(string $key): float => \round((float) ($info[$key] ?? 0) / 1000, 3);
+        $info = Settings::of($transfer->info);
+        $ms = static fn(string $key): float => \round($info->float($key) / 1000, 3);
 
         return new HttpResponse(
             status: $transfer->status,
@@ -498,7 +508,7 @@ final class Flight
             url: $this->request->url,
             method: $this->request->method,
             httpVersion: $transfer->protocol,
-            timings: $info === [] ? [] : [
+            timings: $transfer->info === [] ? [] : [
                 'dns' => $ms('namelookup_time_us'),
                 'connect' => $ms('connect_time_us'),
                 'tls' => $ms('appconnect_time_us'),
@@ -543,7 +553,7 @@ final class Flight
     /**
      * Runs when the future settles for any reason, including a timeout or cancellation by the caller.
      *
-     * @param Future<mixed> $future
+     * @param Future<HttpResponse>|Future<HttpStream> $future
      */
     private function dispose(Future $future): void
     {
@@ -759,7 +769,7 @@ final class Flight
     private function versionOptions(): array
     {
         $version = $this->request->options->httpVersion;
-        if ($version === '3' && (\curl_version()['features'] & \CURL_VERSION_HTTP3) === 0) {
+        if ($version === '3' && (Settings::of(\curl_version())->int('features') & \CURL_VERSION_HTTP3) === 0) {
             $version = 'auto'; // This cURL build has no QUIC
         }
 

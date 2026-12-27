@@ -120,7 +120,7 @@ final class AllowedValueManager implements AtomModuleInterface
     private static function config(): array
     {
         $database = Config::isLoaded('database') ? Config::get('database') : [];
-        $config = \is_array($database) ? $database['allowedValues'] ?? [] : [];
+        $config = $database['allowedValues'] ?? [];
 
         return \is_array($config) ? $config : [];
     }

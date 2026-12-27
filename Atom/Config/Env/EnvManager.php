@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Config\Env;
 
 use Atom\Config\DotConfig;
+use Atom\Config\Settings;
 use InvalidArgumentException;
 use RuntimeException;
 use SensitiveParameter;
@@ -338,7 +339,7 @@ final class EnvManager
 
     private static function atomVersion(): string
     {
-        return (string) DotConfig::get('atom.core.version', 'unknown');
+        return Settings::text(DotConfig::get('atom.core.version', 'unknown'));
     }
 
     /**

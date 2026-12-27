@@ -33,7 +33,10 @@ final readonly class IndexDefinition
                 $normalized[$key] = $value;
                 continue;
             }
-            $normalized[(string) $value] = \SortDirection::Ascending;
+            if (!\is_string($value)) {
+                throw new \InvalidArgumentException('A column of an index must be given by its name.');
+            }
+            $normalized[$value] = \SortDirection::Ascending;
         }
 
         if ($normalized === []) {

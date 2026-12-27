@@ -102,6 +102,7 @@ final readonly class AllowedValueCommands
 
     /**
      * @param Closure(AllowedValueAdmin, CommandInput): mixed $change
+     * @return Closure(AllowedValueAdmin, CommandInput, Terminal): int
      */
     private static function changing(Closure $change): Closure
     {

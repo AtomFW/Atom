@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Mail\Driver;
 
+use Atom\Config\Settings;
 use Atom\Modules\Mail\Interface\MailerDriverInterface;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -44,7 +45,7 @@ final class LogMailerDriver implements MailerDriverInterface
         }
 
         if (\is_array($options['dkim'] ?? null)) {
-            $this->setDKIM($options['dkim']);
+            $this->setDKIM(Settings::of($options['dkim'])->all());
         }
     }
 

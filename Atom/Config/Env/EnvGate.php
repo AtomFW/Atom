@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Atom\Config\Env;
 
+use Atom\Config\Settings;
+use InvalidArgumentException;
+
 /**
  * Switches that open access to `.env` variables. They are taken from the `.env` file itself on every call.
  *
@@ -53,16 +56,17 @@ final readonly class EnvGate
      * Applies the `env` section of `config/mcp.php`, which may only restrict access further.
      *
      * @param array<string, mixed> $config
+     * @throws InvalidArgumentException When a list is not a text, because ignoring it would open the variables it guards
      */
     public function tightenedBy(array $config): self
     {
-        $writable = self::patterns((string) ($config['writable'] ?? ''));
+        $writable = self::patterns(Settings::text($config['writable'] ?? ''));
 
         return new self(
             on: $this->on && (bool) ($config['on'] ?? true),
             readOnly: $this->readOnly || (bool) ($config['readOnly'] ?? false),
             writable: $writable !== [] ? [...$this->writable, $writable] : $this->writable,
-            deny: [...$this->deny, ...self::patterns((string) ($config['deny'] ?? ''))],
+            deny: [...$this->deny, ...self::patterns(Settings::text($config['deny'] ?? ''))],
         );
     }
 

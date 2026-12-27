@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\AtomExchange;
 
+use Atom\Config\Settings;
 use Atom\Security\ReplayGuard;
 use Closure;
 use Generator;
@@ -28,6 +29,10 @@ final class ExchangeCipher
     private const int FLAG_COMPRESSED = 0x02;
     private const int FLAG_SODIUM = 0x04;
     private const int FLAG_SIGNED = 0x08;
+    /** Up to this size decompressed data is accepted whatever the ratio */
+    private const int ALWAYS_EXPANDED_BYTES = 4096;
+    /** The recipient refuses data compressed more than this, because a small message could then fill its memory */
+    private const int DEFAULT_EXPANSION_RATIO = 64;
 
     /** @var non-empty-list<array{aead: string, mac: string, token: string}> The current keys, then others that are still accepted */
     private array $keys;
@@ -49,6 +54,7 @@ final class ExchangeCipher
     private string $checksumAlgo;
     private Duration $replayWindow;
     private ReplayGuard $replayGuard;
+    /** @var non-empty-string|null */
     private ?string $signingSecretKeyBin = null;
     private bool $requireSignature;
     private Randomizer $randomizer;
@@ -56,7 +62,7 @@ final class ExchangeCipher
     /**
      * Trusted peer Ed25519 public keys (`nodeId => raw 32-byte binary key`).
      *
-     * @var array<string, string>
+     * @var array<string, non-empty-string>
      */
     private array $trustedPeerSignKeys = [];
 
@@ -251,7 +257,7 @@ final class ExchangeCipher
         }
 
         $safeMax = \clamp($maxBytes, 1024, 67_108_864);
-        $ratioCap = \min($safeMax, \max(4096, \strlen($compressed) * \clamp($maxExpansionRatio, 2, 1024)));
+        $ratioCap = \min($safeMax, self::expansionLimit($compressed, $maxExpansionRatio));
 
         $encoding = match ($normalized) {
             'gzip' => \ZLIB_ENCODING_GZIP,
@@ -282,6 +288,11 @@ final class ExchangeCipher
         }
 
         return $out;
+    }
+
+    private static function expansionLimit(string $compressed, int $maxExpansionRatio): int
+    {
+        return \max(self::ALWAYS_EXPANDED_BYTES, \strlen($compressed) * \clamp($maxExpansionRatio, 2, 1024));
     }
 
     /**
@@ -394,10 +405,7 @@ final class ExchangeCipher
         }
 
         if (\count($this->trustedPeerSignKeys) >= 2048 && !isset($this->trustedPeerSignKeys[$cleanNode])) {
-            $oldest = \array_key_first($this->trustedPeerSignKeys);
-            if (\is_string($oldest)) {
-                unset($this->trustedPeerSignKeys[$oldest]);
-            }
+            unset($this->trustedPeerSignKeys[\array_key_first($this->trustedPeerSignKeys)]);
         }
 
         $this->trustedPeerSignKeys[$cleanNode] = $bin;
@@ -460,7 +468,7 @@ final class ExchangeCipher
             'data' => $payload,
         ];
         if ($scopes !== []) {
-            $envelopeData['sc'] = \array_values($scopes);
+            $envelopeData['sc'] = $scopes;
         }
         if ($signatureHex !== '') {
             $envelopeData['sig'] = $signatureHex;
@@ -476,7 +484,10 @@ final class ExchangeCipher
 
         if ($shouldTryCompress && $activeCodec !== 'none') {
             $compressed = self::compressData($body, $activeCodec, $this->compressionLevel);
-            if ($forceCompress === true || \strlen($compressed) < \strlen($body)) {
+            // The settings of the recipient are not known here, so its ratio is taken as the smaller of ours and the usual one.
+            $ratio = \min($this->maxExpansionRatio, self::DEFAULT_EXPANSION_RATIO);
+            $isAccepted = \strlen($body) <= self::expansionLimit($compressed, $ratio);
+            if ($isAccepted && ($forceCompress === true || \strlen($compressed) < \strlen($body))) {
                 $body = $compressed;
                 $appliedCodec = $activeCodec;
                 $flags |= self::FLAG_COMPRESSED;
@@ -566,8 +577,9 @@ final class ExchangeCipher
             throw new RuntimeException('Corrupted AtomExchange frame header.');
         }
 
-        $metaLen = (int) $unpacked['metaLen'];
-        $nonceLen = (int) $unpacked['nonceLen'];
+        $lengths = Settings::of($unpacked);
+        $metaLen = $lengths->int('metaLen');
+        $nonceLen = $lengths->int('nonceLen');
         $headerOffset = 7;
 
         if (\strlen($raw) < ($headerOffset + $metaLen + $nonceLen + 1)) {
@@ -583,12 +595,12 @@ final class ExchangeCipher
             throw new RuntimeException('Unsupported AtomExchange frame version.');
         }
 
-        $frameKeyId = (string) ($meta['kid'] ?? '');
+        $frameKeyId = Settings::of($meta)->string('kid');
         if (!\hash_equals($this->keyId, $frameKeyId)) {
             throw new RuntimeException("AtomExchange keyId mismatch ('{$frameKeyId}').");
         }
 
-        $flags = (int) ($meta['f'] ?? 0);
+        $flags = Settings::of($meta)->int('f');
         $isEncrypted = ($flags & self::FLAG_ENCRYPTED) !== 0;
         if ($this->encryptEnabled && !$isEncrypted) {
             throw new RuntimeException('Unencrypted frame rejected because encryption is mandatory.');
@@ -645,7 +657,7 @@ final class ExchangeCipher
         }
 
         $decoded = \json_decode($plain, true);
-        if (!\is_array($decoded) || !isset($decoded['id'], $decoded['src'], $decoded['dst'], $decoded['ch'], $decoded['ts'])) {
+        if (!\is_array($decoded) || !self::hasValues($decoded, ['id', 'src', 'dst', 'ch', 'ts'])) {
             throw new RuntimeException('Malformed AtomExchange inner envelope.');
         }
 
@@ -664,11 +676,12 @@ final class ExchangeCipher
             }
         }
 
-        $senderNode = (string) $decoded['src'];
-        $recipientNode = (string) $decoded['dst'];
-        $channelName = (string) $decoded['ch'];
-        $timestampNs = (int) $decoded['ts'];
-        $packetId = (string) $decoded['id'];
+        $envelope = Settings::of($decoded);
+        $senderNode = $envelope->string('src');
+        $recipientNode = $envelope->string('dst');
+        $channelName = $envelope->string('ch');
+        $timestampNs = $envelope->int('ts');
+        $packetId = $envelope->string('id');
         $rawScopes = isset($decoded['sc']) && \is_array($decoded['sc']) ? $decoded['sc'] : [];
         $scopes = [];
         foreach ($rawScopes as $sc) {
@@ -762,7 +775,7 @@ final class ExchangeCipher
             'iat' => $now,
             'exp' => $exp,
             'jti' => \bin2hex($this->randomizer->getBytes(8)),
-            'scopes' => \array_values($scopes),
+            'scopes' => $scopes,
         ];
 
         $body = \rtrim(\strtr(\base64_encode(\json_encode($claims, \JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
@@ -797,16 +810,17 @@ final class ExchangeCipher
 
         $json = \base64_decode(\strtr($parts[1], '-_', '+/'), true);
         $claims = \is_string($json) ? \json_decode($json, true) : null;
-        if (!\is_array($claims) || !isset($claims['iss'], $claims['aud'], $claims['exp'])) {
+        if (!\is_array($claims) || !self::hasValues($claims, ['iss', 'aud', 'exp'])) {
             throw new RuntimeException('Malformed AtomExchange authorization token claims.');
         }
+        $read = Settings::of($claims);
 
         $now = $nowUnix ?? \time();
-        if ((int) $claims['exp'] < $now) {
+        if ($read->int('exp') < $now) {
             throw new RuntimeException('AtomExchange authorization token has expired.');
         }
 
-        if ($expectedTargetNodeId !== null && $claims['aud'] !== '*' && !\hash_equals($expectedTargetNodeId, (string) $claims['aud'])) {
+        if ($expectedTargetNodeId !== null && $claims['aud'] !== '*' && !\hash_equals($expectedTargetNodeId, $read->string('aud'))) {
             throw new RuntimeException('AtomExchange authorization token audience mismatch.');
         }
 
@@ -821,7 +835,18 @@ final class ExchangeCipher
             }
         }
 
-        return $claims;
+        return $read->all();
+    }
+
+    /**
+     * Tells whether every field is there and is a single value.
+     *
+     * @param array<array-key, mixed> $data
+     * @param list<string> $names
+     */
+    private static function hasValues(array $data, array $names): bool
+    {
+        return \array_all($names, static fn(string $name): bool => \is_scalar($data[$name] ?? null));
     }
 
     /**

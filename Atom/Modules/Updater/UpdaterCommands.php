@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Updater;
 
+use Atom\Config\Settings;
 use Atom\Terminal\Terminal;
 use InvalidArgumentException;
 
@@ -43,22 +44,23 @@ final readonly class UpdaterCommands
         }
 
         $pending = \is_array($status['pendingMigrations'] ?? null) ? $status['pendingMigrations'] : [];
-        $latestCp = \is_array($status['latestCheckpoint'] ?? null) ? $status['latestCheckpoint'] : null;
-        $latestBkp = \is_array($status['latestBackup'] ?? null) ? $status['latestBackup'] : null;
+        $known = Settings::of($status);
+        $latestCp = \is_array($status['latestCheckpoint'] ?? null) ? $known->section('latestCheckpoint') : null;
+        $latestBkp = \is_array($status['latestBackup'] ?? null) ? $known->section('latestBackup') : null;
 
         $terminal->table(
             ['Property', 'Value'],
             [
-                ['Atom Version', (string) ($status['atomVersion'] ?? 'unknown')],
+                ['Atom Version', $known->string('atomVersion', 'unknown')],
                 ['Updater Enabled', !empty($status['updaterEnabled']) ? 'YES' : 'NO'],
                 ['HTTP Endpoint', !empty($status['endpointEnabled']) ? 'ENABLED' : 'disabled (CLI/PHP only)'],
                 ['Database Active', !empty($status['databaseActive']) ? 'YES' : 'noDB / stateless'],
                 ['Pending Core Migrations', (string) \count((array) ($pending['core'] ?? []))],
                 ['Pending Module Migrations', (string) \count((array) ($pending['modules'] ?? []))],
                 ['Pending App Migrations', (string) \count((array) ($pending['app'] ?? []))],
-                ['Backups Stored', (string) ($status['backupsCount'] ?? 0)],
-                ['Latest Backup', $latestBkp !== null ? (string) ($latestBkp['backupId'] ?? '-') : 'none'],
-                ['Latest Checkpoint', $latestCp !== null ? ((string) ($latestCp['updateId'] ?? '-') . ' [' . (string) ($latestCp['status'] ?? '') . ']') : 'none'],
+                ['Backups Stored', $known->string('backupsCount', '0')],
+                ['Latest Backup', $latestBkp !== null ? $latestBkp->string('backupId', '-') : 'none'],
+                ['Latest Checkpoint', $latestCp !== null ? ($latestCp->string('updateId', '-') . ' [' . $latestCp->string('status') . ']') : 'none'],
             ],
         );
 

@@ -59,7 +59,7 @@ final class MysqlLockStubStatement extends PDOStatement
     #[\Override]
     public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
     {
-        return [1];
+        return $mode === PDO::FETCH_COLUMN ? 1 : [1];
     }
 
     #[\Override]
@@ -644,5 +644,33 @@ final class MigrationsTest extends TestCase
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('noDB or microservice mode');
         $migrations->applyMigrations();
+    }
+
+    public function testMigrationWrittenAsAPhpClassRunsInBothDirections(): void
+    {
+        $name = 'm' . \bin2hex(\random_bytes(4)) . '_php_notes';
+        \file_put_contents(
+            $this->tempDir . "/app/{$name}.php",
+            "<?php class {$name} { public mixed \$db = null;"
+            . " public function up(): void { \$this->db->database->rawExecute('CREATE TABLE php_notes (id INTEGER)'); }"
+            . " public function down(): void { \$this->db->database->rawExecute('DROP TABLE php_notes'); } }",
+        );
+        $migrations = new Migrations($this->db, $this->datetime);
+        $run = ['coreDir' => $this->tempDir . '/core', 'appDir' => $this->tempDir . '/app'];
+
+        self::assertSame(["{$name}.php"], $migrations->applyMigrations(true, true, ...$run));
+        self::assertSame(0, (int) $this->pdo->query('SELECT COUNT(*) FROM php_notes')->fetchColumn());
+        self::assertSame(["{$name}.php"], $migrations->rollbackMigrations(1, ...$run));
+        self::assertFalse($this->pdo->query("SELECT name FROM sqlite_master WHERE name = 'php_notes'")->fetchColumn());
+    }
+
+    public function testPhpMigrationWithoutItsMethodIsReported(): void
+    {
+        $name = 'm' . \bin2hex(\random_bytes(4)) . '_empty';
+        \file_put_contents($this->tempDir . "/app/{$name}.php", "<?php class {$name} { public mixed \$db = null; }");
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('does not define a up() method');
+        new Migrations($this->db, $this->datetime)->applyMigrations(true, true, $this->tempDir . '/core', $this->tempDir . '/app');
     }
 }

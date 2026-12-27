@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Atom\Modules\VisitorStats;
 
+use Atom\Config\Settings;
 use Atom\Log\T4LOG;
 use BrowscapPHP\Browscap;
 use BrowscapPHP\BrowscapUpdater;
 use Psr\Log\LoggerInterface;
 use Psr\SimpleCache\CacheInterface;
 use Throwable;
+use WhichBrowser\Model\Version;
 use WhichBrowser\Parser as WhichBrowserParser;
 
 /**
@@ -42,7 +44,7 @@ final class ConnectionInformation
         ?string $userAgent = null,
         bool $extends = false,
     ) {
-        $this->userAgent = $userAgent ?? (string) ($_SERVER['HTTP_USER_AGENT'] ?? '');
+        $this->userAgent = $userAgent ?? Settings::of($_SERVER)->string('HTTP_USER_AGENT');
         $this->extends = $extends;
         $this->logger = $logger;
 
@@ -129,7 +131,9 @@ final class ConnectionInformation
      */
     private function parseBrowscap(): array
     {
-        return (array) (self::$browscap?->getBrowser($this->userAgent) ?? []);
+        $browser = self::$browscap?->getBrowser($this->userAgent);
+
+        return $browser === null ? [] : Settings::of(\get_object_vars($browser))->all();
     }
 
     /**
@@ -137,18 +141,20 @@ final class ConnectionInformation
      */
     private function normalizeWhichBrowser(WhichBrowserParser $parser): array
     {
-        $browserVersionObj = $parser->browser->version ?? null;
-        $osVersionObj = $parser->os->version ?? null;
+        // The library leaves properties empty when it does not know them, although it documents them as always set.
+        $browser = Settings::of(\get_object_vars($parser->browser));
+        $os = Settings::of(\get_object_vars($parser->os));
+        $device = Settings::of(\get_object_vars($parser->device));
 
-        $browserVersion = (string) ($browserVersionObj?->value ?? $browserVersionObj?->toString() ?? '');
-        $osVersion = (string) ($osVersionObj?->value ?? $osVersionObj?->toString() ?? '');
+        $browserVersion = self::versionText($browser);
+        $osVersion = self::versionText($os);
 
-        $browserName = (string) ($parser->browser->name ?? '');
-        $browserType = (string) ($parser->browser->type ?? '');
-        $platform = (string) ($parser->os->name ?? '');
-        $engine = (string) ($parser->engine->name ?? '');
-        $deviceType = (string) ($parser->device->type ?? '');
-        $deviceModel = (string) ($parser->device->model ?? '');
+        $browserName = $browser->string('name');
+        $browserType = $browser->string('type');
+        $platform = $os->string('name');
+        $engine = Settings::of(\get_object_vars($parser->engine))->string('name');
+        $deviceType = $device->string('type');
+        $deviceModel = $device->string('model');
 
         return [
             'browserName' => $browserName !== '' ? $browserName : null,
@@ -167,13 +173,20 @@ final class ConnectionInformation
         ];
     }
 
+    private static function versionText(Settings $part): string
+    {
+        $version = $part->all()['version'] ?? null;
+
+        return $version instanceof Version ? (string) ($version->value ?? $version->toString()) : '';
+    }
+
     /**
      * @param array<string, mixed> $data
      * @return array<string, mixed>
      */
     private function normalizeWichBrowscap(array $data): array
     {
-        $deviceType = \strtolower((string) ($data['device_type'] ?? ''));
+        $deviceType = \strtolower(Settings::of($data)->string('device_type'));
 
         return [
             'browserName' => $data['browser'] ?? null,
@@ -182,7 +195,7 @@ final class ConnectionInformation
             'engine' => $data['renderingengine_name'] ?? null,
             'deviceType' => $data['device_type'] ?? null,
             'deviceModel' => $data['device_code_name'] ?? null,
-            'isBot' => isset($data['comment']) && \str_contains(\strtolower((string) $data['comment']), 'bot'),
+            'isBot' => \str_contains(\strtolower(Settings::of($data)->string('comment')), 'bot'),
             'isMobile' => $deviceType === 'mobile',
             'isTablet' => $deviceType === 'tablet',
             'isDesktop' => $deviceType === 'desktop',
@@ -223,30 +236,34 @@ final class ConnectionInformation
         return $this->userAgent;
     }
 
+    private function combined(): Settings
+    {
+        return Settings::of($this->parsed)->section('combined');
+    }
+
     public function getBrowserName(): string
     {
-        return (string) ($this->parsed['combined']['browserName'] ?? 'Unknown');
+        return $this->combined()->string('browserName', 'Unknown');
     }
 
     public function getBrowserVersion(): ?string
     {
-        $v = $this->parsed['combined']['browserVersion'] ?? null;
-        if ($v === null || $v === '') {
-            return null;
-        }
+        $version = $this->combined()->string('browserVersion');
 
-        return \is_object($v) && \method_exists($v, '__toString') ? (string) $v : (\is_scalar($v) ? (string) $v : null);
+        return $version !== '' ? $version : null;
     }
 
     public function getPlatform(): string
     {
-        return (string) ($this->parsed['combined']['platform'] ?? 'Unknown');
+        return $this->combined()->string('platform', 'Unknown');
     }
 
     public function getEngine(): ?string
     {
-        $engine = $this->parsed['combined']['engine'] ?? ($this->parsed['combined']['renderingengine_name'] ?? null);
-        return \is_string($engine) && $engine !== '' ? $engine : null;
+        $combined = $this->combined();
+        $engine = $combined->string('engine', $combined->string('renderingengine_name'));
+
+        return $engine !== '' ? $engine : null;
     }
 
     /**
@@ -254,38 +271,35 @@ final class ConnectionInformation
      */
     public function getDevice(): array
     {
+        $parsed = Settings::of($this->parsed);
+        $combined = $parsed->section('combined')->all();
+        $whichBrowser = $parsed->section('whichbrowser')->all();
+
         return [
-            'type' => $this->parsed['combined']['deviceType']
-                ?? $this->parsed['combined']['device_name']
-                ?? $this->parsed['combined']['device']
-                ?? null,
-            'model' => $this->parsed['whichbrowser']['deviceModel']
-                ?? $this->parsed['browscap']['Device_Type']
-                ?? null,
-            'brand' => $this->parsed['whichbrowser']['device_brand_name']
-                ?? $this->parsed['whichbrowser']['deviceBrand']
-                ?? null,
+            'type' => $combined['deviceType'] ?? $combined['device_name'] ?? $combined['device'] ?? null,
+            'model' => $whichBrowser['deviceModel'] ?? $parsed->section('browscap')->all()['Device_Type'] ?? null,
+            'brand' => $whichBrowser['device_brand_name'] ?? $whichBrowser['deviceBrand'] ?? null,
         ];
     }
 
     public function isBot(): bool
     {
-        return (bool) ($this->parsed['combined']['isBot'] ?? false);
+        return $this->combined()->bool('isBot');
     }
 
     public function isMobile(): bool
     {
-        return (bool) ($this->parsed['combined']['isMobile'] ?? false);
+        return $this->combined()->bool('isMobile');
     }
 
     public function isTablet(): bool
     {
-        return (bool) ($this->parsed['combined']['isTablet'] ?? false);
+        return $this->combined()->bool('isTablet');
     }
 
     public function isDesktop(): bool
     {
-        return (bool) ($this->parsed['combined']['isDesktop'] ?? false);
+        return $this->combined()->bool('isDesktop');
     }
 
     public function isBrowserVersion(string $version, string $operator = '>='): bool
@@ -331,7 +345,7 @@ final class ConnectionInformation
 
         $bc = $this->parsed['browscap'] ?? null;
         if (\is_array($bc) && isset($bc['CssVersion'])) {
-            return (int) $bc['CssVersion'] >= $level;
+            return Settings::of($bc)->int('CssVersion') >= $level;
         }
 
         $engine = \strtolower((string) ($this->getEngine() ?? ''));

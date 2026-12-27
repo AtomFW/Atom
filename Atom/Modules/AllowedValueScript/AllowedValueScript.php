@@ -7,6 +7,7 @@ namespace Atom\Modules\AllowedValueScript;
 use Atom\AllowedValue\AllowedValues;
 use Atom\Atom;
 use Atom\Config\Config;
+use Atom\Config\Settings;
 use Atom\Exception\NotFoundException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
@@ -70,7 +71,7 @@ final class AllowedValueScript implements AtomModuleInterface
         $app->router->get(
             self::ADDRESS . '/{list:\w+\.\w+}',
             #[PublicRoute] static fn(Request $request, Response $response): string
-                => self::send((string) $request->getRouteParam('list'), $values, $public, $request, $response),
+                => self::send(Settings::text($request->getRouteParam('list')), $values, $public, $request, $response),
         );
     }
 
@@ -104,9 +105,9 @@ final class AllowedValueScript implements AtomModuleInterface
     private static function publicLists(): array
     {
         $database = Config::isLoaded('database') ? Config::get('database') : [];
-        $names = \is_array($database) ? $database['allowedValues']['scriptLists'] ?? [] : [];
-        $names = \is_array($names) ? $names : \explode(',', (string) $names);
+        $names = Settings::of($database)->section('allowedValues')->all()['scriptLists'] ?? [];
+        $names = \is_array($names) ? Settings::texts($names) : \explode(',', Settings::text($names));
 
-        return \array_values(\array_unique(\array_diff(\array_map(static fn(mixed $name): string => \trim((string) $name), $names), [''])));
+        return \array_values(\array_unique(\array_diff(\array_map(\trim(...), $names), [''])));
     }
 }

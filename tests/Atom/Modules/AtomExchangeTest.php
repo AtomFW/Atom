@@ -9,7 +9,9 @@ use Atom\Modules\AtomExchange\AtomExchange;
 use Atom\Modules\AtomExchange\ExchangeCipher;
 use Atom\Modules\AtomExchange\ExchangePacket;
 use Atom\Modules\ModuleMigrationRunner;
+use InvalidArgumentException;
 use PDO;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Time\Duration;
@@ -56,6 +58,31 @@ final class AtomExchangeTest extends TestCase
         $tampered = \substr($freshFrame, 0, -4) . 'AAAA';
         $this->expectException(RuntimeException::class);
         $receiverCipher->open($tampered);
+    }
+
+    /**
+     * @return iterable<string, array{mixed, bool}> Data and whether it travels compressed
+     */
+    public static function repetitiveData(): iterable
+    {
+        yield 'one letter many times' => [\str_repeat('a', 500_000), false];
+        yield 'many empty entries' => [\array_fill(0, 50_000, null), false];
+        yield 'one letter, but little of it' => [\str_repeat('a', 4000), true];
+        yield 'ordinary list' => [\array_map(static fn(int $id): array => ['id' => $id, 'sku' => \md5((string) $id)], \range(1, 500)), true];
+    }
+
+    #[DataProvider('repetitiveData')]
+    public function testRecipientOpensAlsoVeryRepetitiveData(mixed $data, bool $isCompressed): void
+    {
+        $cipher = static fn(int $ratio): ExchangeCipher => new ExchangeCipher('shared-secret-for-tests', compressThresholdBytes: 256, maxExpansionRatio: $ratio);
+
+        foreach ([[64, false, null], [64, true, null], [64, true, true], [1024, true, null]] as [$ratio, $isBinary, $isForced]) {
+            $frame = $cipher($ratio)->seal('node-a', 'node-b', 'orders', $data, binaryOutput: $isBinary, forceCompress: $isForced);
+            $opened = $cipher(64)->open($frame, isBinaryInput: $isBinary);
+
+            self::assertSame($data, $opened->payload);
+            self::assertSame($isCompressed, $opened->compressed);
+        }
     }
 
     public function testRedisAndNonBlockingIoPollMultiplexedExchange(): void
@@ -123,5 +150,27 @@ final class AtomExchangeTest extends TestCase
 
         $rolledBack = $runner->migrateDown('AtomExchange', 1);
         self::assertSame(['AtomExchange:ae0001_create_atom_exchange_peers'], $rolledBack);
+    }
+
+    public function testPeersFromConfigurationMayUseOnlyTheirChannels(): void
+    {
+        $exchange = new AtomExchange(['authorization' => ['strict' => true, 'peers' => ['node-b' => ['channels' => ['orders.*', 7]]]]]);
+
+        self::assertTrue($exchange->isPeerAuthorized('node-b', 'orders.sync'));
+        self::assertTrue($exchange->isPeerAuthorized('node-b', '7'));
+        self::assertFalse($exchange->isPeerAuthorized('node-b', 'invoices'));
+        $this->expectException(InvalidArgumentException::class);
+        new AtomExchange(['authorization' => ['peers' => ['node-b' => ['channels' => ['orders', ['invoices']]]]]]);
+    }
+
+    public function testListOfPeersStaysBoundedAlsoForNumericNames(): void
+    {
+        $exchange = new AtomExchange(['authorization' => ['strict' => true]]);
+        for ($node = 1; $node <= 1025; $node++) {
+            $exchange->authorizePeer((string) $node);
+        }
+
+        self::assertFalse($exchange->isPeerAuthorized('1', 'orders'));
+        self::assertTrue($exchange->isPeerAuthorized('1025', 'orders'));
     }
 }

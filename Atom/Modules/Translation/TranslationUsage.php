@@ -53,7 +53,9 @@ final class TranslationUsage
                 : \in_array(\strtolower($file->getExtension()), self::EXTENSIONS, true) && $file->getSize() <= self::MAX_BYTES,
         ));
         foreach ($files as $file) {
-            $this->readFile($file->getPathname());
+            if ($file instanceof SplFileInfo) {
+                $this->readFile($file->getPathname());
+            }
         }
     }
 

@@ -6,7 +6,9 @@ namespace Tests\Atom\Config\Env;
 
 use Atom\Config\Env\EnvFile;
 use Atom\Config\Env\EnvGate;
+use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class EnvGateTest extends TestCase
@@ -66,6 +68,16 @@ final class EnvGateTest extends TestCase
         self::assertFalse($narrower->allowsChange('CACHE_PREFIX'), 'Both lists must allow the variable.');
         self::assertTrue($narrower->denies('CACHE_DRIVER'));
         self::assertTrue($narrower->denies('LOG_LEVEL'));
+    }
+
+    #[TestWith(['writable'])]
+    #[TestWith(['deny'])]
+    public function testListOfAWrongTypeIsRefusedInsteadOfBeingIgnored(string $name): void
+    {
+        $gate = $this->gate("MCP_ENV_ON=true\nMCP_ENV_READ_ONLY=false\n");
+
+        $this->expectException(InvalidArgumentException::class);
+        $gate->tightenedBy([$name => ['APP_NAME']]);
     }
 
     private function gate(string $content): EnvGate

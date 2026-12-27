@@ -8,6 +8,7 @@ use Atom\Atom;
 use Atom\Config\Config;
 use Atom\Config\DotConfig;
 use Atom\Config\Env\EnvManager;
+use Atom\Config\Settings;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\AtomCluster\AtomCluster;
@@ -207,11 +208,12 @@ final class McpServer implements AtomModuleInterface
             return;
         }
 
-        $httpCfg = \is_array($this->config['choices']['http'] ?? null)
-            ? $this->config['choices']['http']
-            : (\is_array($this->config['driver'] ?? null) ? $this->config['driver'] : []);
-        $httpPath = (string) ($httpCfg['path'] ?? '/_atom/mcp');
-        $maxPayloadBytes = \clamp((int) ($httpCfg['maxPayloadBytes'] ?? 1_048_576), 1024, 16_777_216);
+        $http = $this->transportSettings('http');
+        if ($http->all() === []) {
+            $http = Settings::of($this->config)->section('driver');
+        }
+        $httpPath = $http->string('path', '/_atom/mcp');
+        $maxPayloadBytes = \clamp($http->int('maxPayloadBytes', 1_048_576), 1024, 16_777_216);
 
         $app->router->post($httpPath, #[PublicRoute] function (Request $req, Response $res) use ($maxPayloadBytes): string {
             $res->setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -384,7 +386,7 @@ final class McpServer implements AtomModuleInterface
         }
 
         if (\array_is_list($decoded)) {
-            $maxBatch = \clamp((int) ($this->config['choices']['http']['maxBatchSize'] ?? 32), 1, 128);
+            $maxBatch = \clamp($this->transportSettings('http')->int('maxBatchSize', 32), 1, 128);
             if (\count($decoded) > $maxBatch) {
                 return \json_encode(
                     $this->errorEnvelope(null, self::JSONRPC_INVALID_REQUEST, 'JSON-RPC batch size exceeds limit.'),
@@ -411,7 +413,6 @@ final class McpServer implements AtomModuleInterface
             return \json_encode($responses, \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES) ?: null;
         }
 
-        /** @var array<string, mixed> $decoded */
         $singleResponse = $this->handleMessage($decoded);
         if ($singleResponse === null) {
             return null;
@@ -423,7 +424,7 @@ final class McpServer implements AtomModuleInterface
     /**
      * Handles a decoded JSON-RPC 2.0 request/notification associative array.
      *
-     * @param array<string, mixed> $message
+     * @param array<array-key, mixed> $message
      * @return array<string, mixed>|null
      */
     public function handleMessage(array $message): ?array
@@ -518,7 +519,7 @@ final class McpServer implements AtomModuleInterface
             throw new InvalidArgumentException('Valid input and output streams are required for MCP STDIO transport.');
         }
 
-        $maxLine = \clamp((int) ($this->config['choices']['stdio']['maxLineBytes'] ?? 1_048_576), 1024, 16_777_216);
+        $maxLine = \clamp($this->transportSettings('stdio')->int('maxLineBytes', 1_048_576), 1024, 16_777_216);
         $processed = 0;
 
         while (!\feof($inputStream)) {
@@ -607,12 +608,21 @@ final class McpServer implements AtomModuleInterface
         $this->useConfiguration(Config::get('mcp'));
     }
 
-    private function useConfiguration(#[SensitiveParameter] mixed $config): void
+    /**
+     * @param array<string, mixed> $config
+     */
+    private function useConfiguration(#[SensitiveParameter] array $config): void
     {
-        if (\is_array($config)) {
-            $this->config = $config;
-            $this->applyConfiguration($config);
-        }
+        $this->config = $config;
+        $this->applyConfiguration($config);
+    }
+
+    /**
+     * Settings of `http` or `stdio`.
+     */
+    private function transportSettings(string $transport): Settings
+    {
+        return Settings::of($this->config)->section('choices')->section($transport);
     }
 
     /**
@@ -620,40 +630,41 @@ final class McpServer implements AtomModuleInterface
      */
     private function applyConfiguration(array $options): void
     {
-        $this->enabled = (bool) ($options['on'] ?? false);
+        $settings = Settings::of($options);
+        $this->enabled = $settings->bool('on');
 
-        $info = \is_array($options['serverInfo'] ?? null) ? $options['serverInfo'] : [];
-        $this->serverName = (string) ($info['name'] ?? 'Atom MCP Server');
-        $this->serverVersion = (string) ($info['version'] ?? self::VERSION);
-        $this->protocolVersion = (string) ($info['protocolVersion'] ?? '2025-03-26');
+        $info = $settings->section('serverInfo');
+        $this->serverName = $info->string('name', 'Atom MCP Server');
+        $this->serverVersion = $info->string('version', self::VERSION);
+        $this->protocolVersion = $info->string('protocolVersion', '2025-03-26');
 
-        $auth = \is_array($options['auth'] ?? null) ? $options['auth'] : [];
-        $this->authRequired = (bool) ($auth['on'] ?? true);
-        $this->apiKey = (string) ($auth['apiKey'] ?? '');
-        $this->authHeader = (string) ($auth['header'] ?? 'Authorization');
-        $this->allowOAuthBearer = (bool) ($auth['allowOAuthBearer'] ?? true);
+        $auth = $settings->section('auth');
+        $this->authRequired = $auth->bool('on', true);
+        $this->apiKey = $auth->string('apiKey');
+        $this->authHeader = $auth->string('header', 'Authorization');
+        $this->allowOAuthBearer = $auth->bool('allowOAuthBearer', true);
 
-        $ipsRaw = $auth['allowedIps'] ?? '127.0.0.1,::1';
-        $this->allowedIps = \is_array($ipsRaw)
-            ? \array_values(\array_map(\trim(...), \array_map(\strval(...), $ipsRaw)))
-            : \array_values(\array_filter(\array_map(\trim(...), \explode(',', (string) $ipsRaw)), static fn(string $s): bool => $s !== ''));
+        $addresses = $auth->all()['allowedIps'] ?? null;
+        $this->allowedIps = \is_array($addresses)
+            ? \array_map(\trim(...), Settings::texts($addresses))
+            : \array_values(\array_filter(\array_map(\trim(...), \explode(',', $auth->string('allowedIps', '127.0.0.1,::1'))), static fn(string $s): bool => $s !== ''));
 
-        $perms = \is_array($options['permissions'] ?? null) ? $options['permissions'] : [];
-        $this->allowRead = (bool) ($perms['allowRead'] ?? true);
-        $this->allowWriteActions = (bool) ($perms['allowWriteActions'] ?? false);
-        $this->allowTerminalCommands = (bool) ($perms['allowTerminalCommands'] ?? false);
-        $this->allowClassInvocation = (bool) ($perms['allowClassInvocation'] ?? false);
+        $perms = $settings->section('permissions');
+        $this->allowRead = $perms->bool('allowRead', true);
+        $this->allowWriteActions = $perms->bool('allowWriteActions');
+        $this->allowTerminalCommands = $perms->bool('allowTerminalCommands');
+        $this->allowClassInvocation = $perms->bool('allowClassInvocation');
 
-        $prefixes = $perms['allowedClassPrefixes'] ?? ['Atom\\', 'App\\'];
-        $this->allowedClassPrefixes = \is_array($prefixes) ? \array_values(\array_map(\strval(...), $prefixes)) : ['Atom\\'];
+        $prefixes = $perms->all()['allowedClassPrefixes'] ?? ['Atom\\', 'App\\'];
+        $this->allowedClassPrefixes = \is_array($prefixes) ? Settings::texts($prefixes) : ['Atom\\'];
 
-        $blocked = $perms['blockedClasses'] ?? ['Atom\\Config\\LoadEnvironmentVariables', 'Atom\\Config\\EnvironmentVariables', 'PDO'];
-        $this->blockedClasses = \is_array($blocked) ? \array_values(\array_map(\strval(...), $blocked)) : [];
+        $blocked = $perms->all()['blockedClasses'] ?? ['Atom\\Config\\LoadEnvironmentVariables', 'Atom\\Config\\EnvironmentVariables', 'PDO'];
+        $this->blockedClasses = \is_array($blocked) ? Settings::texts($blocked) : [];
 
         $redact = $options['redactKeys'] ?? ['password', 'secret', 'key', 'token', 'dsn', 'private', 'authorization'];
-        $this->redactKeys = \is_array($redact) ? \array_values(\array_map(\strtolower(...), \array_map(\strval(...), $redact))) : [];
+        $this->redactKeys = \is_array($redact) ? \array_map(\strtolower(...), Settings::texts($redact)) : [];
 
-        $this->envRestrictions = \is_array($options['env'] ?? null) ? $options['env'] : [];
+        $this->envRestrictions = $settings->section('env')->all();
     }
 
     private function registerBuiltinCapabilities(): void
@@ -690,7 +701,7 @@ final class McpServer implements AtomModuleInterface
                 'required' => ['path'],
             ],
             handler: function (array $args): array {
-                $path = (string) ($args['path'] ?? '');
+                $path = self::textArgument($args, 'path');
                 if ($path === '') {
                     throw new InvalidArgumentException("Parameter 'path' is required.");
                 }
@@ -717,7 +728,7 @@ final class McpServer implements AtomModuleInterface
                 'required' => ['path'],
             ],
             handler: function (array $args): array {
-                $path = (string) ($args['path'] ?? '');
+                $path = self::textArgument($args, 'path');
                 $bag = $this->resolveDataRegistry();
                 return [
                     'path' => $path,
@@ -740,7 +751,7 @@ final class McpServer implements AtomModuleInterface
                 'required' => ['path', 'value'],
             ],
             handler: function (array $args): array {
-                $path = (string) ($args['path'] ?? '');
+                $path = self::textArgument($args, 'path');
                 if ($path === '') {
                     throw new InvalidArgumentException("Parameter 'path' is required.");
                 }
@@ -793,7 +804,7 @@ final class McpServer implements AtomModuleInterface
                 if ($cluster === null) {
                     throw new RuntimeException('AtomCluster module is not active.');
                 }
-                $key = (string) ($args['key'] ?? '');
+                $key = self::textArgument($args, 'key');
                 $this->secretGuard()->assertNoConfigPlaceholders($args['value'] ?? null);
                 $cluster->syncState($key, $args['value'] ?? null, $this->resolveDataRegistry());
                 return ['ok' => true, 'key' => $key, 'viaRedis' => $cluster->isRedisRoutingActive()];
@@ -816,10 +827,8 @@ final class McpServer implements AtomModuleInterface
                 if (!$this->allowTerminalCommands) {
                     throw new PermissionDeniedMcpException('Terminal command execution by MCP agents is disabled in config/mcp.php.');
                 }
-                $command = \trim((string) ($args['command'] ?? ''));
-                $cmdArgs = \is_array($args['args'] ?? null)
-                    ? \array_values(\array_map(\strval(...), $args['args']))
-                    : [];
+                $command = \trim(self::textArgument($args, 'command'));
+                $cmdArgs = \is_array($args['args'] ?? null) ? Settings::texts($args['args']) : [];
                 $this->secretGuard()->assertCommandAllowed($command, $cmdArgs);
 
                 $term = ($this->customTerminal ?? Terminal::forApplication())->withColors(false);
@@ -852,8 +861,8 @@ final class McpServer implements AtomModuleInterface
                     throw new PermissionDeniedMcpException('Direct class invocation by MCP agents is disabled in config/mcp.php.');
                 }
 
-                $class = \ltrim(\trim((string) ($args['class'] ?? '')), '\\');
-                $method = \trim((string) ($args['method'] ?? ''));
+                $class = \ltrim(\trim(self::textArgument($args, 'class')), '\\');
+                $method = \trim(self::textArgument($args, 'method'));
                 $callArgs = \is_array($args['args'] ?? null) ? \array_values($args['args']) : [];
 
                 if ($this->isClassBlocked($class)) {
@@ -962,7 +971,7 @@ final class McpServer implements AtomModuleInterface
                 ['name' => 'focus', 'description' => 'Subsystem to inspect (cluster, config, oauth, exchange)', 'required' => false],
             ],
             builder: static function (array $args): array {
-                $focus = (string) ($args['focus'] ?? 'general');
+                $focus = self::textArgument($args, 'focus', 'general');
                 return [
                     [
                         'role' => 'user',
@@ -998,12 +1007,12 @@ final class McpServer implements AtomModuleInterface
     }
 
     /**
-     * @param array<string, mixed> $params
+     * @param array<array-key, mixed> $params
      * @return array<string, mixed>
      */
     private function handleToolsCall(array $params): array
     {
-        $toolName = (string) ($params['name'] ?? '');
+        $toolName = self::textArgument($params, 'name');
         if ($toolName === '' || !isset($this->tools[$toolName])) {
             throw new InvalidArgumentException("Unknown MCP tool: '{$toolName}'.");
         }
@@ -1018,7 +1027,7 @@ final class McpServer implements AtomModuleInterface
             throw new PermissionDeniedMcpException('MCP read permission is disabled.');
         }
 
-        $arguments = \is_array($params['arguments'] ?? null) ? $params['arguments'] : [];
+        $arguments = Settings::of($params)->section('arguments')->all();
         $output = $this->secretGuard()->clean(($tool['handler'])($arguments), $params);
         $text = \is_string($output)
             ? $output
@@ -1059,7 +1068,7 @@ final class McpServer implements AtomModuleInterface
     }
 
     /**
-     * @param array<string, mixed> $params
+     * @param array<array-key, mixed> $params
      * @return array<string, mixed>
      */
     private function handleResourcesRead(array $params): array
@@ -1068,7 +1077,7 @@ final class McpServer implements AtomModuleInterface
             throw new PermissionDeniedMcpException('MCP read permission is disabled.');
         }
 
-        $uri = (string) ($params['uri'] ?? '');
+        $uri = self::textArgument($params, 'uri');
         if ($uri === '' || !isset($this->resources[$uri])) {
             throw new InvalidArgumentException("Unknown MCP resource URI: '{$uri}'.");
         }
@@ -1108,23 +1117,36 @@ final class McpServer implements AtomModuleInterface
     }
 
     /**
-     * @param array<string, mixed> $params
+     * @param array<array-key, mixed> $params
      * @return array<string, mixed>
      */
     private function handlePromptsGet(array $params): array
     {
-        $name = (string) ($params['name'] ?? '');
+        $name = self::textArgument($params, 'name');
         if ($name === '' || !isset($this->prompts[$name])) {
             throw new InvalidArgumentException("Unknown MCP prompt: '{$name}'.");
         }
 
         $prompt = $this->prompts[$name];
-        $args = \is_array($params['arguments'] ?? null) ? $params['arguments'] : [];
+        $args = Settings::of($params)->section('arguments')->all();
 
         return [
             'description' => $prompt['description'],
             'messages' => ($prompt['builder'])($args),
         ];
+    }
+
+    /**
+     * Text sent by the agent, or the default when it sent none.
+     *
+     * @param array<array-key, mixed> $arguments
+     * @throws InvalidArgumentException When the value has no text, for example a list
+     */
+    private static function textArgument(array $arguments, string $name, string $default = ''): string
+    {
+        $value = $arguments[$name] ?? $default;
+
+        return \is_scalar($value) ? (string) $value : throw new InvalidArgumentException("Parameter '{$name}' must be a text.");
     }
 
     private function resolveDataRegistry(): DataRegistry

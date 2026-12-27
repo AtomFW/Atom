@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\LiveData\Broker;
 
 use Atom\Cache\Contract\RedisAdapterInterface;
+use Atom\Config\Settings;
 use Atom\LiveData\Contract\LiveDataBrokerInterface;
 use Atom\LiveData\SseEvent;
 use Override;
@@ -71,7 +72,7 @@ final readonly class RedisLiveDataBroker implements LiveDataBrokerInterface
         foreach ($rawItems as $json) {
             $decoded = \json_decode($json, true);
             if (\is_array($decoded)) {
-                $events[] = SseEvent::fromArray($decoded);
+                $events[] = SseEvent::fromArray(Settings::of($decoded)->all());
             }
         }
 

@@ -100,7 +100,11 @@ final class CurlEngine implements PollSourceInterface
     public function submit(Transfer $transfer): void
     {
         $transfer->queued = true;
-        $this->waiting[$transfer->hostKey] ??= new SplQueue();
+        if (!isset($this->waiting[$transfer->hostKey])) {
+            /** @var SplQueue<Transfer> $queue */
+            $queue = new SplQueue();
+            $this->waiting[$transfer->hostKey] = $queue;
+        }
         $this->waiting[$transfer->hostKey]->enqueue($transfer);
         $this->waitingCount++;
         $this->scheduler?->attachPollSource($this);
@@ -276,17 +280,20 @@ final class CurlEngine implements PollSourceInterface
         $progress = $this->fireTimers();
         $this->startWaiting();
 
-        if ($this->active !== [] && $this->multi !== null) {
+        $multi = $this->multi;
+        if ($this->active !== [] && $multi !== null) {
             $running = 0;
             $this->insideCurl = true;
             try {
-                \curl_multi_exec($this->multi, $running);
+                \curl_multi_exec($multi, $running);
             } finally {
                 $this->insideCurl = false;
             }
 
-            while (($message = \curl_multi_info_read($this->multi)) !== false) {
-                $this->finish($message['handle'], (int) $message['result']);
+            while (($message = \curl_multi_info_read($multi)) !== false) {
+                if ($message['handle'] instanceof CurlHandle && \is_int($message['result'])) {
+                    $this->finish($message['handle'], $message['result']);
+                }
             }
         }
 
@@ -468,10 +475,10 @@ final class CurlEngine implements PollSourceInterface
     private function fireTimers(): bool
     {
         $fired = false;
-        while (($seconds = $this->secondsToNextTimer()) !== null && $seconds <= 0.0) {
-            $id = $this->timers->extract();
-            $callback = $this->timerCallbacks[$id];
-            unset($this->timerCallbacks[$id]);
+        while (($timer = $this->nextTimer()) !== null && $timer['at'] <= \hrtime(true)) {
+            $this->timers->extract();
+            $callback = $this->timerCallbacks[$timer['id']];
+            unset($this->timerCallbacks[$timer['id']]);
             $callback();
             $fired = true;
         }
@@ -481,19 +488,28 @@ final class CurlEngine implements PollSourceInterface
 
     private function secondsToNextTimer(): ?float
     {
-        $this->timers->setExtractFlags(SplPriorityQueue::EXTR_DATA);
-        while (!$this->timers->isEmpty() && !isset($this->timerCallbacks[$this->timers->top()])) {
+        $timer = $this->nextTimer();
+
+        return $timer === null ? null : ($timer['at'] - \hrtime(true)) / 1e9;
+    }
+
+    /**
+     * Leaves the timer in the queue, but removes the cancelled ones before it.
+     *
+     * @return array{id: int, at: int}|null
+     */
+    private function nextTimer(): ?array
+    {
+        $this->timers->setExtractFlags(SplPriorityQueue::EXTR_BOTH);
+        while (!$this->timers->isEmpty()) {
+            $timer = $this->timers->top();
+            if (\is_array($timer) && isset($this->timerCallbacks[$timer['data']])) {
+                return ['id' => $timer['data'], 'at' => -$timer['priority']];
+            }
             $this->timers->extract(); // Cancelled
         }
-        if ($this->timers->isEmpty()) {
-            return null;
-        }
 
-        $this->timers->setExtractFlags(SplPriorityQueue::EXTR_PRIORITY);
-        $deadline = -$this->timers->top();
-        $this->timers->setExtractFlags(SplPriorityQueue::EXTR_DATA);
-
-        return ($deadline - \hrtime(true)) / 1e9;
+        return null;
     }
 
     private function openMulti(): CurlMultiHandle

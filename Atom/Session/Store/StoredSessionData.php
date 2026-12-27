@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Session\Store;
 
+use Atom\Config\Settings;
 use DateInterval;
 use DateTime;
 use DateTimeImmutable;
@@ -78,7 +79,7 @@ final readonly class StoredSessionData
             return null;
         }
 
-        return $decoded['expires'] > \time() ? new self($decoded['values'], $decoded['expires']) : null;
+        return $decoded['expires'] > \time() ? new self(Settings::of($decoded['values'])->all(), $decoded['expires']) : null;
     }
 
     /**

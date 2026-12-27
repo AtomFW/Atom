@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Atom\FileSystem;
 
+use Atom\Config\Settings;
 use Atom\Exception\IO\Generative\FileNotFoundGenerativeException;
 use Atom\Exception\IO\Generative\InvalidArgumentGenerativeException;
 use Atom\Exception\IO\Generative\IOGenerativeException;
+use InvalidArgumentException;
 
 /**
  * Stateless filesystem operations manager with deterministic stream cleanup,
@@ -101,7 +103,8 @@ final class FileSystem
      */
     public function mkdir(string|iterable $dirs, int $mode = 0777): void
     {
-        foreach ($this->toIterable($dirs) as $dir) {
+        foreach ($this->toIterable($dirs) as $item) {
+            $dir = self::pathOf($item);
             if (\is_dir($dir)) {
                 continue;
             }
@@ -124,7 +127,7 @@ final class FileSystem
         $maxPathLength = \PHP_MAXPATHLEN - 2;
 
         foreach ($this->toIterable($files) as $file) {
-            $filePath = (string) $file;
+            $filePath = self::pathOf($file);
             if (\strlen($filePath) > $maxPathLength) {
                 throw new IOGenerativeException(
                     'Could not check if file exist because path length exceeds %d characters.',
@@ -145,13 +148,14 @@ final class FileSystem
      */
     public function touch(string|iterable $files, ?int $time = null, ?int $atime = null): void
     {
-        foreach ($this->toIterable($files) as $file) {
+        foreach ($this->toIterable($files) as $item) {
+            $file = self::pathOf($item);
             $ok = $time !== null
                 ? ($atime !== null ? self::box('touch', $file, $time, $atime) : self::box('touch', $file, $time))
                 : self::box('touch', $file);
 
             if (!$ok) {
-                throw new IOGenerativeException('Failed to touch "%s": %s', (string) $file, self::$lastError ?? '');
+                throw new IOGenerativeException('Failed to touch "%s": %s', $file, self::$lastError ?? '');
             }
         }
     }
@@ -161,22 +165,12 @@ final class FileSystem
      */
     public function remove(string|iterable $files): void
     {
-        if ($files instanceof \Traversable) {
-            $list = [];
-            foreach ($files as $item) {
-                $list[] = $item instanceof \SplFileInfo ? $item->getPathname() : (string) $item;
-            }
-            $files = $list;
-        } elseif (!\is_array($files)) {
-            $files = [$files];
-        } else {
-            $files = \array_map(
-                static fn(mixed $item): string => $item instanceof \SplFileInfo ? $item->getPathname() : (string) $item,
-                $files,
-            );
+        $paths = [];
+        foreach ($this->toIterable($files) as $item) {
+            $paths[] = self::pathOf($item);
         }
 
-        self::doRemove($files, false);
+        self::doRemove($paths, false);
     }
 
     /**
@@ -224,7 +218,7 @@ final class FileSystem
                     $file,
                     \FilesystemIterator::CURRENT_AS_PATHNAME | \FilesystemIterator::SKIP_DOTS,
                 );
-                self::doRemove(\iterator_to_array($filesystemIterator, true), true);
+                self::doRemove(\array_map(self::pathOf(...), \iterator_to_array($filesystemIterator, true)), true);
 
                 if (!self::box('rmdir', $file) && \file_exists($file) && !$isRecursive) {
                     throw new IOGenerativeException('Failed to remove directory "%s": %s', $file, self::$lastError ?? '');
@@ -244,7 +238,7 @@ final class FileSystem
     public function chmod(string|iterable $files, int $mode, int $umask = 0000, bool $recursive = false): void
     {
         foreach ($this->toIterable($files) as $file) {
-            $path = $file instanceof \SplFileInfo ? $file->getPathname() : (string) $file;
+            $path = self::pathOf($file);
             if (!self::box('chmod', $path, $mode & ~$umask)) {
                 throw new IOGenerativeException('Failed to chmod file "%s": %s', $path, self::$lastError ?? '');
             }
@@ -260,7 +254,7 @@ final class FileSystem
     public function chown(string|iterable $files, string|int $user, bool $recursive = false): void
     {
         foreach ($this->toIterable($files) as $file) {
-            $path = $file instanceof \SplFileInfo ? $file->getPathname() : (string) $file;
+            $path = self::pathOf($file);
             if ($recursive && \is_dir($path) && !\is_link($path)) {
                 $this->chown(new \FilesystemIterator($path), $user, true);
             }
@@ -280,7 +274,7 @@ final class FileSystem
     public function chgrp(string|iterable $files, string|int $group, bool $recursive = false): void
     {
         foreach ($this->toIterable($files) as $file) {
-            $path = $file instanceof \SplFileInfo ? $file->getPathname() : (string) $file;
+            $path = self::pathOf($file);
             if ($recursive && \is_dir($path) && !\is_link($path)) {
                 $this->chgrp(new \FilesystemIterator($path), $group, true);
             }
@@ -361,7 +355,7 @@ final class FileSystem
 
     public function symlink(string $originDir, string $targetDir, bool $copyOnWindows = false): void
     {
-        self::assertFunctionExists('symlink');
+        self::existingFunction('symlink');
 
         if (\DIRECTORY_SEPARATOR === '\\') {
             $originDir = \strtr($originDir, '/', '\\');
@@ -396,7 +390,7 @@ final class FileSystem
      */
     public function hardlink(string $originFile, string|iterable $targetFiles): void
     {
-        self::assertFunctionExists('link');
+        self::existingFunction('link');
 
         if (!$this->exists($originFile)) {
             throw new FileNotFoundGenerativeException('Origin file "%s" does not exist.', $originFile);
@@ -407,7 +401,7 @@ final class FileSystem
         }
 
         foreach ($this->toIterable($targetFiles) as $targetFile) {
-            $targetPath = (string) $targetFile;
+            $targetPath = self::pathOf($targetFile);
             if (\is_file($targetPath)) {
                 if (\fileinode($originFile) === \fileinode($targetPath)) {
                     continue;
@@ -540,7 +534,8 @@ final class FileSystem
                 \RecursiveIteratorIterator::CHILD_FIRST,
             );
             $targetDirLen = \strlen($targetDir);
-            foreach ($deleteIterator as $file) {
+            foreach ($deleteIterator as $item) {
+                $file = self::fileInfo($item);
                 $origin = $originDir . \substr($file->getPathname(), $targetDirLen);
                 if (!$this->exists($origin)) {
                     $this->remove($file->getPathname());
@@ -563,7 +558,8 @@ final class FileSystem
         $this->mkdir($targetDir);
         $filesCreatedWhileMirroring = [];
 
-        foreach ($iterator as $file) {
+        foreach ($iterator as $item) {
+            $file = self::fileInfo($item);
             $realPath = $file->getRealPath();
             if (
                 $file->getPathname() === $targetDir
@@ -577,7 +573,11 @@ final class FileSystem
             $filesCreatedWhileMirroring[$target] = true;
 
             if (!$copyOnWindows && $file->isLink()) {
-                $this->symlink($file->getLinkTarget(), $target);
+                $linkTarget = $file->getLinkTarget();
+                if ($linkTarget === false) {
+                    throw new IOGenerativeException('Unable to read the link "%s".', $file->getPathname());
+                }
+                $this->symlink($linkTarget, $target);
             } elseif ($file->isDir()) {
                 $this->mkdir($target);
             } elseif ($file->isFile()) {
@@ -692,6 +692,19 @@ final class FileSystem
     }
 
     /**
+     * @throws InvalidArgumentException When it is not a path, for example an array
+     */
+    private static function pathOf(mixed $file): string
+    {
+        return $file instanceof \SplFileInfo ? $file->getPathname() : Settings::texts([$file])[0];
+    }
+
+    private static function fileInfo(mixed $file): \SplFileInfo
+    {
+        return $file instanceof \SplFileInfo ? $file : new \SplFileInfo(self::pathOf($file));
+    }
+
+    /**
      * @return array{0: ?string, 1: string}
      */
     private function getSchemeAndHierarchy(string $filename): array
@@ -700,24 +713,29 @@ final class FileSystem
         return \count($components) === 2 ? [$components[0], $components[1]] : [null, $components[0]];
     }
 
-    private static function assertFunctionExists(string $func): void
+    /**
+     * @return callable-string
+     */
+    private static function existingFunction(string $func): string
     {
-        if (!\function_exists($func)) {
+        if (!\is_callable($func)) {
             throw new IOGenerativeException(
                 'Unable to perform filesystem operation because the "%s()" function has been disabled.',
                 $func,
             );
         }
+
+        return $func;
     }
 
     private static function box(string $func, mixed ...$args): mixed
     {
-        self::assertFunctionExists($func);
+        $function = self::existingFunction($func);
 
         self::$lastError = null;
         \set_error_handler([self::class, 'handleError']);
         try {
-            return $func(...$args);
+            return $function(...$args);
         } finally {
             \restore_error_handler();
         }

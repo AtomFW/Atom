@@ -17,6 +17,7 @@ use Atom\Cache\RespRedisAdapter;
 use Atom\Component\Cache\CacheWrapper;
 use Atom\Config\Config;
 use Atom\Config\DotConfig;
+use Atom\Config\Settings;
 use Atom\DataBase\Database;
 use Atom\DateTime\DateTime;
 use Atom\Exception\HttpResponseException;
@@ -66,8 +67,10 @@ use Atom\Uuid\Uuid;
 use Closure;
 use Exception;
 use JsonSerializable;
+use LogicException;
 use RuntimeException;
 use SensitiveParameter;
+use Stringable;
 use Throwable;
 use Time\Duration;
 use WeakReference;
@@ -249,7 +252,7 @@ class Atom
     public T4LOG $log;
     public Config $config;
     public MemoryCacheManager $ramCache;
-    private CacheWrapper $cacheAtom;
+    private ?CacheWrapper $cacheAtom = null;
     public ?Account $account = null;
 
     /** Texts in the language of the visitor, in short `t()` (`config/translation.php`). */
@@ -308,13 +311,13 @@ class Atom
         $this->fileSystem = $this->filesystem;
         $this->config = new Config(self::$ROOT_DIR, true);
 
-        $appConfig = $this->config->get('app');
-        $loggerConfig = $this->config->get('logger');
-        $cacheConfig = $this->config->get('cache');
-        $asyncCfgRaw = Config::isLoaded('async') ? $this->config->get('async') : [];
-        $asyncCfg = \is_array($asyncCfgRaw) ? $asyncCfgRaw : [];
-        $atpiCfgRaw = Config::isLoaded('atpi') ? $this->config->get('atpi') : [];
-        $atpiCfg = \is_array($atpiCfgRaw) ? $atpiCfgRaw : [];
+        $appConfig = self::configOf('app');
+        $loggerConfig = self::configOf('logger');
+        $cacheConfig = self::configOf('cache');
+        $asyncCfg = self::configOf('async', isRequired: false);
+        $atpiCfg = self::configOf('atpi', isRequired: false);
+        $appSettings = Settings::of($appConfig);
+        $loggerSettings = Settings::of($loggerConfig);
 
         $this->isMicroservice = self::resolveMicroserviceMode($appConfig);
         $this->isAtpi = self::resolveAtpiMode($appConfig);
@@ -322,36 +325,36 @@ class Atom
 
         $dbConfig = $this->isMicroservice || self::resolveFlag($appConfig['noDB'] ?? false)
             ? []
-            : $this->config->get('database');
+            : self::configOf('database');
         $this->isNoDb = $this->isMicroservice
             || self::resolveFlag($appConfig['noDB'] ?? false)
             || self::resolveFlag($dbConfig['noDB'] ?? false);
 
-        $globalErrCfg = \is_array($loggerConfig['globalErrors'] ?? null) ? $loggerConfig['globalErrors'] : [];
-        $traceCfg = \is_array($loggerConfig['traceEvents'] ?? null) ? $loggerConfig['traceEvents'] : [];
-        $agentLogCfg = \is_array($loggerConfig['agentLog'] ?? null) ? $loggerConfig['agentLog'] : [];
+        $loggerDriver = $loggerSettings->section('driver');
+        $globalErrors = $loggerSettings->section('globalErrors');
+        $traceEvents = $loggerSettings->section('traceEvents');
 
         $this->log = new T4LOG([
-            'driver' => (string) ($loggerConfig['driver']['driver'] ?? 'log'),
-            'logRootDir' => (string) ($loggerConfig['driver']['path'] ?? (self::$ROOT_DIR . 'runtime/log/')),
+            'driver' => $loggerDriver->string('driver', 'log'),
+            'logRootDir' => $loggerDriver->string('path', self::$ROOT_DIR . 'runtime/log/'),
             ...T4LOG::optionsFrom($loggerConfig),
-            'captureGlobalErrors' => (bool) ($globalErrCfg['on'] ?? false),
-            'captureFatalShutdown' => (bool) ($globalErrCfg['captureFatalShutdown'] ?? true),
-            'traceEventsEnabled' => (bool) ($traceCfg['on'] ?? true),
-            'maxTraceListeners' => (int) ($traceCfg['maxListeners'] ?? 32),
-            'maxTraceFrames' => (int) ($traceCfg['maxFrames'] ?? 12),
-            'maxTraceMessageBytes' => (int) ($traceCfg['maxMessageBytes'] ?? 2048),
+            'captureGlobalErrors' => $globalErrors->bool('on'),
+            'captureFatalShutdown' => $globalErrors->bool('captureFatalShutdown', true),
+            'traceEventsEnabled' => $traceEvents->bool('on', true),
+            'maxTraceListeners' => $traceEvents->int('maxListeners', 32),
+            'maxTraceFrames' => $traceEvents->int('maxFrames', 12),
+            'maxTraceMessageBytes' => $traceEvents->int('maxMessageBytes', 2048),
             'projectRoot' => self::$ROOT_DIR,
-            'agentLog' => $agentLogCfg,
-            'databaseConfig' => \is_array($dbConfig) ? $dbConfig : [],
+            'agentLog' => $loggerSettings->section('agentLog')->all(),
+            'databaseConfig' => $dbConfig,
         ]);
 
-        $this->server = ServerIdentity::ofProject(self::$ROOT_DIR, (string) ($appConfig['serverUuid'] ?? ''));
+        $this->server = ServerIdentity::ofProject(self::$ROOT_DIR, $appSettings->string('serverUuid'));
         $this->log->useServerId($this->server->uuid);
         $kernel = WeakReference::create($this);
         $this->log->useRequestIds(static fn(): string => $kernel->get()?->scope()->requestId ?? '');
 
-        self::$ROOT_URI = (string) ($appConfig['uri'] ?? '');
+        self::$ROOT_URI = $appSettings->string('uri');
         self::$app = $this;
 
         // 1. Earliest-stage runtime, async, RAM cache, Request/Response, and RateLimiter initialization
@@ -362,14 +365,14 @@ class Atom
             $kernel->get()?->db?->releaseConnection();
         });
 
-        $queueCfg = \is_array($asyncCfg['queue'] ?? null) ? $asyncCfg['queue'] : [];
+        $queueSettings = Settings::of($asyncCfg)->section('queue');
         $this->asyncQueue = new AsyncEventQueue(
             async: $this->async,
             runtime: $this->runtime,
             logger: $this->log,
-            maxPendingEvents: (int) ($queueCfg['maxPendingEvents'] ?? 2048),
-            concurrency: (int) ($queueCfg['concurrency'] ?? 16),
-            deferImmediateFallbackToShutdown: (bool) ($queueCfg['deferImmediateFallbackToShutdown'] ?? false),
+            maxPendingEvents: $queueSettings->int('maxPendingEvents', 2048),
+            concurrency: $queueSettings->int('concurrency', 16),
+            deferImmediateFallbackToShutdown: $queueSettings->bool('deferImmediateFallbackToShutdown'),
         );
         $this->async->setQueue($this->asyncQueue);
         $this->registerShutdownLifecycle();
@@ -377,40 +380,39 @@ class Atom
         $this->ramCache = MemoryCacheManager::fromConfig($cacheConfig);
         $this->rateLimiter = RateLimiter::fromConfig($appConfig, $cacheConfig, $this->ramCache);
 
-        $sessionConfig = Config::isLoaded('session') ? $this->config->get('session') : [];
-        $this->csrf = CsrfGuard::fromConfig($appConfig, \is_array($sessionConfig) ? $sessionConfig : [], $atpiCfg);
+        $this->csrf = CsrfGuard::fromConfig($appConfig, $this->sessionConfig(), $atpiCfg);
         $this->bearer = BearerGuard::fromConfig($appConfig);
         Request::allowBearer($this->bearer->isAllowed());
         $this->browserProtection = BrowserProtection::fromConfig($appConfig);
 
-        $trustedProxies = $appConfig['security']['trustedProxies'] ?? '';
-        Request::setTrustedProxies(\is_array($trustedProxies) ? $trustedProxies : (string) $trustedProxies);
-        $this->request = new Request();
-        $this->response = $this->runtime->isSwooleMode() ? Response::createIsolated() : new Response();
+        $securitySettings = $appSettings->section('security');
+        $proxyList = \array_filter($securitySettings->section('trustedProxies')->all(), \is_string(...));
+        Request::setTrustedProxies($proxyList !== [] ? $proxyList : $securitySettings->string('trustedProxies'));
+        $request = new Request();
+        $response = $this->runtime->isSwooleMode() ? Response::createIsolated() : new Response();
+        $this->request = $request;
+        $this->response = $response;
         if ($this->isAtpi) {
-            $this->response->lockFormat(
-                (string) ($atpiCfg['defaultFormat'] ?? 'json'),
-                (bool) ($atpiCfg['strictFormat'] ?? true),
-            );
+            $atpiSettings = Settings::of($atpiCfg);
+            $response->lockFormat($atpiSettings->string('defaultFormat', 'json'), $atpiSettings->bool('strictFormat', true));
         } elseif ($this->isLiveData) {
-            $this->response->lockFormat(ResponseFormat::EventStream, strict: true);
+            $response->lockFormat(ResponseFormat::EventStream, strict: true);
         }
 
-        $this->router = new Router($this->request, $this->response);
+        $this->router = new Router($request, $response);
 
-        $uidCfg = Config::isLoaded('uid') ? $this->config->get('uid') : [];
-        $this->uid = UidFactory::fromConfig(\is_array($uidCfg) ? $uidCfg : []);
+        $this->uid = UidFactory::fromConfig(self::configOf('uid', isRequired: false));
         $this->liveData = LiveData::fromConfig($appConfig, $this->async, $this->ramCache);
         $this->atpi = new Atpi($this->router, $this->rateLimiter, $this->uid, $this->liveData, $atpiCfg);
 
-        $this->cacheAtom = $this->createCache($cacheConfig);
-        $this->reportServerIdentity();
+        $cache = $this->createCache($cacheConfig);
+        $this->cacheAtom = $cache;
+        $this->reportServerIdentity($cache);
 
-        $httpCfg = Config::isLoaded('http') ? $this->config->get('http') : [];
         $this->http = HttpClient::fromConfig(
-            config: \is_array($httpCfg) ? $httpCfg : [],
+            config: self::configOf('http', isRequired: false),
             async: $this->async,
-            cache: $this->cacheAtom,
+            cache: $cache,
             probe: fn(): ?RuntimeProbeInterface => $this->probe,
             defer: fn(callable $task): mixed => $this->afterResponse($task),
         );
@@ -430,44 +432,46 @@ class Atom
         $this->user = null;
         $this->account = null;
 
-        $this->modul = new Modul($this->config->get('modul'), $this->filesystem, $this->log);
+        $this->modul = new Modul(self::configOf('modul'), $this->filesystem, $this->log);
 
-        $serverAddr = (string) ($this->request->getServerParams()['SERVER_ADDR'] ?? '127.0.0.1');
+        $serverAddr = Settings::of($request->getServerParams())->string('SERVER_ADDR', '127.0.0.1');
 
         if ($this->isDatabaseEnabled()) {
-            $dbClass = Database::resolveWrapperClass(\is_array($dbConfig) ? $dbConfig : []);
-            $this->db = new $dbClass($this->datetime, [
-                ...$dbConfig['driver'],
+            $dbSettings = Settings::of($dbConfig);
+            $dbClass = Database::resolveWrapperClass($dbConfig);
+            $database = new $dbClass($this->datetime, [
+                ...$dbSettings->section('driver')->all(),
                 'uri' => self::$ROOT_URI,
                 'server_addr' => $serverAddr,
             ]);
+            $this->db = $database;
 
             if (self::shouldAutoMigrate($appConfig, $dbConfig)) {
                 $this->runAutomaticSqlMigrations($appConfig, $dbConfig, $serverAddr);
             }
 
-            $allowedConfig = \is_array($dbConfig['allowedValues'] ?? null) ? $dbConfig['allowedValues'] : [];
+            $allowedSettings = $dbSettings->section('allowedValues');
             $this->safetyDataStructureVariable = new SafetyDataStructureVariable(
-                $this->db,
-                $this->cacheAtom,
-                (int) ($allowedConfig['cacheSeconds'] ?? 60),
+                $database,
+                $cache,
+                $allowedSettings->int('cacheSeconds', 60),
             );
-            $this->allowedValues = AllowedValues::forApplication($this, $this->safetyDataStructureVariable, $allowedConfig);
+            $this->allowedValues = AllowedValues::forApplication($this, $this->safetyDataStructureVariable, $allowedSettings->all());
         }
 
-        $this->session = $this->createSession($this->request, $this->response, isStored: \PHP_SAPI !== 'cli' && $this->hasStoredSessions());
+        $this->session = $this->createSession($request, $response, isStored: \PHP_SAPI !== 'cli' && $this->hasStoredSessions());
 
-        $shrinkConfig = \is_array($appConfig['shrink'] ?? null) ? $appConfig['shrink'] : [];
+        $shrinkConfig = $appSettings->section('shrink')->all();
         $this->resourcesPath = new ResourcesPath(self::$ROOT_DIR, $shrinkConfig);
-        $this->webResourcesPath = new WebResourcesPath($appConfig['uri'], $shrinkConfig);
+        $this->webResourcesPath = new WebResourcesPath(isset($appConfig['uri']) ? self::$ROOT_URI : null, $shrinkConfig);
 
         $skipInitialUiBuild = $this->isAtpi
             || $this->isLiveData
             || (
                 !$this->runtime->isSwooleMode()
                 && (
-                    $this->request->wantsEventStream()
-                    || $this->atpi->shouldSkipUiOnBoot($this->request)
+                    $request->wantsEventStream()
+                    || $this->atpi->shouldSkipUiOnBoot($request)
                 )
             );
 
@@ -475,18 +479,19 @@ class Atom
         if (!$skipInitialUiBuild) {
             $this->modul->preparePage($this);
             $webResPaths = $this->webResourcesPath->all();
+            $headConfig = $appSettings->section('head')->all();
 
-            if (!empty($appConfig['head']['on'])) {
+            if (!empty($headConfig['on'])) {
                 $this->head = new Head();
-                if (!empty($appConfig['head']['autoGenerate'])) {
+                if (!empty($headConfig['autoGenerate'])) {
                     $this->headTag = HeadGenerate::autoGenerate(
                         $this->head,
-                        $appConfig['head'],
+                        $headConfig,
                         (object) [
                             'title' => $appConfig['name'],
-                            'description' => $appConfig['head']['description'],
+                            'description' => $headConfig['description'],
                             'uri' => $appConfig['uri'],
-                            'canonical' => $this->request->getUrl(),
+                            'canonical' => $request->getUrl(),
                             'image' => $webResPaths['resources'],
                             'manifest' => $webResPaths['webManifest'],
                             'script' => [
@@ -497,13 +502,12 @@ class Atom
                 }
             }
 
-            if ($this->scheme !== '' && !empty($appConfig['scheme']['automaticallyFreeMemory'])) {
+            if ($this->scheme !== '' && $appSettings->section('scheme')->bool('automaticallyFreeMemory')) {
                 $this->scheme = '';
             }
         }
 
-        $permissionCfg = Config::isLoaded('permission') ? $this->config->get('permission') : [];
-        $this->permissions = Permissions::forApplication($this, \is_array($permissionCfg) ? $permissionCfg : []);
+        $this->permissions = Permissions::forApplication($this, self::configOf('permission', isRequired: false));
 
         $this->data = new DataRegistry();
         $this->quick = Quick::fromConfig();
@@ -564,8 +568,8 @@ class Atom
      */
     public function getCache(): CacheWrapper
     {
-        if (!isset($this->cacheAtom)) {
-            $this->cacheAtom = new CacheWrapper(logger: $this->log ?? null);
+        if ($this->cacheAtom === null) {
+            $this->cacheAtom = new CacheWrapper(logger: $this->log);
             $this->cacheAtom->initFilesystemAdapter(
                 'atom_atom',
                 1000,
@@ -627,16 +631,11 @@ class Atom
     }
 
     /**
-     * @param array<string, mixed>|null $options
+     * @param array<string, mixed>|null $options Settings that replace those from `config/app.php`
      */
     public function createOpenSwooleServer(?array $options = null): OpenSwooleServer
     {
-        if ($options !== null) {
-            return new OpenSwooleServer($this, $options);
-        }
-
-        $appCfg = $this->config->get('app');
-        return OpenSwooleServer::fromConfig($this, \is_array($appCfg) ? $appCfg : null);
+        return OpenSwooleServer::fromConfig($this, self::configOf('app'), $options ?? []);
     }
 
     /**
@@ -723,6 +722,22 @@ class Atom
         return $this->scope()->hasValue($name);
     }
 
+    /**
+     * @throws LogicException When no request is being handled
+     */
+    public function currentRequest(): Request
+    {
+        return $this->request ?? throw new LogicException('The application has no request now.');
+    }
+
+    /**
+     * @throws LogicException When no request is being handled
+     */
+    public function currentResponse(): Response
+    {
+        return $this->response ?? throw new LogicException('The application has no response now.');
+    }
+
     private function scope(): RequestScope
     {
         return RequestScope::ofCoroutine() ?? $this->activeScope ?? ($this->bootScope ??= new RequestScope());
@@ -769,14 +784,15 @@ class Atom
      */
     private function createCache(array $cacheConfig): CacheWrapper
     {
-        $namespace = ($cacheConfig['prefix'] ?? 'atom_') . 'atom';
-        $driver = \is_array($cacheConfig['driver'] ?? null) ? $cacheConfig['driver'] : [];
+        $settings = Settings::of($cacheConfig);
+        $namespace = $settings->string('prefix', 'atom_') . 'atom';
+        $driver = $settings->section('driver');
         // `realpath()` in the configuration gives false until the directory exists.
-        $path = ($driver['path'] ?? '') ?: self::$ROOT_DIR . 'runtime/cache';
+        $path = $driver->string('path') ?: self::$ROOT_DIR . 'runtime/cache';
         $cache = new CacheWrapper(logger: $this->log);
         $cache->initFilesystemAdapter($namespace, 1000, $path);
 
-        if (($driver['driver'] ?? '') !== 'redis' || $cache->has(self::REDIS_DOWN_KEY)) {
+        if ($driver->string('driver') !== 'redis' || $cache->has(self::REDIS_DOWN_KEY)) {
             return $cache;
         }
 
@@ -793,7 +809,7 @@ class Atom
     /**
      * Two servers with the same UUID, or a UUID that may change, would make the entries of servers impossible to tell apart.
      */
-    private function reportServerIdentity(): void
+    private function reportServerIdentity(CacheWrapper $cache): void
     {
         $previousHost = $this->server->noticeNewHost();
         if ($previousHost !== null) {
@@ -804,8 +820,8 @@ class Atom
             );
         }
 
-        if (!$this->server->isStored && !$this->cacheAtom->has(self::NO_SERVER_FILE_KEY)) {
-            $this->cacheAtom->set(self::NO_SERVER_FILE_KEY, true, 3600);
+        if (!$this->server->isStored && !$cache->has(self::NO_SERVER_FILE_KEY)) {
+            $cache->set(self::NO_SERVER_FILE_KEY, true, 3600);
             $this->log->warning(
                 'The UUID of this server cannot be saved in runtime/state/server.json, so it is made from the name of the machine '
                 . 'and changes with it. Allow writing to this directory or set APP_SERVER_UUID.',
@@ -815,18 +831,29 @@ class Atom
     }
 
     /**
-     * @param array<string, mixed> $driver Entry `choices.redis` of `config/cache.php`
+     * @param Settings $driver Entry `choices.redis` of `config/cache.php`
      */
-    private static function redisDsn(#[SensitiveParameter] array $driver): string
+    private static function redisDsn(#[SensitiveParameter] Settings $driver): string
     {
-        $user = (string) ($driver['username'] ?? '');
-        $password = (string) ($driver['password'] ?? '');
+        $user = $driver->string('username');
+        $password = $driver->string('password');
         $login = $password === '' ? '' : \rawurlencode($user) . ($user !== '' ? ':' : '') . \rawurlencode($password) . '@';
-        $host = (string) ($driver['host'] ?? '127.0.0.1');
+        $host = $driver->string('host', '127.0.0.1');
         $host = \str_contains($host, ':') && !\str_starts_with($host, '[') ? "[{$host}]" : $host;
 
-        return \sprintf('redis://%s%s:%d/%d?', $login, $host, (int) ($driver['port'] ?? 6379), (int) ($driver['database'] ?? 0))
-            . \http_build_query(['timeout' => (float) ($driver['timeout'] ?? 1.5), 'read_timeout' => (float) ($driver['readTimeout'] ?? 1.5)]);
+        return \sprintf('redis://%s%s:%d/%d?', $login, $host, $driver->int('port', 6379), $driver->int('database'))
+            . \http_build_query(['timeout' => $driver->float('timeout', 1.5), 'read_timeout' => $driver->float('readTimeout', 1.5)]);
+    }
+
+    /**
+     * Content of a file from `config/`.
+     *
+     * @param bool $isRequired Whether a file that was not loaded stops the application, instead of being empty
+     * @return array<string, mixed>
+     */
+    private static function configOf(string $name, bool $isRequired = true): array
+    {
+        return $isRequired || Config::isLoaded($name) ? Config::get($name) : [];
     }
 
     /**
@@ -834,7 +861,7 @@ class Atom
      */
     private function sessionConfig(): array
     {
-        return isset($this->config) && Config::isLoaded('session') ? $this->config->get('session') : [];
+        return self::configOf('session', isRequired: false);
     }
 
     /**
@@ -842,7 +869,8 @@ class Atom
      */
     private function hasStoredSessions(): bool
     {
-        return $this->sessionStore !== null || \in_array($this->sessionConfig()['driver']['driver'] ?? '', ['redis', 'file', 'database'], true);
+        return $this->sessionStore !== null
+            || \in_array(Settings::of($this->sessionConfig())->section('driver')->string('driver'), ['redis', 'file', 'database'], true);
     }
 
     private function createSession(Request $request, Response $response, bool $isStored): Session
@@ -866,24 +894,25 @@ class Atom
             return $this->sessionStore;
         }
 
-        $driver = \is_array($sessionConfig['driver'] ?? null) ? $sessionConfig['driver'] : [];
-        $path = (string) ($driver['path'] ?? 'runtime/sessions');
+        $driver = Settings::of($sessionConfig)->section('driver');
+        $path = $driver->string('path', 'runtime/sessions');
         $isAbsolute = \preg_match('#^(?:[a-zA-Z]:)?[/\\\\]#', $path) === 1;
         $files = new FileSessionStore($isAbsolute ? $path : self::$ROOT_DIR . $path);
-        if (($driver['driver'] ?? '') === 'database') {
-            return $this->databaseSessionStore((string) ($driver['table'] ?? 'sessions')) ?? $files;
+        if ($driver->string('driver') === 'database') {
+            return $this->databaseSessionStore($driver->string('table', 'sessions')) ?? $files;
         }
-        if (($driver['driver'] ?? '') !== 'redis') {
+        if ($driver->string('driver') !== 'redis') {
             return $this->sessionStore = $files;
         }
 
-        if (!$this->cacheAtom->has(self::SESSION_REDIS_DOWN_KEY)) {
-            $redis = new RespRedisAdapter($driver);
+        $cache = $this->getCache();
+        if (!$cache->has(self::SESSION_REDIS_DOWN_KEY)) {
+            $redis = new RespRedisAdapter($driver->all());
             if ($redis->isAvailable()) {
                 return $this->sessionStore = new RedisSessionStore($redis);
             }
 
-            $this->cacheAtom->set(self::SESSION_REDIS_DOWN_KEY, true, 60);
+            $cache->set(self::SESSION_REDIS_DOWN_KEY, true, 60);
             $this->log->warning('Redis is not available, so for a minute sessions of visitors are stored in files.');
         }
 
@@ -895,19 +924,20 @@ class Atom
      */
     private function databaseSessionStore(string $table): ?DatabaseSessionStore
     {
-        if ($this->db === null || $this->cacheAtom->has(self::SESSION_TABLE_FAILED_KEY)) {
+        $cache = $this->getCache();
+        if ($this->db === null || $cache->has(self::SESSION_TABLE_FAILED_KEY)) {
             return null;
         }
 
         $store = new DatabaseSessionStore($this->db, $table);
         $readyKey = self::SESSION_TABLE_READY_KEY . '.' . \hash('xxh3', $table);
         try {
-            if (!$this->cacheAtom->has($readyKey)) {
+            if (!$cache->has($readyKey)) {
                 $store->prepare();
-                $this->cacheAtom->set($readyKey, true, 3600);
+                $cache->set($readyKey, true, 3600);
             }
         } catch (Throwable $e) {
-            $this->cacheAtom->set(self::SESSION_TABLE_FAILED_KEY, true, 60);
+            $cache->set(self::SESSION_TABLE_FAILED_KEY, true, 60);
             $this->log->error('Sessions cannot be kept in the database, so for a minute they are stored in files: ' . $e->getMessage());
 
             return null;
@@ -927,12 +957,10 @@ class Atom
             $saved = $session->save();
         } catch (Throwable $e) {
             $saved = false;
-            if (isset($this->log)) {
-                $this->log->captureThrowable($e, 'session_store');
-            }
+            $this->log->captureThrowable($e, 'session_store');
         }
 
-        if (!$saved && isset($this->log)) {
+        if (!$saved) {
             $this->log->error('The session of the visitor was not stored.');
         }
     }
@@ -942,7 +970,7 @@ class Atom
      */
     public function handle(?Request $request = null, ?Response $response = null): string
     {
-        if ($request !== null && isset($this->runtime) && $this->runtime->isPersistentWorker()) {
+        if ($request !== null && $this->runtime->isPersistentWorker()) {
             $this->openVisitorScope(
                 $request,
                 $response ?? ($this->runtime->isSwooleMode() ? Response::createIsolated() : new Response()),
@@ -960,29 +988,25 @@ class Atom
         }
 
         $scope = $this->scope();
-        $scope->requestId = $this->request->getCorrelationId('X-Correlation-ID')
-            ?? $this->request->getCorrelationId('X-Request-ID')
-            ?? ($scope === $this->bootScope && isset($this->log) ? $this->log->getRequestId() : Uuid::v7()->toString());
+        $scope->requestId = $this->currentRequest()->getCorrelationId('X-Correlation-ID')
+            ?? $this->currentRequest()->getCorrelationId('X-Request-ID')
+            ?? ($scope === $this->bootScope ? $this->log->getRequestId() : Uuid::v7()->toString());
 
         $requestStartedNs = \hrtime(true);
-        if (isset($this->browserProtection)) {
-            $this->browserProtection->addHeaders($this->request, $this->response);
-        }
+        $this->browserProtection->addHeaders($this->currentRequest(), $this->currentResponse());
 
-        $routeAtpiMeta = isset($this->router) ? $this->router->matchAtpiMeta($this->request) : null;
+        $routeAtpiMeta = $this->router->matchAtpiMeta($this->currentRequest());
         $routeFormatOverride = $routeAtpiMeta['format'] ?? null;
         $isRouteAtpi = $routeAtpiMeta !== null && $routeAtpiMeta['atpi'];
 
-        $enforceAtpi = isset($this->atpi) && (
-            ($isRouteAtpi && $this->atpi->isEnabled())
-            || $this->atpi->shouldEnforceForRequest($this->request, $this->isAtpi)
-        );
-        $isSseRequest = $this->isLiveData || ($routeFormatOverride === null && $this->request->wantsEventStream());
+        $enforceAtpi = ($isRouteAtpi && $this->atpi->isEnabled())
+            || $this->atpi->shouldEnforceForRequest($this->currentRequest(), $this->isAtpi);
+        $isSseRequest = $this->isLiveData || ($routeFormatOverride === null && $this->currentRequest()->wantsEventStream());
 
         if ($isSseRequest) {
-            $this->response->lockFormat(ResponseFormat::EventStream, strict: true);
-        } elseif ($enforceAtpi && isset($this->atpi)) {
-            $this->response->lockFormat(
+            $this->currentResponse()->lockFormat(ResponseFormat::EventStream, strict: true);
+        } elseif ($enforceAtpi) {
+            $this->currentResponse()->lockFormat(
                 $this->atpi->resolveFormat($routeFormatOverride),
                 $this->atpi->isStrictFormat(),
             );
@@ -995,11 +1019,11 @@ class Atom
         $finalOutput = '';
 
         if ($probe !== null) {
-            $probe->onRequestStart($this->request, $this->response);
+            $probe->onRequestStart($this->currentRequest(), $this->currentResponse());
             $probe->recordTraversedFile(__FILE__, 'kernel', __LINE__);
             $rootSpanId = $probe->startSpan('kernel.handle', 'core', __FILE__, __LINE__, [
-                'method' => $this->request->getMethod(),
-                'url' => $this->request->getUrl(),
+                'method' => $this->currentRequest()->getMethod(),
+                'url' => $this->currentRequest()->getUrl(),
             ]);
         }
 
@@ -1007,32 +1031,26 @@ class Atom
             // Earliest-stage kernel gates: block banned IPs/CIDRs/Fingerprints/Countries (`403`)
             // and rate-limited IPs/tokens (`429`) / oversized payloads (`413`) before any DB/Session/Controller work!
             if (isset($this->accessGuard)) {
-                $this->accessGuard->enforceRequest($this->request, $this->response);
+                $this->accessGuard->enforceRequest($this->currentRequest(), $this->currentResponse());
             }
-            if (isset($this->rateLimiter)) {
-                $this->rateLimiter->enforceRequest($this->request, $this->response, 'global');
-            }
-            if (isset($this->bearer)) {
-                $this->bearer->enforce($this->request);
-            }
-            if (isset($this->csrf)) {
-                $atpi = $enforceAtpi && isset($this->atpi) ? $this->atpi : null;
-                $this->csrf->enforce($this->request, $this->session, $atpi?->corsOrigin() ?? '', $atpi?->corsAllowsCredentials() ?? false);
-            }
+            $this->rateLimiter->enforceRequest($this->currentRequest(), $this->currentResponse(), 'global');
+            $this->bearer->enforce($this->currentRequest());
+            $atpi = $enforceAtpi ? $this->atpi : null;
+            $this->csrf->enforce($this->currentRequest(), $this->session, $atpi?->corsOrigin() ?? '', $atpi?->corsAllowsCredentials() ?? false);
 
             $this->triggerEvent(self::EVENT_BEFORE_REQUEST);
 
             $httpsAddress = $enforceAtpi || $isSseRequest ? null : $this->findHttpsRedirect();
             if ($httpsAddress !== null) {
-                $this->browserProtection->redirect($this->response, $httpsAddress);
-            } elseif ($enforceAtpi && isset($this->atpi)) {
+                $this->browserProtection->redirect($this->currentResponse(), $httpsAddress);
+            } elseif ($enforceAtpi) {
                 $this->headTag = '';
                 $this->scheme = '';
-                $this->response->markAtpiManaged(true);
+                $this->currentResponse()->markAtpiManaged(true);
 
                 $preflight = $this->atpi->prepareRequest(
-                    request: $this->request,
-                    response: $this->response,
+                    request: $this->currentRequest(),
+                    response: $this->currentResponse(),
                     enforceRateLimit: true,
                     formatOverride: $routeFormatOverride,
                     requestId: $scope->requestId,
@@ -1040,27 +1058,29 @@ class Atom
                 if ($preflight !== null) {
                     $finalOutput = $preflight;
                 } else {
-                    $rawResult = $this->router->resolve($this->request, $this->response);
+                    $rawResult = $this->router->resolve($this->currentRequest(), $this->currentResponse());
                     $durationMs = \round((\hrtime(true) - $requestStartedNs) / 1_000_000, 3);
-                    $finalOutput = $this->atpi->normalizeReturnValue($rawResult, $this->request, $this->response, $durationMs);
+                    $finalOutput = $this->atpi->normalizeReturnValue($rawResult, $this->currentRequest(), $this->currentResponse(), $durationMs);
                 }
             } else {
-                $output = $this->router->resolve($this->request, $this->response);
+                $output = $this->router->resolve($this->currentRequest(), $this->currentResponse());
                 if (\is_string($output)) {
                     $finalOutput = $output;
                 } elseif (\is_array($output) || $output instanceof JsonSerializable) {
-                    $finalOutput = $this->response->json($output, $this->response->getStatusCode());
+                    $finalOutput = $this->currentResponse()->json($output, $this->currentResponse()->getStatusCode());
+                } elseif ($output === null || \is_scalar($output) || $output instanceof Stringable) {
+                    $finalOutput = (string) $output;
                 } else {
-                    $finalOutput = (string) ($output ?? '');
+                    throw new RuntimeException('A route returned a value that cannot be sent as an answer: ' . \get_debug_type($output) . '.');
                 }
 
-                $this->response->assertPayloadConformsToFormat($finalOutput);
+                $this->currentResponse()->assertPayloadConformsToFormat($finalOutput);
             }
         } catch (HttpResponseException $e) {
             $isInterrupted = true;
-            $this->response->statusCode($e->status);
+            $this->currentResponse()->statusCode($e->status);
             foreach ($e->headers as $name => $value) {
-                $this->response->setHeader($name, $value);
+                $this->currentResponse()->setHeader($name, $value);
             }
             $finalOutput = $e->content;
         } catch (Throwable $e) {
@@ -1068,21 +1088,19 @@ class Atom
             $isInterrupted = true;
             $code = (int) $e->getCode();
             $resolvedStatus = ($code >= 400 && $code <= 599) ? $code : 500;
-            $this->response->statusCode($resolvedStatus, $e::class . ': ' . $e->getMessage());
+            $this->currentResponse()->statusCode($resolvedStatus, $e::class . ': ' . $e->getMessage());
 
             if ($e instanceof TooManyRequestsException) {
-                $this->response->setHeader('Retry-After', (string) $e->retryAfterSeconds());
+                $this->currentResponse()->setHeader('Retry-After', (string) $e->retryAfterSeconds());
             } elseif ($e instanceof MethodNotAllowedException) {
-                $this->response->setHeader('Allow', \implode(', ', $e->allowedMethods));
+                $this->currentResponse()->setHeader('Allow', \implode(', ', $e->allowedMethods));
             }
 
-            if (isset($this->log)) {
-                $this->log->captureThrowable($e, 'http_kernel', [
-                    'status' => $resolvedStatus,
-                    'method' => $this->request->getMethod(),
-                    'url' => $this->request->getUrl(),
-                ], self::refusalPriority($e, $resolvedStatus));
-            }
+            $this->log->captureThrowable($e, 'http_kernel', [
+                'status' => $resolvedStatus,
+                'method' => $this->currentRequest()->getMethod(),
+                'url' => $this->currentRequest()->getUrl(),
+            ], self::refusalPriority($e, $resolvedStatus));
 
             if ($probe !== null) {
                 $probe->recordTraversedFile($e->getFile(), 'exception', $e->getLine());
@@ -1095,48 +1113,43 @@ class Atom
                 );
             }
 
-            $appCfg = isset($this->config) ? $this->config->get('app') : [];
-            $isDebug = \is_array($appCfg) && !empty($appCfg['debug']);
+            $isDebug = !empty(self::configOf('app', isRequired: false)['debug']);
             $durationMs = \round((\hrtime(true) - $requestStartedNs) / 1_000_000, 3);
 
-            $enforcedFmt = $this->response->getEnforcedFormat();
+            $enforcedFmt = $this->currentResponse()->getEnforcedFormat();
             $isAtpiPrefixNotFound = ($e instanceof NotFoundException || $e instanceof MethodNotAllowedException)
-                && isset($this->atpi)
                 && $this->atpi->isEnabled()
                 && $this->atpi->prefix() !== ''
-                && $this->request->isAtpiRequest($this->atpi->prefix());
+                && $this->currentRequest()->isAtpiRequest($this->atpi->prefix());
 
             if ($isSseRequest || $enforcedFmt === ResponseFormat::EventStream) {
-                $this->response->unlockFormat();
-                $this->response->lockFormat(ResponseFormat::EventStream, strict: true);
-                $this->response->prepareEventStreamHeaders();
+                $this->currentResponse()->unlockFormat();
+                $this->currentResponse()->lockFormat(ResponseFormat::EventStream, strict: true);
+                $this->currentResponse()->prepareEventStreamHeaders();
                 $finalOutput = SseEvent::error(
                     message: ($isDebug || $resolvedStatus < 500) ? $e->getMessage() : 'Internal stream error.',
                     code: $e instanceof ResponseFormatViolationException ? 'format_violation' : 'stream_error',
                     extra: ['status' => $resolvedStatus],
                 )->toFrame();
             } elseif (
-                isset($this->atpi)
-                && (
-                    $enforceAtpi
-                    || $isAtpiPrefixNotFound
-                    || $this->request->wantsJson()
-                    || $enforcedFmt->isDataFormat()
-                    || $e instanceof ResponseFormatViolationException
-                )
+                $enforceAtpi
+                || $isAtpiPrefixNotFound
+                || $this->currentRequest()->wantsJson()
+                || $enforcedFmt->isDataFormat()
+                || $e instanceof ResponseFormatViolationException
             ) {
                 $finalOutput = $this->atpi->renderThrowable(
                     throwable: $e,
-                    request: $this->request,
-                    response: $this->response,
+                    request: $this->currentRequest(),
+                    response: $this->currentResponse(),
                     debug: $isDebug,
                     durationMs: $durationMs,
                     format: $enforcedFmt->isDataFormat() ? null : $routeFormatOverride,
                 );
             } else {
-                $debugPage = $isDebug && isset($this->modul) ? $this->modul->find(ErrorPageInterface::class) : null;
+                $debugPage = $isDebug ? $this->modul->find(ErrorPageInterface::class) : null;
                 if ($debugPage !== null) {
-                    $finalOutput = $debugPage->renderThrowable($e, $this->request);
+                    $finalOutput = $debugPage->renderThrowable($e, $this->currentRequest());
                 } else {
                     if ($this->view?->exists('_error') === true) {
                         // Details of a server error (queries, paths, addresses) stay in the log.
@@ -1165,23 +1178,21 @@ class Atom
                 // The tasks below use other connections and could wait for the one kept by an unfinished transaction.
                 $this->db?->releaseConnection(isAbandoned: true);
             }
-            if (isset($this->asyncQueue)) {
-                $this->asyncQueue->flushBeforeResponse();
-            }
+            $this->asyncQueue->flushBeforeResponse();
             $this->triggerEvent(self::EVENT_AFTER_REQUEST);
             $this->saveSession();
 
             if ($probe !== null) {
                 if ($rootSpanId !== '') {
-                    $probe->endSpan($rootSpanId, ['status' => $this->response->getStatusCode()], $caughtException);
+                    $probe->endSpan($rootSpanId, ['status' => $this->currentResponse()->getStatusCode()], $caughtException);
                 }
 
-                $reqSnapshot = $this->request;
-                $resSnapshot = $this->response;
+                $reqSnapshot = $this->currentRequest();
+                $resSnapshot = $this->currentResponse();
                 $outSnapshot = $finalOutput;
                 $errSnapshot = $caughtException;
 
-                if (isset($this->runtime) && $this->runtime->canReturnResponseAndContinue()) {
+                if ($this->runtime->canReturnResponseAndContinue()) {
                     $this->afterResponse(
                         static function () use ($probe, $reqSnapshot, $resSnapshot, $outSnapshot, $errSnapshot): void {
                             $probe->onRequestEnd($reqSnapshot, $resSnapshot, $outSnapshot, $errSnapshot);
@@ -1194,7 +1205,7 @@ class Atom
             }
         }
 
-        return $this->request->isHead() ? '' : $finalOutput;
+        return $this->currentRequest()->isHead() ? '' : $finalOutput;
     }
 
     /**
@@ -1216,14 +1227,12 @@ class Atom
 
     private function findHttpsRedirect(): ?string
     {
-        $address = isset($this->browserProtection) ? $this->browserProtection->httpsAddress($this->request) : null;
-        if ($address === null || !$this->browserProtection->isHttpsHiddenByProxy($this->request)) {
+        $address = $this->browserProtection->httpsAddress($this->currentRequest());
+        if ($address === null || !$this->browserProtection->isHttpsHiddenByProxy($this->currentRequest())) {
             return $address;
         }
 
-        if (isset($this->log)) {
-            $this->log->warning('The visitor uses HTTPS, but the application sees HTTP. Add the address of the proxy to APP_TRUSTED_PROXIES.');
-        }
+        $this->log->warning('The visitor uses HTTPS, but the application sees HTTP. Add the address of the proxy to APP_TRUSTED_PROXIES.');
 
         return null;
     }
@@ -1242,8 +1251,7 @@ class Atom
             return;
         }
 
-        $appCfg = $this->config->get('app');
-        $autoServe = \is_array($appCfg['stateless'] ?? null) && !empty($appCfg['stateless']['autoStartServerInCli']);
+        $autoServe = Settings::of(self::configOf('app'))->section('stateless')->bool('autoStartServerInCli');
 
         if ($autoServe && \PHP_SAPI === 'cli' && $this->runtime->isSwooleMode()) {
             $this->serve();
@@ -1252,9 +1260,9 @@ class Atom
 
         $body = $this->handle();
 
-        if ($this->response->hasStream()) {
-            $stream = $this->response->consumeStream();
-            if ($stream !== null && !$this->request->isHead()) {
+        if ($this->currentResponse()->hasStream()) {
+            $stream = $this->currentResponse()->consumeStream();
+            if ($stream !== null && !$this->currentRequest()->isHead()) {
                 foreach ($stream as $chunk) {
                     if (\connection_aborted() === 1) {
                         break;
@@ -1321,7 +1329,7 @@ class Atom
      */
     private function assertVisitorsAreGuarded(array $appConfig): void
     {
-        if ($this->accessGuard === null && self::resolveFlag($appConfig['security']['blocker'] ?? false)) {
+        if ($this->accessGuard === null && self::resolveFlag(Settings::of($appConfig)->section('security')->all()['blocker'] ?? false)) {
             throw new RuntimeException(
                 'Blocking of visitors is on (security.blocker in config/app.php), but the module AccessGuard is off. '
                 . 'Switch the module on in config/modul.php, or set SECURITY_BLOCKER_ON=false.',
@@ -1334,7 +1342,7 @@ class Atom
      */
     public static function resolveMicroserviceMode(array $appConfig): bool
     {
-        if (\strtolower((string) ($appConfig['atomRole'] ?? '')) === 'microservice') {
+        if (\strtolower(Settings::of($appConfig)->string('atomRole')) === 'microservice') {
             return true;
         }
 
@@ -1352,7 +1360,7 @@ class Atom
      */
     public static function resolveAtpiMode(array $appConfig): bool
     {
-        return \strtolower(\trim((string) ($appConfig['atomRole'] ?? ''))) === 'atpi';
+        return \strtolower(\trim(Settings::of($appConfig)->string('atomRole'))) === 'atpi';
     }
 
     /**
@@ -1360,7 +1368,7 @@ class Atom
      */
     public static function resolveLiveDataMode(array $appConfig): bool
     {
-        return \strtolower(\trim((string) ($appConfig['atomRole'] ?? ''))) === 'livedata';
+        return \strtolower(\trim(Settings::of($appConfig)->string('atomRole'))) === 'livedata';
     }
 
     public static function resolveFlag(mixed $raw): bool
@@ -1416,8 +1424,7 @@ class Atom
             return;
         }
 
-        $status = \ob_get_status();
-        if (\is_array($status) && isset($status['flags']) && (((int) $status['flags']) & \PHP_OUTPUT_HANDLER_FLUSHABLE)) {
+        if ((Settings::of(\ob_get_status())->int('flags') & \PHP_OUTPUT_HANDLER_FLUSHABLE) !== 0) {
             \ob_flush();
         }
         \flush();

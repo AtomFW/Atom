@@ -351,4 +351,21 @@ class DatabaseTest extends TestCase
         $instance = Database::fromExistingPdo($pdo);
         $this->assertInstanceOf(Database::class, $instance);
     }
+
+    public function testConnectionParametersFromEnvAreConvertedForDoctrine(): void
+    {
+        $database = Database::fromAppConfig(['driver' => 'pdo_sqlite', 'memory' => '1', 'port' => '3306', 'host' => null]);
+
+        $this->assertSame(true, $database->getParams()['memory']);
+        $this->assertSame(3306, $database->getParams()['port']);
+        $this->assertArrayNotHasKey('host', $database->getParams());
+    }
+
+    public function testConnectionParameterOfWrongTypeIsNamedInTheError(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('`port`');
+
+        Database::fromAppConfig(['driver' => 'pdo_sqlite', 'memory' => true, 'port' => 'abc']);
+    }
 }

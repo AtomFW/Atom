@@ -7,6 +7,7 @@ namespace Atom\LiveData;
 use Atom\Async\Async;
 use Atom\Cache\Contract\RedisAdapterInterface;
 use Atom\Cache\MemoryCacheManager;
+use Atom\Config\Settings;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\HttpFoundation\ResponseFormat;
@@ -17,6 +18,7 @@ use Generator;
 use Stringable;
 use Throwable;
 use Time\Duration;
+use UnexpectedValueException;
 
 /**
  * Core LiveData (`EventSource` / Server-Sent Events) subsystem for Atom (`Atom::$app->liveData`).
@@ -58,9 +60,9 @@ final class LiveData
         ?MemoryCacheManager $memoryCache = null,
         ?RedisAdapterInterface $redis = null,
     ): self {
-        $liveCfg = \is_array($appConfig['liveData'] ?? null) ? $appConfig['liveData'] : [];
-        $maxRing = (int) ($liveCfg['maxChannelBuffer'] ?? 128);
-        $ttl = (int) ($liveCfg['channelTtlSeconds'] ?? 3600);
+        $settings = Settings::of($appConfig)->section('liveData');
+        $maxRing = $settings->int('maxChannelBuffer', 128);
+        $ttl = $settings->int('channelTtlSeconds', 3600);
 
         $broker = $redis !== null && $redis->isAvailable()
             ? new RedisLiveDataBroker($redis, $maxRing, $ttl)
@@ -69,9 +71,9 @@ final class LiveData
         return new self(
             broker: $broker,
             async: $async,
-            defaultRetryMs: (int) ($liveCfg['retryMs'] ?? 3000),
-            defaultHeartbeatInterval: (int) ($liveCfg['heartbeatSeconds'] ?? 15),
-            defaultMaxStreamDuration: (int) ($liveCfg['maxStreamSeconds'] ?? 25),
+            defaultRetryMs: $settings->int('retryMs', 3000),
+            defaultHeartbeatInterval: $settings->int('heartbeatSeconds', 15),
+            defaultMaxStreamDuration: $settings->int('maxStreamSeconds', 25),
         );
     }
 
@@ -135,6 +137,9 @@ final class LiveData
             }
 
             $iterable = \is_callable($eventsOrProducer) ? $eventsOrProducer() : $eventsOrProducer;
+            if (!\is_iterable($iterable)) {
+                throw new UnexpectedValueException('The producer of events must return a list or a generator, not ' . \get_debug_type($iterable) . '.');
+            }
             foreach ($iterable as $key => $item) {
                 if (\connection_aborted() === 1) {
                     break;

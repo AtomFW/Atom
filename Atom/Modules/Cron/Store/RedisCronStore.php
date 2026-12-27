@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\Cron\Store;
 
 use Atom\Cache\Contract\RedisAdapterInterface;
+use Atom\Config\Settings;
 use Atom\Modules\Cron\Contract\CronStoreInterface;
 use Atom\Modules\Cron\CronTaskRecord;
 use Override;
@@ -48,7 +49,7 @@ final readonly class RedisCronStore implements CronStoreInterface
         }
 
         $decoded = \json_decode($raw, true);
-        return \is_array($decoded) ? CronTaskRecord::fromArray($decoded) : null;
+        return \is_array($decoded) ? CronTaskRecord::fromArray(Settings::of($decoded)->all()) : null;
     }
 
     #[Override]
@@ -58,7 +59,7 @@ final readonly class RedisCronStore implements CronStoreInterface
         foreach ($all as $raw) {
             $decoded = \json_decode($raw, true);
             if (\is_array($decoded)) {
-                yield CronTaskRecord::fromArray($decoded);
+                yield CronTaskRecord::fromArray(Settings::of($decoded)->all());
             }
         }
     }

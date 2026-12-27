@@ -235,7 +235,7 @@ final class Translator implements TranslatorInterface
      */
     public function openPath(Atom $app): void
     {
-        $request = $app->request;
+        $request = $app->currentRequest();
         $found = $this->paths->read($request->getUrl());
         if ($found !== null) {
             if ($found['locale'] === $this->settings->locale && ($request->isGet() || $request->isHead())) {
@@ -245,7 +245,7 @@ final class Translator implements TranslatorInterface
             $app->locale = null;
             $request->replacePath($found['path']);
         }
-        if ($request->isGet() && !$app->response->isAtpiManaged()) {
+        if ($request->isGet() && !$app->currentResponse()->isAtpiManaged()) {
             $app->headTag .= $this->headTags();
         }
     }

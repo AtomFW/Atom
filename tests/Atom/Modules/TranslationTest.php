@@ -38,6 +38,7 @@ use ReflectionClass;
 use ReflectionProperty;
 use RuntimeException;
 use Tests\Atom\Database\TestDatabases;
+use Tests\Atom\Kernel\CompleteApplication;
 
 /**
  * Texts from files and from the database, the language of the visitor and texts for JavaScript.
@@ -514,7 +515,7 @@ final class TranslationTest extends TestCase
         $app = new ReflectionClass(Atom::class)->newInstanceWithoutConstructor();
         $app->log = new T4LOG(['logRootDir' => $this->directory . '/log/']);
         $app->router = new Router(Request::create(), Response::createIsolated());
-        Atom::$app = $app;
+        Atom::$app = CompleteApplication::of($app);
         new Translation()->boot($app);
 
         return $app;

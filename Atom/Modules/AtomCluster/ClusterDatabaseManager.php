@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\AtomCluster;
 
+use Atom\Config\Settings;
 use Atom\DataBase\Database;
 use Atom\DateTime\DateTime;
 use PDO;
@@ -49,7 +50,7 @@ final class ClusterDatabaseManager
      */
     public function bindPdo(PDO $pdo, string $prefix = ''): Database
     {
-        $db = Database::fromExistingPdo($pdo, $prefix !== '' ? $prefix : (string) ($this->remoteConfig['prefix'] ?? ''));
+        $db = Database::fromExistingPdo($pdo, $prefix !== '' ? $prefix : Settings::of($this->remoteConfig)->string('prefix'));
         $this->database = $db;
 
         return $db;
@@ -69,16 +70,17 @@ final class ClusterDatabaseManager
         }
 
         $dt = $datetime ?? new DateTime();
-        $dsn = (string) ($this->remoteConfig['dsn'] ?? '');
+        $remote = Settings::of($this->remoteConfig);
+        $dsn = $remote->string('dsn');
         if ($dsn === '') {
-            $host = (string) ($this->remoteConfig['host'] ?? '127.0.0.1');
-            $port = (int) ($this->remoteConfig['port'] ?? 3306);
-            $dbname = (string) ($this->remoteConfig['dbname'] ?? 'AtomCluster');
-            $charset = (string) ($this->remoteConfig['charset'] ?? 'utf8mb4');
+            $host = $remote->string('host', '127.0.0.1');
+            $port = $remote->int('port', 3306);
+            $dbname = $remote->string('dbname', 'AtomCluster');
+            $charset = $remote->string('charset', 'utf8mb4');
             $dsn = "mysql:host={$host};port={$port};dbname={$dbname};charset={$charset}";
         }
 
-        $timeout = \clamp((int) ($this->remoteConfig['timeoutSeconds'] ?? 5), 1, 60);
+        $timeout = \clamp($remote->int('timeoutSeconds', 5), 1, 60);
         $options = [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
@@ -90,13 +92,13 @@ final class ClusterDatabaseManager
 
         $this->database = new Database($dt, [
             'dsn' => $dsn,
-            'driver' => (string) ($this->remoteConfig['driver'] ?? 'mysql'),
-            'user' => (string) ($this->remoteConfig['user'] ?? 'root'),
-            'password' => (string) ($this->remoteConfig['password'] ?? ''),
-            'prefix' => (string) ($this->remoteConfig['prefix'] ?? ''),
+            'driver' => $remote->string('driver', 'mysql'),
+            'user' => $remote->string('user', 'root'),
+            'password' => $remote->string('password'),
+            'prefix' => $remote->string('prefix'),
             'options' => $options,
             'uri' => $uri,
-            'pool' => \is_array($this->remoteConfig['pool'] ?? null) ? $this->remoteConfig['pool'] : [],
+            'pool' => $remote->section('pool')->all(),
         ]);
 
         return $this->database;

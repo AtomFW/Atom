@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\Mail;
 
 use Atom\Config\Config;
+use Atom\Config\Settings;
 use Atom\Modules\Mail\Driver\LogMailerDriver;
 use Atom\Modules\Mail\Driver\PHPMailerDriver;
 use Atom\Modules\Mail\Driver\SymfonyMailerDriver;
@@ -37,7 +38,7 @@ final readonly class MailerFactory
     {
         $cfg = $this->resolveConfig();
         $driverOptions = $this->resolveDriverOptions($cfg, $driverName);
-        $type = \strtolower((string) ($driverOptions['driver'] ?? 'log'));
+        $type = \strtolower(Settings::of($driverOptions)->string('driver', 'log'));
 
         $driver = match ($type) {
             'log' => new LogMailerDriver($driverOptions, $this->logger),
@@ -60,7 +61,7 @@ final readonly class MailerFactory
     {
         $cfg = $this->resolveConfig();
         $driverOptions = $this->resolveDriverOptions($cfg, $driverName);
-        $type = \strtolower((string) ($driverOptions['driver'] ?? 'log'));
+        $type = \strtolower(Settings::of($driverOptions)->string('driver', 'log'));
 
         $transport = match ($type) {
             'smtp' => 'smtp',
@@ -73,8 +74,8 @@ final readonly class MailerFactory
         $dkim = $this->resolveDkim($cfg);
         $proxyOptions = [
             'mailer' => $transport,
-            'charset' => (string) ($driverOptions['charset'] ?? 'UTF-8'),
-            'timeout' => (int) ($driverOptions['timeout'] ?? 60),
+            'charset' => Settings::of($driverOptions)->string('charset', 'UTF-8'),
+            'timeout' => Settings::of($driverOptions)->int('timeout', 60),
             'smtp_keepalive' => (bool) ($driverOptions['keepalive'] ?? false),
             'smtp' => $type === 'smtp' ? $driverOptions : [],
             'dkim' => $dkim,
@@ -129,8 +130,7 @@ final readonly class MailerFactory
         }
 
         if (Config::isLoaded('mail')) {
-            $loaded = Config::get('mail');
-            return \is_array($loaded) ? $loaded : [];
+            return Config::get('mail');
         }
 
         return [
@@ -154,16 +154,16 @@ final readonly class MailerFactory
                 throw new \InvalidArgumentException(\sprintf('Mail driver "%s" is not defined in choices.', $driverName));
             }
 
-            return $choices[$driverName];
+            return Settings::of($choices[$driverName])->all();
         }
 
         if (\is_array($cfg['driver'] ?? null)) {
-            return $cfg['driver'];
+            return Settings::of($cfg['driver'])->all();
         }
 
         $default = \is_string($cfg['default'] ?? null) ? $cfg['default'] : 'log';
         if (isset($choices[$default]) && \is_array($choices[$default])) {
-            return $choices[$default];
+            return Settings::of($choices[$default])->all();
         }
 
         return ['driver' => $default];
@@ -189,6 +189,6 @@ final readonly class MailerFactory
             return [];
         }
 
-        return $dkim;
+        return Settings::of($dkim)->all();
     }
 }

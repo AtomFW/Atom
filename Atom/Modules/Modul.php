@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\Exception\IO\Generative\FileNotFoundGenerativeException;
 use Atom\Factory\ClassFactory;
 use Atom\FileSystem\FileSystem;
@@ -352,7 +353,7 @@ final class Modul
             if ($instance instanceof AtomModuleInterface) {
                 $version = $instance->getVersion();
             } elseif ($instance !== null && defined($instance::class . '::VERSION')) {
-                $version = (string) ($instance::VERSION);
+                $version = Settings::text(\constant($instance::class . '::VERSION'));
             }
 
             $moduleDir = $this->modulesRootDir . \DIRECTORY_SEPARATOR . $name . \DIRECTORY_SEPARATOR;
@@ -402,7 +403,7 @@ final class Modul
 
             foreach ($optionsRaw as $modName => $opts) {
                 if (is_string($modName) && is_array($opts)) {
-                    $this->moduleOptions[$modName] = $opts;
+                    $this->moduleOptions[$modName] = Settings::of($opts)->all();
                 }
             }
 
@@ -426,7 +427,7 @@ final class Modul
                     if (!empty($val['required'])) {
                         $this->requiredModules[] = $key;
                     }
-                    $this->moduleOptions[$key] = [...($this->moduleOptions[$key] ?? []), ...$val];
+                    $this->moduleOptions[$key] = [...($this->moduleOptions[$key] ?? []), ...Settings::of($val)->all()];
                 }
             }
 
@@ -450,7 +451,7 @@ final class Modul
                 if (!empty($value['required'])) {
                     $this->requiredModules[] = $key;
                 }
-                $this->moduleOptions[$key] = $value;
+                $this->moduleOptions[$key] = Settings::of($value)->all();
             }
         }
 

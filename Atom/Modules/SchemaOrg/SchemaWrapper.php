@@ -39,12 +39,12 @@ final class SchemaWrapper implements Stringable
         }
 
         if (\method_exists(Schema::class, $name)) {
-            return new self(Schema::{$name}(...$arguments));
+            return self::make($name, $arguments);
         }
 
         $alt = \ucfirst($name);
         if (\method_exists(Schema::class, $alt)) {
-            return new self(Schema::{$alt}(...$arguments));
+            return self::make($alt, $arguments);
         }
 
         throw new \BadMethodCallException(\sprintf('No static factory %s::%s()', Schema::class, $name));
@@ -210,15 +210,25 @@ final class SchemaWrapper implements Stringable
     public static function createType(string $type, array $args = []): static
     {
         if (\method_exists(Schema::class, $type)) {
-            return new self(Schema::{$type}(...$args));
+            return self::make($type, $args);
         }
 
         $alt = \lcfirst(\ucfirst($type));
         if (\method_exists(Schema::class, $alt)) {
-            return new self(Schema::{$alt}(...$args));
+            return self::make($alt, $args);
         }
 
         throw new \InvalidArgumentException("Schema type factory {$type} not found on " . Schema::class);
+    }
+
+    /**
+     * @param array<int, mixed> $arguments
+     */
+    private static function make(string $factory, array $arguments): self
+    {
+        $made = Schema::{$factory}(...$arguments);
+
+        return \is_object($made) ? new self($made) : throw new \UnexpectedValueException(\sprintf('%s::%s() gave no object.', Schema::class, $factory));
     }
 
     #[\Override]

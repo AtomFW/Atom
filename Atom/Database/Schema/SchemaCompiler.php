@@ -38,6 +38,9 @@ final readonly class SchemaCompiler
         SchemaTypes::teach($this->platform);
     }
 
+    /**
+     * @return non-empty-string
+     */
     public function tableName(string $name): string
     {
         return $this->prefix . $this->identifier($name);
@@ -76,6 +79,8 @@ final readonly class SchemaCompiler
 
     /**
      * Replaces `{{prefix}}` and checks that the result is a safe name.
+     *
+     * @return non-empty-string
      */
     public function interpolate(string $name): string
     {
@@ -97,7 +102,7 @@ final readonly class SchemaCompiler
         foreach ($definition->columns as $column) {
             $editor->addColumn($this->column($column, $definition->collation));
             if ($column->isPrimary) {
-                $primary[] = $column->name;
+                $primary[] = $this->identifier($column->name);
             }
         }
 
@@ -268,9 +273,9 @@ final readonly class SchemaCompiler
     {
         return ForeignKeyConstraint::editor()
             ->setQuotedName($this->interpolate($foreignKey->name))
-            ->setQuotedReferencingColumnNames($foreignKey->column)
+            ->setQuotedReferencingColumnNames($this->identifier($foreignKey->column))
             ->setQuotedReferencedTableName($this->tableName($foreignKey->referencedTable))
-            ->setQuotedReferencedColumnNames($foreignKey->referencedColumn)
+            ->setQuotedReferencedColumnNames($this->identifier($foreignKey->referencedColumn))
             ->create();
     }
 
@@ -358,6 +363,9 @@ final readonly class SchemaCompiler
             && ($this->platform instanceof SQLServerPlatform || $this->platform instanceof OraclePlatform);
     }
 
+    /**
+     * @return non-empty-string
+     */
     private function generatedColumn(ColumnDefinition $column, Column $definition): string
     {
         $isMySql = $this->platform instanceof AbstractMySQLPlatform;
@@ -412,6 +420,9 @@ final readonly class SchemaCompiler
         return $this->platform->quoteSingleIdentifier($identifier);
     }
 
+    /**
+     * @return non-empty-string
+     */
     private function identifier(string $name): string
     {
         if (\preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $name) !== 1) {

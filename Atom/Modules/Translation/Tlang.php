@@ -75,20 +75,36 @@ final class Tlang
         $entries = self::entries($content, $name);
         $texts = [];
         foreach ($entries as $key => $text) {
-            $level = &$texts;
             $path = '';
-            foreach (\explode('.', (string) $key) as $part) {
+            $parts = \explode('.', (string) $key);
+            foreach ($parts as $part) {
                 if ($path !== '' && isset($entries[$path])) {
                     throw new TranslationException("In {$name} the key \"{$path}\" is a text, so it cannot have \"{$key}\" inside.");
                 }
                 $path .= ($path === '' ? '' : '.') . $part;
-                $level = &$level[$part];
             }
-            $level = $text;
-            unset($level);
+            self::insert($texts, $parts, $text);
         }
 
         return $texts;
+    }
+
+    /**
+     * @param array<array-key, mixed> $texts
+     * @param non-empty-list<string> $path
+     */
+    private static function insert(array &$texts, array $path, string $text): void
+    {
+        $name = \array_shift($path);
+        if ($path === []) {
+            $texts[$name] = $text;
+
+            return;
+        }
+        if (!\is_array($texts[$name] ?? null)) {
+            $texts[$name] = [];
+        }
+        self::insert($texts[$name], $path, $text);
     }
 
     /**

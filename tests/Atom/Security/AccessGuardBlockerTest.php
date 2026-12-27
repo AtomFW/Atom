@@ -11,6 +11,7 @@ use Atom\HttpFoundation\Response;
 use Atom\Modules\AccessGuard\AccessGuard;
 use Atom\Modules\AccessGuard\ClientFingerprint;
 use Atom\Modules\ModuleMigrationRunner;
+use InvalidArgumentException;
 use PDO;
 use PHPUnit\Framework\TestCase;
 use Time\Duration;
@@ -202,5 +203,11 @@ final class AccessGuardBlockerTest extends TestCase
 
         $rolledBack = $runner->migrateDown('AccessGuard', 1);
         self::assertSame(['AccessGuard:ag0003_add_server_to_access_guard_rules'], $rolledBack);
+    }
+
+    public function testListWithAWrongEntryIsRefused(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        new AccessGuard(['on' => true, 'blockedIps' => ['192.0.2.1', ['192.0.2.2']]]);
     }
 }

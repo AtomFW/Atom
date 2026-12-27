@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\VisitorStats;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\Modules\Contract\Module;
 use Override;
 use RuntimeException;
@@ -43,7 +44,7 @@ final class VisitorStats extends Module
 
         $app->on(Atom::EVENT_AFTER_REQUEST, function () use ($app): void {
             // A flood of refused requests must not fill the table.
-            if ($app->response->getStatusCode() === self::TOO_MANY_REQUESTS) {
+            if ($app->response?->getStatusCode() === self::TOO_MANY_REQUESTS) {
                 return;
             }
 
@@ -64,7 +65,7 @@ final class VisitorStats extends Module
 
         return $app->rememberForVisitor(
             'VisitorStats.browser',
-            static fn(): BrowserDetector => new BrowserDetector($app->request->getUserAgent()),
+            static fn(): BrowserDetector => new BrowserDetector($app->currentRequest()->getUserAgent()),
         );
     }
 
@@ -78,7 +79,7 @@ final class VisitorStats extends Module
         return $app->rememberForVisitor('VisitorStats.connection', static fn(): ConnectionInformation => new ConnectionInformation(
             cache: $app->getCache(),
             logger: $app->log,
-            userAgent: $app->request->getUserAgent(),
+            userAgent: $app->currentRequest()->getUserAgent(),
             extends: Atom::resolveFlag(self::settings($app, 'connectionInformation')['extension'] ?? false),
         ));
     }
@@ -93,7 +94,7 @@ final class VisitorStats extends Module
 
             return new BotDetector(
                 logger: $app->log,
-                userAgent: $app->request->getUserAgent(),
+                userAgent: $app->currentRequest()->getUserAgent(),
                 extends: Atom::resolveFlag($settings['extension'] ?? false),
                 isBotFile: \is_string($file) && $file !== '' ? $file : BotDetector::DEFAULT_IS_BOT_FILE,
             );
@@ -108,7 +109,7 @@ final class VisitorStats extends Module
         $app = Atom::$app;
 
         return $app->rememberForVisitor(self::CONNECTION, fn(): int => $this->saving($app)->add(
-            $app->request,
+            $app->currentRequest(),
             self::isOn($app, 'browserDetector') && !$app->isAtpiMode() && !$app->isLiveDataMode() && !$app->isMicroserviceMode()
                 ? $this->browser()->toArray()
                 : [],
@@ -137,7 +138,9 @@ final class VisitorStats extends Module
             noDb: $app->isNoDbMode(),
         ));
 
-        return $events->forUser($app->session->peek('user'));
+        $user = $app->session?->peek('user');
+
+        return $events->forUser(\is_int($user) || \is_string($user) ? $user : null);
     }
 
     /**
@@ -172,7 +175,7 @@ final class VisitorStats extends Module
     {
         $settings = $app->config->get('app')[$name] ?? [];
 
-        return \is_array($settings) ? $settings : ['on' => $settings];
+        return \is_array($settings) ? Settings::of($settings)->all() : ['on' => $settings];
     }
 
     private static function isOn(Atom $app, string $name): bool

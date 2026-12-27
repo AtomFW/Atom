@@ -37,7 +37,7 @@ final class HtmlDocument extends TDocument
         int $startIndex = 0,
         ?int $maxLevels = null,
     ): ?TElement {
-        $element = $start instanceof TElement ? $start : $this->find($start, $startIndex);
+        $element = $start instanceof TElement ? $start : self::element($this->find($start, $startIndex));
         $fits = match (true) {
             $matcher === null => static fn(TElement $parent): bool => true,
             $matcher instanceof Closure => $matcher,
@@ -50,15 +50,20 @@ final class HtmlDocument extends TDocument
             default => static fn(TElement $parent): bool => $parent->is($matcher),
         };
 
-        $parent = $element?->parent();
+        $parent = self::element($element?->parent());
         for ($level = 1; $parent !== null && ($maxLevels === null || $level <= $maxLevels); $level++) {
             if ($fits($parent)) {
                 return $parent;
             }
-            $parent = $parent->parent();
+            $parent = self::element($parent->parent());
         }
 
         return null;
+    }
+
+    private static function element(mixed $found): ?TElement
+    {
+        return $found instanceof TElement ? $found : null;
     }
 
     /**
@@ -70,7 +75,9 @@ final class HtmlDocument extends TDocument
     public function tidyCleanHtml(string $html, array $options = []): string
     {
         if (!\function_exists('tidy_parse_string')) {
-            return new TDocument()->loadHtml($html, overrideEncoding: 'UTF-8')->find('body', 0)?->html() ?? $html;
+            $content = self::element(new TDocument()->loadHtml($html, overrideEncoding: 'UTF-8')->find('body', 0))?->html();
+
+            return \is_string($content) ? $content : $html;
         }
 
         $tidy = \tidy_parse_string($html, [

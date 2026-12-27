@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\Queue\Driver;
 
 use Atom\Async\Async;
+use Atom\Config\Settings;
 use Closure;
 use Redis;
 
@@ -15,6 +16,7 @@ use Redis;
 final class RedisDriver implements MessageDriverInterface
 {
     private ?Redis $redis = null;
+    /** @var (Closure(): Redis)|null */
     private ?Closure $factory = null;
 
     /** @var array<string, string> Tokens of the messages reserved by this worker */
@@ -39,20 +41,22 @@ final class RedisDriver implements MessageDriverInterface
      */
     private function client(): Redis
     {
-        $coroutine = $this->factory !== null ? Async::currentSwooleContext() : null;
-        if ($coroutine !== null) {
-            return $coroutine[self::class . \spl_object_id($this)] ??= ($this->factory)();
-        }
-
-        if ($this->redis === null) {
-            $factory = $this->factory;
-            if ($factory === null) {
-                throw new \RuntimeException('Redis connection factory is not configured.');
+        $factory = $this->factory;
+        $coroutine = $factory !== null ? Async::currentSwooleContext() : null;
+        if ($factory !== null && $coroutine !== null) {
+            $name = self::class . \spl_object_id($this);
+            $redis = $coroutine[$name] ?? null;
+            if (!$redis instanceof Redis) {
+                $redis = $factory();
+                $coroutine[$name] = $redis;
             }
-            $this->redis = $factory();
+
+            return $redis;
         }
 
-        return $this->redis;
+        return $this->redis ??= $factory !== null
+            ? $factory()
+            : throw new \RuntimeException('Redis connection factory is not configured.');
     }
 
     private function listKey(): string
@@ -77,7 +81,7 @@ final class RedisDriver implements MessageDriverInterface
     public function listKeys(): iterable
     {
         $keys = $this->client()->lRange($this->listKey(), 0, -1);
-        return \is_array($keys) ? \array_values(\array_map(\strval(...), $keys)) : [];
+        return \is_array($keys) ? Settings::texts($keys) : [];
     }
 
     #[\Override]
@@ -89,14 +93,14 @@ final class RedisDriver implements MessageDriverInterface
         }
 
         $decoded = \json_decode($raw, true);
-        return \is_array($decoded) ? $decoded : null;
+        return \is_array($decoded) ? Settings::of($decoded)->all() : null;
     }
 
     #[\Override]
     public function saveMessage(array $envelope, string $position = 'append'): string
     {
         $client = $this->client();
-        $id = !empty($envelope['id']) ? (string) $envelope['id'] : \bin2hex(\random_bytes(8));
+        $id = Settings::of($envelope)->string('id') ?: \bin2hex(\random_bytes(8));
         $envelope['id'] = $id;
         $raw = \json_encode($envelope, \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_UNICODE);
 
@@ -131,7 +135,7 @@ final class RedisDriver implements MessageDriverInterface
 
         // Read again, because the previous owner of the lock could finish or postpone the message.
         $envelope = $this->getMessage($key);
-        if ($envelope === null || (int) ($envelope['available_at'] ?? 0) > (int) (\microtime(true) * 1000)) {
+        if ($envelope === null || Settings::of($envelope)->int('available_at') > (int) (\microtime(true) * 1000)) {
             $this->unlock($key);
 
             return null;
@@ -143,7 +147,7 @@ final class RedisDriver implements MessageDriverInterface
     #[\Override]
     public function release(array $envelope): void
     {
-        $id = (string) ($envelope['id'] ?? '');
+        $id = Settings::of($envelope)->string('id');
         $raw = \json_encode($envelope, \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_UNICODE);
 
         $this->client()->set($this->msgKey($id), $raw);

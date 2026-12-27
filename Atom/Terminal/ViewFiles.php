@@ -11,6 +11,7 @@ use InvalidArgumentException;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
+use SplFileInfo;
 
 /**
  * Files of views in `resources/Views` for the commands `view:*`.
@@ -100,6 +101,9 @@ final readonly class ViewFiles
 
         $names = [];
         foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS)) as $file) {
+            if (!$file instanceof SplFileInfo) {
+                continue;
+            }
             $path = \str_replace('\\', '/', \substr($file->getPathname(), \strlen($directory) + 1));
             if (\str_ends_with($path, View::RUNNER_EXTENSION)) {
                 $names[] = \substr($path, 0, -\strlen(View::RUNNER_EXTENSION));

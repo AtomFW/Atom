@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Atom\Modules\KeyRotation;
 
+use Atom\Config\Settings;
 use RuntimeException;
+use SensitiveParameter;
 
 /**
  * Side of an application whose keys are changed by the coordinator.
@@ -98,22 +100,30 @@ final readonly class RotationEndpoint
             throw new RotationException('The change of keys must be started again.');
         }
 
+        $message = Settings::of($data);
         $content = RotationMessages::decrypt(
-            (string) ($data['box'] ?? ''),
-            (string) $exchange['secret'],
-            (string) ($data['exchange'] ?? ''),
+            $message->string('box'),
+            Settings::of($exchange)->string('secret'),
+            $message->string('exchange'),
             "{$rotation}|{$from->name}|{$this->keys->name()}",
         );
-        $isKey = static fn(mixed $key): bool => \is_string($key) && \preg_match('/^[0-9a-f]{64}$/D', $key) === 1;
-        $keys = \is_array($content['keys'] ?? null) ? $content['keys'] : [];
-        if ($keys === [] || !\array_all($keys, $isKey) || !$isKey($content['identity'] ?? null)) {
+        $keys = \array_map(self::assertKey(...), Settings::of($content)->section('keys')->all());
+        $identity = self::assertKey($content['identity'] ?? null);
+        if ($keys === []) {
             throw new RotationException('The new keys have a wrong form.');
         }
         if (\array_diff(\array_keys($keys), $this->keys->names) !== []) {
             throw new RotationException('This application does not allow to change some of these keys (KEY_ROTATION_KEYS).');
         }
 
-        return ['identity' => $this->keys->prepare($rotation, $keys, [$from->name => $content['identity']])];
+        return ['identity' => $this->keys->prepare($rotation, $keys, [$from->name => $identity])];
+    }
+
+    private static function assertKey(#[SensitiveParameter] mixed $key): string
+    {
+        return \is_string($key) && \preg_match('/^[0-9a-f]{64}$/D', $key) === 1
+            ? $key
+            : throw new RotationException('The new keys have a wrong form.');
     }
 
     /**
@@ -122,7 +132,7 @@ final readonly class RotationEndpoint
      */
     private function test(array $data): array
     {
-        $challenge = (string) ($data['challenge'] ?? '');
+        $challenge = Settings::of($data)->string('challenge');
         $proofs = \is_array($data['proofs'] ?? null) ? $data['proofs'] : [];
         $same = $answers = [];
         foreach (\array_intersect($this->keys->names, \array_keys($proofs)) as $name) {

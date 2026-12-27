@@ -9,6 +9,7 @@ use Atom\Config\Config;
 use Atom\Config\DotConfig;
 use Atom\Config\Env\EnvAccessPolicy;
 use Atom\Config\Env\EnvSecretDetector;
+use Atom\Config\Settings;
 use SensitiveParameter;
 use Stringable;
 
@@ -64,8 +65,8 @@ final readonly class QuickAtomData
             'url' => DotConfig::get('app.uri', $missing),
             'locale' => DotConfig::get('app.locale', $missing),
             'language' => $app?->translator?->locale() ?? DotConfig::get('app.locale', $missing),
-            'date' => \date((string) DotConfig::get('app.dateFormat', 'Y-m-d')),
-            'datetime' => \date((string) DotConfig::get('app.datetimeFormat', 'Y-m-d H:i')),
+            'date' => \date(Settings::text(DotConfig::get('app.dateFormat', 'Y-m-d'))),
+            'datetime' => \date(Settings::text(DotConfig::get('app.datetimeFormat', 'Y-m-d H:i'))),
             'year' => \date('Y'),
             'request.path' => isset($app->request) ? $app->request->getPath() : $missing,
             'request.method' => isset($app->request) ? $app->request->getMethod() : $missing,

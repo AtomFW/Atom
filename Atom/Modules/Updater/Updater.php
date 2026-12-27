@@ -54,8 +54,6 @@ final class Updater extends Module
      */
     private static function settings(): array
     {
-        $settings = Config::isLoaded('updater') ? Config::get('updater') : [];
-
-        return \is_array($settings) ? $settings : [];
+        return Config::isLoaded('updater') ? Config::get('updater') : [];
     }
 }

@@ -14,6 +14,8 @@ use Atom\HttpFoundation\Response;
 use Atom\Log\LogTraceEvent;
 use Atom\Log\T4LOG;
 use Atom\Router;
+use InvalidArgumentException;
+use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
@@ -38,7 +40,7 @@ final class RoutingAnswersTest extends TestCase
         $app->log = new T4LOG(['logRootDir' => $this->logDirectory . '/']);
         $app->router = new Router(Request::create(), Response::createIsolated());
         $app->atpi = new Atpi($app->router, null, null, null, ['on' => true, 'prefix' => 'atpi']);
-        $this->app = $app;
+        $this->app = CompleteApplication::of($app);
         Atom::$app = $app;
     }
 
@@ -140,5 +142,18 @@ final class RoutingAnswersTest extends TestCase
         $response = Response::createIsolated();
 
         return [$this->app->handle(Request::fromRequest($method, $address), $response), $response];
+    }
+
+    public function testListOfOriginsIsRefusedInsteadOfLettingEverySiteIn(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        new Atpi($this->app->router, null, null, null, ['on' => true, 'cors' => ['allowOrigin' => ['https://a.test']]]);
+    }
+
+    public function testRouteWithoutTheNameOfAMethodIsRefused(): void
+    {
+        $this->expectException(LogicException::class);
+        $this->app->router->get('/broken', [Atom::class]);
+        $this->app->router->review();
     }
 }

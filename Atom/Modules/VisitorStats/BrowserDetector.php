@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\VisitorStats;
 
+use Atom\Config\Settings;
 use Stringable;
 use Throwable;
 
@@ -46,7 +47,7 @@ final class BrowserDetector implements Stringable
 
     public function __construct(?string $userAgent = null, bool $preferGetBrowser = true)
     {
-        $this->userAgent = $userAgent ?? (string) ($_SERVER['HTTP_USER_AGENT'] ?? '');
+        $this->userAgent = $userAgent ?? Settings::of($_SERVER)->string('HTTP_USER_AGENT');
         if ($preferGetBrowser && self::isGetBrowserAvailable()) {
             $this->useGetBrowser();
         } else {
@@ -92,7 +93,7 @@ final class BrowserDetector implements Stringable
             return;
         }
 
-        $this->data = $this->normalizeGetBrowserArray($result);
+        $this->data = $this->normalizeGetBrowserArray(Settings::of($result)->all());
         if (!isset($this->data['browser_name_pattern']) && !isset($this->data['browser'])) {
             $this->data['browser'] = $this->detectNameFromUA();
         }
@@ -196,13 +197,13 @@ final class BrowserDetector implements Stringable
 
     public function isBrowser(string $name): bool
     {
-        $cur = (string) ($this->data['browser'] ?? ($this->data['browser_name_pattern'] ?? ''));
+        $cur = Settings::of($this->data)->string('browser', Settings::of($this->data)->string('browser_name_pattern'));
         return $cur !== '' && \stripos($cur, $name) !== false;
     }
 
     public function isPlatform(string $platform): bool
     {
-        $cur = (string) ($this->data['platform'] ?? '');
+        $cur = Settings::of($this->data)->string('platform');
         return $cur !== '' && \stripos($cur, $platform) !== false;
     }
 
@@ -212,7 +213,7 @@ final class BrowserDetector implements Stringable
             return false;
         }
 
-        $curVer = (string) ($this->data['version'] ?? '');
+        $curVer = Settings::of($this->data)->string('version');
         return $curVer !== '' && (bool) \version_compare($curVer, $version, $operator);
     }
 
@@ -286,9 +287,10 @@ final class BrowserDetector implements Stringable
 
     public function summary(): string
     {
-        $b = (string) ($this->data['browser'] ?? 'Unknown');
-        $v = (string) ($this->data['version'] ?? '');
-        $p = (string) ($this->data['platform'] ?? 'Unknown');
+        $known = Settings::of($this->data);
+        $b = $known->string('browser', 'Unknown');
+        $v = $known->string('version');
+        $p = $known->string('platform', 'Unknown');
 
         return \sprintf('%s %s on %s (UA: %s)', $b, $v, $p, $this->userAgent);
     }

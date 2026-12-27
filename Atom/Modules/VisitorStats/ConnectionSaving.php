@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\VisitorStats;
 
+use Atom\Config\Settings;
 use Atom\DataBase\AutoMapped;
 use Atom\DataBase\Database;
 use Atom\DateTime\DateTime;
@@ -59,7 +60,7 @@ final readonly class ConnectionSaving
             'ip' => AutoMapped::mapValueFromPHP($data['ip'], 'binary'),
             'datetime' => AutoMapped::mapValueFromPHP($data['datetime'], 'datetime'),
             'raw_details' => AutoMapped::mapValueFromPHP($details, 'json'),
-            'coordinates' => new Point($data['x'], $data['y']),
+            'coordinates' => new Point(Settings::of($data)->float('x'), Settings::of($data)->float('y')),
             'server_uuid' => $this->server->toBinary(),
         ];
         unset($row['x'], $row['y']);
@@ -73,6 +74,7 @@ final readonly class ConnectionSaving
     private function describe(Request $request): array
     {
         $server = $request->getServerParams();
+        $known = Settings::of($server);
         $ip = $request->getClientIp(trustProxy: true);
         if (\filter_var($ip, \FILTER_VALIDATE_IP) === false) {
             $ip = '127.0.0.1';
@@ -81,18 +83,18 @@ final readonly class ConnectionSaving
         $data = [
             'ip' => $ip,
             'isp' => $ip,
-            'lang' => (string) ($server['GEOIP_COUNTRY_ISO_CODE'] ?? $server['GEOIP_COUNTRY_CODE'] ?? ''),
-            'city' => (string) ($server['GEOIP_CITY'] ?? ''),
-            'country' => (string) ($server['GEOIP_COUNTRY_NAME'] ?? ''),
+            'lang' => $known->string('GEOIP_COUNTRY_ISO_CODE', $known->string('GEOIP_COUNTRY_CODE')),
+            'city' => $known->string('GEOIP_CITY'),
+            'country' => $known->string('GEOIP_COUNTRY_NAME'),
             'user_agent' => $request->getUserAgent(),
             'browser_sec' => $request->getHeader('Sec-CH-UA'),
             'area_code' => self::number($server['GEOIP_AREA_CODE'] ?? $server['GEOIP_SUBDIVISION_GEONAME_ID'] ?? null),
             'dma_code' => self::number($server['GEOIP_DMA_CODE'] ?? $server['GEOIP_CONTINENT_GEONAME_ID'] ?? null),
             'region' => self::number($server['GEOIP_REGION'] ?? $server['GEOIP_REGISTERED_COUNTRY_GEONAME_ID'] ?? null) ?? 0,
-            'unique_id' => (string) ($server['GEOIP_UNIQUE_ID'] ?? $server['UNIQUE_ID'] ?? $server['REQUEST_TIME'] ?? \time()),
+            'unique_id' => $known->string('GEOIP_UNIQUE_ID', $known->string('UNIQUE_ID', $known->string('REQUEST_TIME', (string) \time()))),
             'datetime' => $this->datetime->now()->toSQL(),
-            'x' => (float) ($server['GEOIP_LOCATION_LATITUDE'] ?? $server['GEOIP_LATITUDE'] ?? 0.0),
-            'y' => (float) ($server['GEOIP_LOCATION_LONGITUDE'] ?? $server['GEOIP_LONGITUDE'] ?? 0.0),
+            'x' => $known->float('GEOIP_LOCATION_LATITUDE', $known->float('GEOIP_LATITUDE')),
+            'y' => $known->float('GEOIP_LOCATION_LONGITUDE', $known->float('GEOIP_LONGITUDE')),
         ];
         foreach (self::MAX_LENGTHS as $column => $length) {
             if (\is_string($data[$column])) {

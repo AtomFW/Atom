@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Permission;
 
+use Atom\Config\Settings;
 use Closure;
 use InvalidArgumentException;
 use ReflectionClass;
@@ -37,7 +38,7 @@ final readonly class RouteAccess
         }
         $access = new self(
             \array_values(\array_map(
-                static fn(mixed $name): string => PermissionPattern::assertName((string) $name),
+                static fn(mixed $name): string => PermissionPattern::assertName(Settings::text($name)),
                 (array) ($options['permission'] ?? []),
             )),
             (bool) ($options['confirmPassword'] ?? false),
@@ -58,7 +59,7 @@ final readonly class RouteAccess
         return match (true) {
             $handler instanceof Closure => self::of(new ReflectionFunction($handler)),
             \is_object($handler) => self::ofAction($handler::class, '__invoke'),
-            \is_array($handler) => self::ofAction(\is_object($handler[0]) ? $handler[0]::class : $handler[0], (string) $handler[1]),
+            \is_array($handler) => self::ofAction(self::controller($handler[0] ?? null), Settings::text($handler[1] ?? null)),
             default => new self(),
         };
     }
@@ -81,6 +82,18 @@ final readonly class RouteAccess
     public function isOpen(): bool
     {
         return $this->permissions === [] && !$this->needsPassword;
+    }
+
+    /**
+     * @return class-string
+     */
+    private static function controller(mixed $controller): string
+    {
+        return match (true) {
+            \is_object($controller) => $controller::class,
+            \is_string($controller) && (\class_exists($controller) || \interface_exists($controller)) => $controller,
+            default => throw new InvalidArgumentException('A route leads to a class that does not exist: ' . (\is_string($controller) ? $controller : \get_debug_type($controller)) . '.'),
+        };
     }
 
     /**

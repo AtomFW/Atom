@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Atpi;
 
 use Atom\Atpi\Exception\AtpiException;
+use Atom\Config\Settings;
 use Atom\HttpFoundation\Request;
 
 /**
@@ -66,8 +67,9 @@ final readonly class RequestFields
         if ($value === null) {
             return null;
         }
-        $names = \is_string($value) ? \explode(',', $value) : $value;
-        if (!\is_array($names) || !\array_all($names, static fn(mixed $name): bool => \is_string($name))) {
+        $written = \is_string($value) ? \explode(',', $value) : $value;
+        $names = \is_array($written) ? \array_filter($written, \is_string(...)) : [];
+        if (!\is_array($written) || \count($names) !== \count($written)) {
             throw self::wrong($field, 'a list of names');
         }
 
@@ -79,7 +81,7 @@ final readonly class RequestFields
      */
     public function fromRoute(string $name): string
     {
-        return (string) $this->request->getRouteParam($name);
+        return Settings::text($this->request->getRouteParam($name));
     }
 
     public static function wrong(string $field, string $expected): AtpiException

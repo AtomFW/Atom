@@ -9,6 +9,7 @@ use Atom\Atom;
 use Atom\Cache\Contract\RedisAdapterInterface;
 use Atom\Cache\InMemoryRedisAdapter;
 use Atom\Cache\RespRedisAdapter;
+use Atom\Config\Settings;
 use Atom\DataBase\Database;
 use Atom\Modules\AtomExchange\ExchangeCipher;
 use Atom\Modules\Contract\AtomModuleInterface;
@@ -106,26 +107,26 @@ final class AtomCluster implements AtomModuleInterface
         ?Database $prebuiltRemoteDatabase = null,
     ) {
         $this->config = $options;
-        $this->clusterId = (string) ($options['clusterId'] ?? 'atom-cluster-main');
+        $settings = Settings::of($options);
+        $this->clusterId = $settings->string('clusterId', 'atom-cluster-main');
 
-        $nodeCfg = \is_array($options['node'] ?? null) ? $options['node'] : [];
-        $this->localNodeId = (string) ($nodeCfg['id'] ?? 'atom-node-1');
-        $this->localRole = (string) ($nodeCfg['role'] ?? 'worker');
-        $this->localEndpoint = (string) ($nodeCfg['endpoint'] ?? 'https://localhost');
-        $this->localWeight = \clamp((int) ($nodeCfg['weight'] ?? 100), 1, 1000);
-        $this->localRegion = (string) ($nodeCfg['region'] ?? 'eu-central');
+        $node = $settings->section('node');
+        $this->localNodeId = $node->string('id', 'atom-node-1');
+        $this->localRole = $node->string('role', 'worker');
+        $this->localEndpoint = $node->string('endpoint', 'https://localhost');
+        $this->localWeight = \clamp($node->int('weight', 100), 1, 1000);
+        $this->localRegion = $node->string('region', 'eu-central');
 
-        $lbCfg = \is_array($options['loadBalancer'] ?? null) ? $options['loadBalancer'] : [];
-        $this->circuitBreakerFailures = \clamp((int) ($lbCfg['circuitBreakerFailures'] ?? 3), 1, 100);
-        $this->circuitBreakerCooldownSeconds = \clamp((int) ($lbCfg['circuitBreakerCooldownSeconds'] ?? 15), 1, 3600);
-        $this->loadBalancer = new ClusterLoadBalancer($lbCfg);
+        $balancer = $settings->section('loadBalancer');
+        $this->circuitBreakerFailures = \clamp($balancer->int('circuitBreakerFailures', 3), 1, 100);
+        $this->circuitBreakerCooldownSeconds = \clamp($balancer->int('circuitBreakerCooldownSeconds', 15), 1, 3600);
+        $this->loadBalancer = new ClusterLoadBalancer($balancer->all());
 
-        $syncCfg = \is_array($options['sync'] ?? null) ? $options['sync'] : [];
-        $this->maxStateEntries = \clamp((int) ($syncCfg['maxStateEntries'] ?? 2048), 32, 100_000);
+        $this->maxStateEntries = \clamp($settings->section('sync')->int('maxStateEntries', 2048), 32, 100_000);
 
-        $encCfg = \is_array($options['encryption'] ?? null) ? $options['encryption'] : [];
-        $this->encryptionEnabled = (bool) ($encCfg['on'] ?? true);
-        $sharedKey = (string) ($encCfg['sharedKey'] ?? '');
+        $encryption = $settings->section('encryption');
+        $this->encryptionEnabled = $encryption->bool('on', true);
+        $sharedKey = $encryption->string('sharedKey');
         if ($sharedKey === '') {
             // Known only to this object, so nobody else can read or forge its data. A real cluster needs a common key.
             $sharedKey = \bin2hex(\random_bytes(32));
@@ -133,36 +134,38 @@ final class AtomCluster implements AtomModuleInterface
 
         $this->clusterCipher = new ExchangeCipher(
             sharedSecret: $sharedKey,
-            keyId: (string) ($encCfg['keyId'] ?? 'cluster-k1'),
+            keyId: $encryption->string('keyId', 'cluster-k1'),
             encryptEnabled: $this->encryptionEnabled,
             compressEnabled: true,
-            replayWindow: Duration::fromSeconds(\clamp((int) ($encCfg['replayWindowSeconds'] ?? 30), 1, 3600)),
+            replayWindow: Duration::fromSeconds(\clamp($encryption->int('replayWindowSeconds', 30), 1, 3600)),
         );
 
-        $redisChoice = \is_array($options['choices']['redis'] ?? null)
-            ? $options['choices']['redis']
-            : (\is_array($options['driver'] ?? null) && ($options['driver']['driver'] ?? '') === 'redis' ? $options['driver'] : []);
-        $this->redisEnabled = (bool) ($redisChoice['on'] ?? (($options['default'] ?? 'redis') === 'redis'));
-        $this->routeAllViaRedis = (bool) ($redisChoice['routeAllTrafficViaRedis'] ?? true);
+        $choices = $settings->section('choices');
+        $driver = $settings->section('driver');
+        $redis = match (true) {
+            \is_array($choices->all()['redis'] ?? null) => $choices->section('redis'),
+            $driver->string('driver') === 'redis' => $driver,
+            default => Settings::of([]),
+        };
+        $this->redisEnabled = $redis->bool('on', ($options['default'] ?? 'redis') === 'redis');
+        $this->routeAllViaRedis = $redis->bool('routeAllTrafficViaRedis', true);
 
         if ($redisAdapter !== null) {
             $this->redisAdapter = $redisAdapter;
         } elseif (($options['default'] ?? '') === 'memory') {
             $this->redisAdapter = null;
-        } elseif ($this->redisEnabled && $redisChoice !== []) {
-            $this->redisAdapter = new RespRedisAdapter($redisChoice);
+        } elseif ($this->redisEnabled && $redis->all() !== []) {
+            $this->redisAdapter = new RespRedisAdapter($redis->all());
         } else {
             $this->redisAdapter = null;
         }
 
-        $remoteDbCfg = \is_array($options['remoteDatabase'] ?? null) ? $options['remoteDatabase'] : [];
-        $this->databaseManager = new ClusterDatabaseManager($remoteDbCfg, $prebuiltRemoteDatabase);
+        $this->databaseManager = new ClusterDatabaseManager($settings->section('remoteDatabase')->all(), $prebuiltRemoteDatabase);
 
-        $supCfg = \is_array($options['supervisor'] ?? null) ? $options['supervisor'] : [];
         $this->supervisor = new ClusterSupervisor(
             localNodeId: $this->localNodeId,
             localRole: $this->localRole,
-            supervisorConfig: $supCfg,
+            supervisorConfig: $settings->section('supervisor')->all(),
             redisAdapter: $this->redisAdapter,
         );
     }
@@ -238,11 +241,10 @@ final class AtomCluster implements AtomModuleInterface
         $this->redisAdapter = $adapter;
         $this->redisEnabled = $enableRedis;
 
-        $supCfg = \is_array($this->config['supervisor'] ?? null) ? $this->config['supervisor'] : [];
         $this->supervisor = new ClusterSupervisor(
             localNodeId: $this->localNodeId,
             localRole: $this->localRole,
-            supervisorConfig: $supCfg,
+            supervisorConfig: Settings::of($this->config)->section('supervisor')->all(),
             redisAdapter: $adapter,
         );
     }
@@ -261,9 +263,6 @@ final class AtomCluster implements AtomModuleInterface
     public function boot(Atom $app): void
     {
         $clusterCfg = $app->config->get('cluster');
-        if (!\is_array($clusterCfg)) {
-            return;
-        }
 
         $isClusterOn = Atom::resolveFlag($clusterCfg['on'] ?? false);
         if ($isClusterOn) {
@@ -341,7 +340,7 @@ final class AtomCluster implements AtomModuleInterface
 
     private static function addressOf(Atom $app): string
     {
-        $address = (string) ($app->request->getServerParams()['SERVER_ADDR'] ?? '');
+        $address = Settings::of($app->request?->getServerParams())->string('SERVER_ADDR');
 
         return \filter_var($address, \FILTER_VALIDATE_IP) !== false ? $address : '127.0.0.1';
     }
@@ -399,14 +398,15 @@ final class AtomCluster implements AtomModuleInterface
      */
     public static function assertKeysConfigured(#[SensitiveParameter] array $config): void
     {
-        $supervisor = \is_array($config['supervisor'] ?? null) ? $config['supervisor'] : [];
-        $keys = ['CLUSTER_ENCRYPTION_KEY' => $config['encryption']['sharedKey'] ?? ''];
-        if ($supervisor['on'] ?? true) {
-            $keys['CLUSTER_SUPERVISOR_SECRET_KEY'] = $supervisor['secretKey'] ?? '';
+        $settings = Settings::of($config);
+        $supervisor = $settings->section('supervisor');
+        $keys = ['CLUSTER_ENCRYPTION_KEY' => $settings->section('encryption')->string('sharedKey')];
+        if ($supervisor->bool('on', true)) {
+            $keys['CLUSTER_SUPERVISOR_SECRET_KEY'] = $supervisor->string('secretKey');
         }
 
         foreach ($keys as $variable => $key) {
-            if (\strlen(\trim((string) $key)) < self::MIN_KEY_LENGTH) {
+            if (\strlen(\trim($key)) < self::MIN_KEY_LENGTH) {
                 throw new RuntimeException(
                     "The cluster is on, but {$variable} is missing or shorter than " . self::MIN_KEY_LENGTH . ' characters. '
                     . 'Set the same random value on every server, for example from: php -r "echo bin2hex(random_bytes(32));"',
@@ -465,7 +465,7 @@ final class AtomCluster implements AtomModuleInterface
             foreach ($rawMap as $nodeId => $sealed) {
                 $decoded = $this->openClusterData($sealed);
                 if (\is_array($decoded)) {
-                    $hydrated[$nodeId] = NodeTelemetry::fromArray($decoded);
+                    $hydrated[$nodeId] = NodeTelemetry::fromArray(Settings::of($decoded)->all());
                 }
             }
             if ($hydrated !== []) {
@@ -725,7 +725,7 @@ final class AtomCluster implements AtomModuleInterface
             }
             $opened = $this->openClusterData($sealed);
             if (\is_array($opened)) {
-                $items[] = $opened;
+                $items[] = Settings::of($opened)->all();
             }
         }
 
@@ -785,7 +785,7 @@ final class AtomCluster implements AtomModuleInterface
             'cluster:status',
             function (array $args, Terminal $term): int {
                 $nodes = $this->getNodes();
-                $report = $this->supervisor->inspectCluster(\array_values($nodes));
+                $report = Settings::of($this->supervisor->inspectCluster(\array_values($nodes)));
 
                 $term->table(
                     ['Property', 'Value'],
@@ -794,8 +794,8 @@ final class AtomCluster implements AtomModuleInterface
                         ['Local Node', $this->localNodeId . ' (' . $this->localRole . ')'],
                         ['Redis Routing', $this->isRedisRoutingActive() ? 'ACTIVE (100% via Redis)' : 'Standby / Direct Peer'],
                         ['AEAD Encryption', $this->encryptionEnabled ? 'Enabled (XChaCha20-Poly1305)' : 'Disabled'],
-                        ['Active Supervisor', (string) $report['activeSupervisorId'] . ($report['isFailoverActive'] ? ' [BACKUP FAILOVER]' : '')],
-                        ['Healthy Nodes', $report['healthyNodes'] . ' / ' . $report['totalNodes']],
+                        ['Active Supervisor', $report->string('activeSupervisorId') . ($report->bool('isFailoverActive') ? ' [BACKUP FAILOVER]' : '')],
+                        ['Healthy Nodes', $report->string('healthyNodes') . ' / ' . $report->string('totalNodes')],
                         ['Remote Cluster DB', $this->databaseManager->isEnabled() ? 'Enabled' : 'Disabled'],
                     ],
                 );

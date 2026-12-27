@@ -7,6 +7,7 @@ namespace Atom\Quick;
 use Atom\Atom;
 use Atom\Config\Config;
 use Atom\Config\DotConfig;
+use Atom\Config\Settings;
 use Atom\Language\TranslatorInterface;
 use Atom\Support\DataRegistry;
 use BackedEnum;
@@ -70,7 +71,6 @@ final readonly class Quick
     public static function fromConfig(): self
     {
         $config = Config::isLoaded('quick') ? Config::get('quick') : [];
-        $config = \is_array($config) ? $config : [];
 
         return new self(
             new QuickAtomData(
@@ -79,8 +79,8 @@ final readonly class Quick
             ),
             (bool) ($config['on'] ?? true),
             (bool) ($config['escapeHtml'] ?? true),
-            (string) ($config['trueText'] ?? 'true'),
-            (string) ($config['falseText'] ?? 'false'),
+            Settings::of($config)->string('trueText', 'true'),
+            Settings::of($config)->string('falseText', 'false'),
         );
     }
 
@@ -137,10 +137,11 @@ final readonly class Quick
         $filled = \preg_replace_callback(
             '/' . \preg_quote($marker, '/') . self::MARKED,
             function (array $found) use ($sources, $path, $escapeHtml, $marker): string {
-                $isInAttribute = $found[1] !== '';
-                $placeholder = \substr($found[0], \strlen($marker . $found[1]));
+                $flag = $found[1] ?? '';
+                $isInAttribute = $flag !== '';
+                $placeholder = \substr($found[0], \strlen($marker . $flag));
                 $isRaw = isset($found[3]);
-                [$prefix, $inside] = self::splitPrefix($found[3] ?? $found[2]);
+                [$prefix, $inside] = self::splitPrefix($found[3] ?? $found[2] ?? '');
                 if ($isRaw && $prefix !== '') {
                     throw QuickException::because($placeholder, "{$prefix}: works only in {{ }}.");
                 }
@@ -361,7 +362,7 @@ final readonly class Quick
             $value instanceof BackedEnum => (string) $value->value,
             $value instanceof UnitEnum => $value->name,
             $value instanceof Duration => $value->seconds . 's',
-            $value instanceof DateTimeInterface => $value->format((string) DotConfig::get('app.datetimeFormat', 'Y-m-d H:i')),
+            $value instanceof DateTimeInterface => $value->format(Settings::text(DotConfig::get('app.datetimeFormat', 'Y-m-d H:i'))),
             default => throw QuickException::because(
                 $placeholder,
                 'the value is ' . \get_debug_type($value) . ', which cannot be shown as text. Choose one of its properties.',
@@ -384,8 +385,8 @@ final readonly class Quick
      */
     private static function names(mixed $names): array
     {
-        $names = \is_array($names) ? $names : \explode(',', (string) $names);
+        $names = \is_array($names) ? Settings::texts($names) : \explode(',', Settings::text($names));
 
-        return \array_values(\array_filter(\array_map(static fn(mixed $name): string => \trim((string) $name), $names)));
+        return \array_values(\array_filter(\array_map(\trim(...), $names)));
     }
 }

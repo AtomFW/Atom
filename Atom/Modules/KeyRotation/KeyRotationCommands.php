@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\KeyRotation;
 
 use Atom\Config\Config;
+use Atom\Config\Settings;
 use Atom\Modules\Cron\CronScheduler;
 use Atom\Terminal\CommandInput;
 use Atom\Terminal\Terminal;
@@ -183,7 +184,7 @@ final readonly class KeyRotationCommands
             ['Keys', \implode(', ', $settings['names'])],
             ['Stage', $keys->state()[1]->value ?: 'no change in progress'],
             ['Last change', $time($memory['changedAt'] ?? null)],
-            ...(isset($memory['error']) ? [['Last error', $time($memory['failedAt'] ?? null) . ' ' . CommandInput::clean((string) $memory['error'])]] : []),
+            ...(isset($memory['error']) ? [['Last error', $time($memory['failedAt'] ?? null) . ' ' . CommandInput::clean(Settings::of($memory)->string('error'))]] : []),
         ]);
 
         return isset($memory['error']) ? 1 : 0;

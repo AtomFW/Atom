@@ -7,6 +7,7 @@ namespace Atom\Atpi;
 use Atom\Atom;
 use Atom\Atpi\Exception\AtpiException;
 use Atom\Atpi\Exception\AtpiValidationException;
+use Atom\Config\Settings;
 use Atom\Controller;
 use Atom\Exception\ForbiddenException;
 use Atom\Exception\PasswordRequiredException;
@@ -87,6 +88,9 @@ final class Atpi
     private array $currentGroupPermissions = [];
     private bool $isCurrentGroupPublic = false;
 
+    /**
+     * @param array<string, mixed> $config
+     */
     public function __construct(
         private readonly Router $router,
         private readonly ?RateLimiter $rateLimiter = null,
@@ -95,18 +99,19 @@ final class Atpi
         #[SensitiveParameter]
         array $config = [],
     ) {
-        $this->enabled = (bool) ($config['on'] ?? true);
-        $rawPrefix = \trim((string) ($config['prefix'] ?? '/atpi'));
+        $settings = Settings::of($config);
+        $this->enabled = $settings->bool('on', true);
+        $rawPrefix = \trim($settings->string('prefix', '/atpi'));
         $this->prefix = $rawPrefix === '' || $rawPrefix === '/' ? '' : ('/' . \trim($rawPrefix, '/'));
-        $this->apiVersion = (string) ($config['version'] ?? 'v1');
-        $this->defaultFormat = ResponseFormat::fromName((string) ($config['defaultFormat'] ?? 'json'));
+        $this->apiVersion = $settings->string('version', 'v1');
+        $this->defaultFormat = ResponseFormat::fromName($settings->string('defaultFormat', 'json'));
         if (!$this->defaultFormat->isDataFormat()) {
             $this->defaultFormat = ResponseFormat::Json;
         }
-        $this->strictFormat = (bool) ($config['strictFormat'] ?? true);
-        $this->enforceOnPrefix = (bool) ($config['enforceOnPrefix'] ?? false);
-        $this->skipUiOnPrefix = (bool) ($config['skipUiOnPrefix'] ?? true);
-        $rawXmlRoot = \trim((string) ($config['xmlRootElement'] ?? 'response'));
+        $this->strictFormat = $settings->bool('strictFormat', true);
+        $this->enforceOnPrefix = $settings->bool('enforceOnPrefix');
+        $this->skipUiOnPrefix = $settings->bool('skipUiOnPrefix', true);
+        $rawXmlRoot = \trim($settings->string('xmlRootElement', 'response'));
         $this->xmlRootElement = $rawXmlRoot !== '' ? $rawXmlRoot : 'response';
 
         $envCfg = \is_array($config['envelope'] ?? null) ? $config['envelope'] : [];
@@ -115,34 +120,37 @@ final class Atpi
         $this->includeRequestId = (bool) ($envCfg['includeRequestId'] ?? true);
         $this->includeDurationMs = (bool) ($envCfg['includeDurationMs'] ?? true);
 
-        $corsCfg = \is_array($config['cors'] ?? null) ? $config['cors'] : [];
-        $this->corsEnabled = (bool) ($corsCfg['on'] ?? true);
-        $this->corsAllowOrigin = (string) ($corsCfg['allowOrigin'] ?? '*');
+        $cors = $settings->section('cors');
+        $corsCfg = $cors->all();
+        $this->corsEnabled = $cors->bool('on', true);
+        // A list is refused, because the default would let every site in.
+        [$this->corsAllowOrigin] = Settings::texts([$corsCfg['allowOrigin'] ?? '*']);
         $this->corsAllowMethods = \is_array($corsCfg['allowMethods'] ?? null)
-            ? \array_values(\array_map(\strval(...), $corsCfg['allowMethods']))
+            ? Settings::texts($corsCfg['allowMethods'])
             : ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
         $this->corsAllowHeaders = \is_array($corsCfg['allowHeaders'] ?? null)
-            ? \array_values(\array_map(\strval(...), $corsCfg['allowHeaders']))
+            ? Settings::texts($corsCfg['allowHeaders'])
             : ['Content-Type', 'Authorization', 'X-API-Key', 'X-Correlation-ID', 'Idempotency-Key', 'X-ATPI-Signature', 'X-ATPI-Timestamp', 'Last-Event-ID'];
-        $this->corsMaxAgeSeconds = (int) ($corsCfg['maxAgeSeconds'] ?? 86400);
-        $this->corsAllowCredentials = (bool) ($corsCfg['allowCredentials'] ?? false);
+        $this->corsMaxAgeSeconds = $cors->int('maxAgeSeconds', 86400);
+        $this->corsAllowCredentials = $cors->bool('allowCredentials');
 
-        $authCfg = \is_array($config['auth'] ?? null) ? $config['auth'] : [];
-        $this->apiKeyHeader = (string) ($authCfg['apiKeyHeader'] ?? 'X-API-Key');
-        $configured = (string) ($authCfg['hmacSecret'] ?? '');
+        $auth = $settings->section('auth');
+        $this->apiKeyHeader = $auth->string('apiKeyHeader', 'X-API-Key');
+        $configured = $auth->string('hmacSecret');
         $this->secrets = static fn(): array => $configured !== '' ? [$configured] : [];
-        $this->signatureHeader = (string) ($authCfg['signatureHeader'] ?? 'X-ATPI-Signature');
-        $this->timestampHeader = (string) ($authCfg['timestampHeader'] ?? 'X-ATPI-Timestamp');
-        $this->maxSignatureSkewSeconds = \clamp((int) ($authCfg['maxSignatureSkewSeconds'] ?? 300), 5, 86_400);
-        $this->acceptLegacySignature = (bool) ($authCfg['acceptLegacySignature'] ?? false);
+        $this->signatureHeader = $auth->string('signatureHeader', 'X-ATPI-Signature');
+        $this->timestampHeader = $auth->string('timestampHeader', 'X-ATPI-Timestamp');
+        $this->maxSignatureSkewSeconds = \clamp($auth->int('maxSignatureSkewSeconds', 300), 5, 86_400);
+        $this->acceptLegacySignature = $auth->bool('acceptLegacySignature');
 
-        $rlCfg = \is_array($config['rateLimit'] ?? null) ? $config['rateLimit'] : [];
-        $this->rateLimitEnabled = (bool) ($rlCfg['on'] ?? true);
+        $rateLimit = $settings->section('rateLimit');
+        $this->rateLimitEnabled = $rateLimit->bool('on', true);
         if ($this->rateLimitEnabled && $this->rateLimiter !== null) {
             $this->rateLimiter->registerPolicy(
                 'atpi',
-                (int) ($rlCfg['maxAttempts'] ?? 300),
-                (int) ($rlCfg['decaySeconds'] ?? 60),
+                $rateLimit->int('maxAttempts', 300),
+                $rateLimit->int('decaySeconds', 60),
+                isPermanent: true,
             );
         }
     }
@@ -652,7 +660,7 @@ final class Atpi
             $isOk = $status >= 200 && $status < 400;
             $envelope = $isOk
                 ? AtpiEnvelope::success($normalizedData, $status)
-                : AtpiEnvelope::error(AtpiErrorCode::BadRequest, $response->getStatusReason(), $status, \is_array($normalizedData) ? $normalizedData : null);
+                : AtpiEnvelope::error(AtpiErrorCode::BadRequest, $response->getStatusReason(), $status, \is_array($normalizedData) ? Settings::of($normalizedData)->all() : null);
 
             return $this->sendEnvelope($response, $envelope, $request, $durationMs, $activeFormat);
         }
@@ -921,7 +929,7 @@ final class Atpi
      */
     private function routeOptions(string|array $permission, RouteAccess $fromCode = new RouteAccess()): array
     {
-        $permissions = \array_values([...$this->currentGroupPermissions, ...(array) $permission, ...$fromCode->permissions]);
+        $permissions = [...$this->currentGroupPermissions, ...(array) $permission, ...$fromCode->permissions];
 
         return [
             'permission' => $permissions,

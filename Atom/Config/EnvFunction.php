@@ -13,6 +13,7 @@ use Atom\Atom;
 use Atom\Component\Cache\CacheWrapper;
 use Atom\Config\DotConfig;
 use Atom\Config\EnvironmentVariables;
+use Atom\Config\Settings;
 use Atom\DataBase\Database;
 use Atom\LiveData\LiveData;
 use Atom\Modules\Exception\MissingRequiredModuleException;
@@ -395,7 +396,7 @@ if (!\function_exists('db_prefix')) {
             return Atom::$app->db->prefix($tableName, $alreadyPrefixed);
         }
 
-        $configuredPrefix = Database::sanitizePrefix((string) DotConfig::get('database.driver.prefix', DotConfig::get('database.prefix', '')));
+        $configuredPrefix = Database::sanitizePrefix(Settings::text(DotConfig::get('database.driver.prefix', DotConfig::get('database.prefix', ''))));
         if ($tableName === null || \trim($tableName) === '') {
             return $configuredPrefix;
         }

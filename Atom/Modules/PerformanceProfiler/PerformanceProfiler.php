@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\PerformanceProfiler;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
@@ -211,10 +212,8 @@ final class PerformanceProfiler implements AtomModuleInterface, RuntimeProbeInte
     public function boot(Atom $app): void
     {
         $profCfg = $app->config->get('profiler');
-        if (\is_array($profCfg)) {
-            $this->config = $profCfg;
-            $this->applyConfiguration($profCfg);
-        }
+        $this->config = $profCfg;
+        $this->applyConfiguration($profCfg);
 
         // Strict production guarantee: when disabled, do NOT touch $app->probe!
         if (!$this->enabled) {
@@ -230,14 +229,14 @@ final class PerformanceProfiler implements AtomModuleInterface, RuntimeProbeInte
             $app->router->get($base, #[PublicRoute] function (Request $req, Response $res): string {
                 $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'text/html; charset=utf-8');
-                $traceId = (string) ($req->getQueryParams()['trace'] ?? '');
+                $traceId = Settings::of($req->getQueryParams())->string('trace');
                 return $this->renderVisualReport($traceId !== '' ? $traceId : null);
             });
 
             $app->router->get($base . '/agent', #[PublicRoute] function (Request $req, Response $res): string {
                 $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'application/json; charset=utf-8');
-                $traceId = (string) ($req->getQueryParams()['trace'] ?? '');
+                $traceId = Settings::of($req->getQueryParams())->string('trace');
                 return \json_encode(
                     $this->exportForAgent($traceId !== '' ? $traceId : null),
                     \JSON_PRETTY_PRINT | \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES,
@@ -247,7 +246,7 @@ final class PerformanceProfiler implements AtomModuleInterface, RuntimeProbeInte
             $app->router->get($base . '/cloud', #[PublicRoute] function (Request $req, Response $res): string {
                 $this->dashboardGate->enforce($req);
                 $res->setHeader('Content-Type', 'application/json; charset=utf-8');
-                $traceId = (string) ($req->getQueryParams()['trace'] ?? '');
+                $traceId = Settings::of($req->getQueryParams())->string('trace');
                 return \json_encode(
                     $this->exportForTimonixCloud($traceId !== '' ? $traceId : null),
                     \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES,
@@ -496,25 +495,25 @@ final class PerformanceProfiler implements AtomModuleInterface, RuntimeProbeInte
      */
     private function applyConfiguration(array $options): void
     {
-        $this->enabled = (bool) ($options['on'] ?? false);
-        $this->mode = (string) ($options['default'] ?? $options['mode'] ?? 'visual');
+        $settings = Settings::of($options);
+        $this->enabled = $settings->bool('on');
+        $this->mode = $settings->string('default', $settings->string('mode', 'visual'));
 
-        $visualCfg = \is_array($options['choices']['visual'] ?? null) ? $options['choices']['visual'] : [];
-        $this->exposeHttpDashboard = (bool) ($visualCfg['exposeHttpDashboard'] ?? true);
-        $this->dashboardPath = (string) ($visualCfg['dashboardPath'] ?? '/_atom/profiler');
-        $this->dashboardGate = new AddressGate((string) ($visualCfg['allowedIps'] ?? AddressGate::LOCAL_ONLY));
+        $visual = $settings->section('choices')->section('visual');
+        $this->exposeHttpDashboard = $visual->bool('exposeHttpDashboard', true);
+        $this->dashboardPath = $visual->string('dashboardPath', '/_atom/profiler');
+        $this->dashboardGate = new AddressGate($visual->string('allowedIps', AddressGate::LOCAL_ONLY));
 
-        $cloudCfg = \is_array($options['choices']['timonix_cloud'] ?? null) ? $options['choices']['timonix_cloud'] : [];
-        $this->timonixProjectKey = (string) ($cloudCfg['projectKey'] ?? '');
-        $this->writeTimonixNdjson = (bool) ($cloudCfg['writeNdjsonLog'] ?? false);
-        $this->timonixNdjsonPath = (string) ($cloudCfg['ndjsonPath'] ?? '');
+        $cloud = $settings->section('choices')->section('timonix_cloud');
+        $this->timonixProjectKey = $cloud->string('projectKey');
+        $this->writeTimonixNdjson = $cloud->bool('writeNdjsonLog');
+        $this->timonixNdjsonPath = $cloud->string('ndjsonPath');
 
-        $limits = \is_array($options['limits'] ?? null) ? $options['limits'] : [];
-        $this->maxSpansPerTrace = \clamp((int) ($limits['maxSpansPerTrace'] ?? 512), 16, 10_000);
-        $this->maxStoredTraces = \clamp((int) ($limits['maxStoredTraces'] ?? 32), 1, 512);
+        $limits = $settings->section('limits');
+        $this->maxSpansPerTrace = \clamp($limits->int('maxSpansPerTrace', 512), 16, 10_000);
+        $this->maxStoredTraces = \clamp($limits->int('maxStoredTraces', 32), 1, 512);
 
-        $thresholds = \is_array($options['thresholds'] ?? null) ? $options['thresholds'] : [];
-        $this->analyzer = new BottleneckAnalyzer($thresholds);
+        $this->analyzer = new BottleneckAnalyzer($settings->section('thresholds')->all());
     }
 
     private function beginStandaloneTrace(string $label): void
@@ -532,7 +531,8 @@ final class PerformanceProfiler implements AtomModuleInterface, RuntimeProbeInte
 
     private function finalizeTrace(string $method, string $url, int $statusCode): void
     {
-        if ($this->activeStartSnapshot === null) {
+        $startSnap = $this->activeStartSnapshot;
+        if ($startSnap === null) {
             return;
         }
 
@@ -542,7 +542,6 @@ final class PerformanceProfiler implements AtomModuleInterface, RuntimeProbeInte
             $this->endSpan($openId);
         }
 
-        $startSnap = $this->activeStartSnapshot;
         $endSnap = ResourceSnapshot::capture($this->trackedDiskReadBytes, $this->trackedDiskWriteBytes);
         $totalDurationNs = \max(1, $endSnap->hrTimeNs - $startSnap->hrTimeNs);
 

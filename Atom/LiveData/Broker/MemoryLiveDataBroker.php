@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\LiveData\Broker;
 
 use Atom\Cache\MemoryCacheManager;
+use Atom\Config\Settings;
 use Atom\LiveData\Contract\LiveDataBrokerInterface;
 use Atom\LiveData\SseEvent;
 use Override;
@@ -78,7 +79,7 @@ final class MemoryLiveDataBroker implements LiveDataBrokerInterface
         $events = [];
         foreach ($rawList as $raw) {
             if (\is_array($raw)) {
-                $events[] = SseEvent::fromArray($raw);
+                $events[] = SseEvent::fromArray(Settings::of($raw)->all());
             }
         }
 

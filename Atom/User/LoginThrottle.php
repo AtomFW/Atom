@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\User;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\Security\RateLimiter;
 use Atom\Security\SharedCounter;
 use SensitiveParameter;
@@ -34,18 +35,19 @@ final readonly class LoginThrottle
     {
         if ($lockout === null) {
             $auth = isset(Atom::$app) && isset(Atom::$app->config) ? Atom::$app->config->get('auth') : [];
-            $lockout = \is_array($auth['lockout'] ?? null) ? $auth['lockout'] : [];
+            $lockout = Settings::of($auth)->section('lockout')->all();
         }
 
-        $attempts = \clamp((int) ($lockout['maxAttempts'] ?? 5), 1, 1000);
+        $settings = Settings::of($lockout);
+        $attempts = \clamp($settings->int('maxAttempts', 5), 1, 1000);
 
         return new self(
             counter: $counter ?? SharedCounter::inRuntime('login'),
-            enabled: (bool) ($lockout['on'] ?? true),
+            enabled: $settings->bool('on', true),
             maxAttempts: $attempts,
-            decaySeconds: \clamp((int) ($lockout['decaySeconds'] ?? 900), 1, 604_800),
-            maxAttemptsPerAddress: \max($attempts, (int) ($lockout['maxAttemptsPerAddress'] ?? $attempts * 4)),
-            maxAttemptsPerAccount: \max($attempts, (int) ($lockout['maxAttemptsPerAccount'] ?? $attempts * 10)),
+            decaySeconds: \clamp($settings->int('decaySeconds', 900), 1, 604_800),
+            maxAttemptsPerAddress: \max($attempts, $settings->int('maxAttemptsPerAddress', $attempts * 4)),
+            maxAttemptsPerAccount: \max($attempts, $settings->int('maxAttemptsPerAccount', $attempts * 10)),
         );
     }
 

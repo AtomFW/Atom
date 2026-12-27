@@ -28,13 +28,13 @@ final class Future
     private mixed $result = null;
     private ?Throwable $error = null;
 
-    /** @var list<Closure(self<mixed>): void> */
+    /** @var list<Closure(self<TValue>): void> */
     private array $listeners = [];
 
     /** @var (Closure(?Duration): mixed)|null */
     private ?Closure $awaiter = null;
 
-    /** @var (Closure(): void)|null */
+    /** @var (Closure(): mixed)|null */
     private ?Closure $canceller = null;
 
     /**

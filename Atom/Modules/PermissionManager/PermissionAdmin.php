@@ -373,7 +373,10 @@ final readonly class PermissionAdmin
     /**
      * All roles with what they may do.
      *
-     * @return list<array<string, mixed>>
+     * @return list<array{
+     *     name: string, label: string, description: string, is_super: bool, is_configured: bool, is_active: bool,
+     *     can_be_deleted: bool, inherits: list<string>, allow: list<string>, deny: list<string>,
+     * }>
      */
     public function roles(): array
     {
@@ -418,7 +421,12 @@ final readonly class PermissionAdmin
     /**
      * Everything given to a person and what follows from it in the place.
      *
-     * @return array<string, mixed>
+     * @return array{
+     *     user_id: int, in: string, is_super: bool, main_role: string|null, roles: list<string>,
+     *     allow: array<string, string>, deny: array<string, string>,
+     *     given_roles: list<array{role: string, in: string, until: int|null, note: string, granted_by: string, created_at: int}>,
+     *     given_rules: list<array{permission: string, is_allowed: bool, in: string, until: int|null, note: string, granted_by: string, created_at: int}>,
+     * }
      */
     public function accessOf(int $userId, string $in = ''): array
     {
@@ -426,7 +434,7 @@ final readonly class PermissionAdmin
         $this->rights->assertMay('permissions.view', $in);
         $this->rights->assertUserExists($userId);
         $grants = $this->rights->sheetOf($userId)->grants($in);
-        $isHere = static fn(array $row): bool => $row['given']->scope === '' || $row['given']->scope === $in;
+        $places = ['', $in];
 
         return [
             'user_id' => $userId,
@@ -443,7 +451,10 @@ final readonly class PermissionAdmin
                 'note' => $row['note'],
                 'granted_by' => $row['granted_by'],
                 'created_at' => $row['created_at'],
-            ], \array_values(\array_filter($this->store->userRoles($userId), $isHere))),
+            ], \array_values(\array_filter(
+                $this->store->userRoles($userId),
+                static fn(array $row): bool => \in_array($row['given']->scope, $places, true),
+            ))),
             'given_rules' => \array_map(static fn(array $row): array => [
                 'permission' => $row['given']->pattern,
                 'is_allowed' => $row['given']->isAllowed,
@@ -452,7 +463,10 @@ final readonly class PermissionAdmin
                 'note' => $row['note'],
                 'granted_by' => $row['granted_by'],
                 'created_at' => $row['created_at'],
-            ], \array_values(\array_filter($this->store->userRules($userId), $isHere))),
+            ], \array_values(\array_filter(
+                $this->store->userRules($userId),
+                static fn(array $row): bool => \in_array($row['given']->scope, $places, true),
+            ))),
         ];
     }
 
@@ -475,7 +489,7 @@ final readonly class PermissionAdmin
     }
 
     /**
-     * @return list<array<string, mixed>> Changes from the newest one
+     * @return list<array{happened_at: int, actor_id: int|null, actor_name: string, action: string, user_id: int|null, role: string, permission: string, scope: string, details: mixed}> Changes from the newest one
      */
     public function history(?int $userId = null, string $role = '', int $limit = 50, int $offset = 0): array
     {

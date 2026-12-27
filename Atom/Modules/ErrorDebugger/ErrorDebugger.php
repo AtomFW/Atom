@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\ErrorDebugger;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\HttpFoundation\ErrorPageInterface;
 use Atom\HttpFoundation\Request;
 use Atom\Modules\Contract\AtomModuleInterface;
@@ -43,12 +44,13 @@ final class ErrorDebugger implements AtomModuleInterface, ErrorPageInterface
      */
     public function __construct(array $options = [])
     {
-        $contextLines = isset($options['contextLines']) ? (int) $options['contextLines'] : 5;
-        $maxArgDepth = isset($options['maxArgDepth']) ? (int) $options['maxArgDepth'] : 3;
-        $maxStringLength = isset($options['maxStringLength']) ? (int) $options['maxStringLength'] : 512;
-
-        $this->renderer = new DebugErrorRenderer($contextLines, $maxArgDepth, $maxStringLength);
-        $this->convertPhpErrors = (bool) ($options['convertPhpErrors'] ?? true);
+        $settings = Settings::of($options);
+        $this->renderer = new DebugErrorRenderer(
+            $settings->int('contextLines', 5),
+            $settings->int('maxArgDepth', 3),
+            $settings->int('maxStringLength', 512),
+        );
+        $this->convertPhpErrors = $settings->bool('convertPhpErrors', true);
         $this->forcedDebugFlag = isset($options['debug']) ? (bool) $options['debug'] : null;
     }
 
@@ -82,8 +84,7 @@ final class ErrorDebugger implements AtomModuleInterface, ErrorPageInterface
         }
 
         if ($app !== null) {
-            $appConfig = $app->config->get('app');
-            return \is_array($appConfig) && !empty($appConfig['debug']);
+            return !empty($app->config->get('app')['debug']);
         }
 
         return false;
@@ -104,9 +105,10 @@ final class ErrorDebugger implements AtomModuleInterface, ErrorPageInterface
 
         $app->on(Atom::EVENT_BEFORE_REQUEST, function () use ($app): void {
             $this->lifecycleEvents = [];
+            $request = $app->currentRequest();
             $this->recordEvent(
                 'HTTP Request Received',
-                \strtoupper($app->request->getMethod()) . ' ' . $app->request->getPath(),
+                \strtoupper($request->getMethod()) . ' ' . $request->getPath(),
             );
         });
 

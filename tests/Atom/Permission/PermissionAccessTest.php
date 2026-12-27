@@ -29,6 +29,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use RuntimeException;
+use Tests\Atom\Kernel\CompleteApplication;
 
 /**
  * Questions about people, rules of the application and protected routes.
@@ -56,7 +57,7 @@ final class PermissionAccessTest extends TestCase
                 'editor' => ['allow' => ['articles.*'], 'deny' => ['articles.delete']],
             ],
         ]);
-        $this->app = $app;
+        $this->app = CompleteApplication::of($app);
         Atom::$app = $app;
     }
 

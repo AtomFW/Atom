@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Updater;
 
+use Atom\Config\Settings;
+use InvalidArgumentException;
 use JsonSerializable;
 use Override;
 
@@ -44,31 +46,30 @@ final readonly class UpdateCheckpoint implements JsonSerializable
     ) {}
 
     /**
-     * @param array<string, mixed> $data
+     * @param array<array-key, mixed> $data
+     * @throws InvalidArgumentException When a list of migrations has an entry that is not a text
      */
     public static function fromArray(array $data): self
     {
-        $toStringList = static fn(mixed $v): array => \is_array($v)
-            ? \array_values(\array_map(\strval(...), $v))
-            : [];
+        $saved = Settings::of($data);
 
         $backupIdRaw = $data['backupId'] ?? null;
 
         return new self(
-            updateId: (string) ($data['updateId'] ?? ''),
-            fromVersion: (string) ($data['fromVersion'] ?? ''),
-            toVersion: (string) ($data['toVersion'] ?? ''),
-            status: (string) ($data['status'] ?? self::STATUS_PENDING),
-            createdAtUtc: (string) ($data['createdAtUtc'] ?? ''),
-            updatedAtUtc: (string) ($data['updatedAtUtc'] ?? ''),
+            updateId: $saved->string('updateId'),
+            fromVersion: $saved->string('fromVersion'),
+            toVersion: $saved->string('toVersion'),
+            status: $saved->string('status', self::STATUS_PENDING),
+            createdAtUtc: $saved->string('createdAtUtc'),
+            updatedAtUtc: $saved->string('updatedAtUtc'),
             backupId: \is_string($backupIdRaw) && $backupIdRaw !== '' ? $backupIdRaw : null,
-            beforeCoreAndAppMigrations: $toStringList($data['beforeCoreAndAppMigrations'] ?? []),
-            beforeModuleMigrations: $toStringList($data['beforeModuleMigrations'] ?? []),
-            appliedCoreMigrations: $toStringList($data['appliedCoreMigrations'] ?? []),
-            appliedModuleMigrations: $toStringList($data['appliedModuleMigrations'] ?? []),
-            appliedAppMigrations: $toStringList($data['appliedAppMigrations'] ?? []),
-            rolledBackMigrations: $toStringList($data['rolledBackMigrations'] ?? []),
-            notes: (string) ($data['notes'] ?? ''),
+            beforeCoreAndAppMigrations: Settings::texts($saved->section('beforeCoreAndAppMigrations')->all()),
+            beforeModuleMigrations: Settings::texts($saved->section('beforeModuleMigrations')->all()),
+            appliedCoreMigrations: Settings::texts($saved->section('appliedCoreMigrations')->all()),
+            appliedModuleMigrations: Settings::texts($saved->section('appliedModuleMigrations')->all()),
+            appliedAppMigrations: Settings::texts($saved->section('appliedAppMigrations')->all()),
+            rolledBackMigrations: Settings::texts($saved->section('rolledBackMigrations')->all()),
+            notes: $saved->string('notes'),
         );
     }
 

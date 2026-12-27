@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Shrink;
 
+use Atom\Config\Settings;
 use Atom\Exception\IO\FileNotFoundException;
 use Atom\Log\T4LOG;
 use FilesystemIterator;
@@ -24,13 +25,17 @@ final class AssetMinifier
     /** @var list<string> */
     private array $jsPaths = [];
 
+    private readonly Settings $option;
+
     /**
      * @param array<string, mixed> $option
      */
     public function __construct(
         private readonly T4LOG $logger,
-        private readonly array $option,
-    ) {}
+        array $option,
+    ) {
+        $this->option = Settings::of($option);
+    }
 
     public function addCss(string $path): void
     {
@@ -96,8 +101,8 @@ final class AssetMinifier
             throw new FileNotFoundException();
         }
 
-        $scanDir = !empty($this->option['onlyRootDir'])
-            ? $dirPath . (string) ($this->option['rootCssDir'] ?? $this->option['rootCssDirName'] ?? '')
+        $scanDir = $this->option->bool('onlyRootDir')
+            ? $dirPath . $this->option->string('rootCssDir', $this->option->string('rootCssDirName'))
             : $dirPath;
 
         $this->scanByExtension($scanDir, 'css', $this->cssPaths);
@@ -167,8 +172,8 @@ final class AssetMinifier
             throw new FileNotFoundException();
         }
 
-        $scanDir = !empty($this->option['onlyRootDir'])
-            ? $dirPath . (string) ($this->option['rootDir'] ?? $this->option['rootJsDirName'] ?? '')
+        $scanDir = $this->option->bool('onlyRootDir')
+            ? $dirPath . $this->option->string('rootDir', $this->option->string('rootJsDirName'))
             : $dirPath;
 
         $this->scanByExtension($scanDir, 'js', $this->jsPaths);
@@ -192,8 +197,8 @@ final class AssetMinifier
 
     public function save(): void
     {
-        $assetsCssDir = (string) ($this->option['assetsCssDirPath'] ?? '');
-        $assetsJsDir = (string) ($this->option['assetsJsDirPath'] ?? '');
+        $assetsCssDir = $this->option->string('assetsCssDirPath');
+        $assetsJsDir = $this->option->string('assetsJsDirPath');
 
         if ($assetsCssDir === '' || !\file_exists($assetsCssDir)) {
             $this->logger->error(
@@ -211,13 +216,13 @@ final class AssetMinifier
             throw new FileNotFoundException();
         }
 
-        if (!empty($this->option['singleFile'])) {
+        if ($this->option->bool('singleFile')) {
             $cssMinifier = new Minify\CSS();
             foreach ($this->cssPaths as $path) {
                 $cssMinifier->add($this->readAsset($path));
             }
 
-            $cssOut = (string) $this->option['assetsCssRootMainPath'] . (string) $this->option['cssSingleFileName'] . '.min.css';
+            $cssOut = $this->option->string('assetsCssRootMainPath') . $this->option->string('cssSingleFileName') . '.min.css';
             $this->writeAsset($cssOut, $cssMinifier->minify());
 
             $jsMinifier = new Minify\JS();
@@ -225,7 +230,7 @@ final class AssetMinifier
                 $jsMinifier->add($this->readAsset($path));
             }
 
-            $jsOut = (string) $this->option['assetsJsRootMainPath'] . (string) $this->option['jsSingleFileName'] . '.min.js';
+            $jsOut = $this->option->string('assetsJsRootMainPath') . $this->option->string('jsSingleFileName') . '.min.js';
             $this->writeAsset($jsOut, $jsMinifier->minify());
 
             $this->logger->info('Save single shrink complete');
@@ -237,7 +242,7 @@ final class AssetMinifier
             $css->add($this->readAsset($path));
 
             $outPath = \str_replace(
-                [(string) $this->option['resourcesCssDirPath'], '.css'],
+                [$this->option->string('resourcesCssDirPath'), '.css'],
                 [$assetsCssDir, ''],
                 $path,
             ) . '.min.css';
@@ -250,7 +255,7 @@ final class AssetMinifier
             $js->add($this->readAsset($path));
 
             $outPath = \str_replace(
-                [(string) $this->option['resourcesJsDirPath'], '.js'],
+                [$this->option->string('resourcesJsDirPath'), '.js'],
                 [$assetsJsDir, ''],
                 $path,
             ) . '.min.js';

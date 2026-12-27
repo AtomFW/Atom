@@ -734,4 +734,26 @@ class UploadFolderManagerTest extends TestCase
 
         $this->assertIsArray($metadata);
     }
+
+    public function testChangedTempFileCannotPointOutsideTheUploadFolder(): void
+    {
+        $manager = new UploadFolderManager($this->baseDir, 'x', ['temp_storage_dir' => $this->tempStorageDir]);
+        $file = $this->tempDir . '/changed.json';
+        $inside = $this->baseDir . '/one';
+
+        foreach ([
+            ['mainPath' => $this->tempDir],
+            ['mainPath' => [$inside]],
+            ['mainPath' => $inside, 'relatedPaths' => [$this->tempDir]],
+            ['mainPath' => $inside, 'relatedPaths' => [[$inside]]],
+        ] as $content) {
+            file_put_contents($file, json_encode($content));
+            try {
+                $manager->loadFromTempJson($file);
+                $this->fail('Accepted: ' . json_encode($content));
+            } catch (\RuntimeException | \InvalidArgumentException) {
+                $this->assertNull($manager->getTempMetadata());
+            }
+        }
+    }
 }

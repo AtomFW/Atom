@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\Shrink;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\Modules\Contract\Module;
 use Atom\Modules\Contract\PageModuleInterface;
 use Atom\Terminal\Terminal;
@@ -59,8 +60,6 @@ final class Shrink extends Module implements PageModuleInterface
      */
     private static function settings(Atom $app): array
     {
-        $settings = $app->config->get('app')['shrink'] ?? [];
-
-        return \is_array($settings) ? $settings : [];
+        return Settings::of($app->config->get('app'))->section('shrink')->all();
     }
 }

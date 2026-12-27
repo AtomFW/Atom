@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\AtomCluster;
 
+use Atom\Config\Settings;
 use SortDirection;
 
 /**
@@ -27,14 +28,15 @@ final class ClusterLoadBalancer
      */
     public function __construct(array $config = [])
     {
-        $this->strategy = (string) ($config['strategy'] ?? 'least_load');
-        $this->cpuWeight = \clamp((float) ($config['cpuWeight'] ?? 0.40), 0.0, 1.0);
-        $this->ramWeight = \clamp((float) ($config['ramWeight'] ?? 0.30), 0.0, 1.0);
-        $this->connectionsWeight = \clamp((float) ($config['connectionsWeight'] ?? 0.20), 0.0, 1.0);
-        $this->latencyWeight = \clamp((float) ($config['latencyWeight'] ?? 0.10), 0.0, 1.0);
-        $this->localFastPathThreshold = \clamp((float) ($config['localFastPathThreshold'] ?? 0.75), 0.0, 1.0);
-        $this->maxClockDriftMs = \clamp((int) ($config['maxClockDriftMs'] ?? 2000), 10, 600_000);
-        $this->heartbeatTtlSeconds = \clamp((int) ($config['heartbeatTtlSeconds'] ?? 10), 1, 3600);
+        $settings = Settings::of($config);
+        $this->strategy = $settings->string('strategy', 'least_load');
+        $this->cpuWeight = \clamp($settings->float('cpuWeight', 0.40), 0.0, 1.0);
+        $this->ramWeight = \clamp($settings->float('ramWeight', 0.30), 0.0, 1.0);
+        $this->connectionsWeight = \clamp($settings->float('connectionsWeight', 0.20), 0.0, 1.0);
+        $this->latencyWeight = \clamp($settings->float('latencyWeight', 0.10), 0.0, 1.0);
+        $this->localFastPathThreshold = \clamp($settings->float('localFastPathThreshold', 0.75), 0.0, 1.0);
+        $this->maxClockDriftMs = \clamp($settings->int('maxClockDriftMs', 2000), 10, 600_000);
+        $this->heartbeatTtlSeconds = \clamp($settings->int('heartbeatTtlSeconds', 10), 1, 3600);
     }
 
     /**

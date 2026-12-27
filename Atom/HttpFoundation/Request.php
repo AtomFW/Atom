@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\HttpFoundation;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\Filter\InputFilter;
 use Atom\Filter\TypeCaster;
 use Atom\Model;
@@ -150,17 +151,29 @@ class Request
         return new self($query, $post, $server, $cookies, $rawBody);
     }
 
+    private function serverText(string $name, string $default = ''): string
+    {
+        return Settings::of($this->server ?? $_SERVER)->string($name, $default);
+    }
+
+    /**
+     * @param array<array-key, mixed> $input
+     * @param list<string> $rawFields
+     * @return array<string, mixed>
+     */
+    private static function clean(array $input, array $rawFields): array
+    {
+        return Settings::of(InputFilter::cleanArray($input, false, $rawFields))->all();
+    }
+
     public function getMethod(): string
     {
-        $server = $this->server ?? $_SERVER;
-        $method = (string) ($server['REQUEST_METHOD'] ?? 'GET');
-        return \strtolower($method);
+        return \strtolower($this->serverText('REQUEST_METHOD', 'GET'));
     }
 
     public function getUrl(): string
     {
-        $server = $this->server ?? $_SERVER;
-        $path = (string) ($server['REQUEST_URI'] ?? '/');
+        $path = $this->serverText('REQUEST_URI', '/');
         $position = \strpos($path, '?');
         if ($position !== false) {
             $path = \substr($path, 0, $position);
@@ -183,9 +196,8 @@ class Request
     public function replacePath(string $path): void
     {
         $this->sentPath ??= $this->getUrl();
-        $server = $this->server ?? $_SERVER;
-        $query = \strstr((string) ($server['REQUEST_URI'] ?? ''), '?');
-        $this->server = [...$server, 'REQUEST_URI' => $path . ($query === false ? '' : $query)];
+        $query = \strstr($this->serverText('REQUEST_URI'), '?');
+        $this->server = [...$this->getServerParams(), 'REQUEST_URI' => $path . ($query === false ? '' : $query)];
     }
 
     /**
@@ -203,7 +215,7 @@ class Request
             return $server['QUERY_STRING'];
         }
 
-        $uri = (string) ($server['REQUEST_URI'] ?? '');
+        $uri = $this->serverText('REQUEST_URI');
         $pos = \strpos($uri, '?');
         return $pos !== false ? \substr($uri, $pos + 1) : '';
     }
@@ -211,7 +223,7 @@ class Request
     public function getFullUrl(): string
     {
         $scheme = $this->isSecure() ? 'https' : 'http';
-        $host = $this->getHeader('Host') ?? (string) (($this->server ?? $_SERVER)['SERVER_NAME'] ?? 'localhost');
+        $host = $this->getHeader('Host') ?? $this->serverText('SERVER_NAME', 'localhost');
         $safeHost = \preg_replace('/[^a-zA-Z0-9.\-:\[\]]/', '', $host) ?: 'localhost';
         $qs = $this->getQueryString();
 
@@ -223,13 +235,12 @@ class Request
      */
     public function isSecure(): bool
     {
-        $server = $this->server ?? $_SERVER;
-        $https = \strtolower((string) ($server['HTTPS'] ?? ''));
+        $https = \strtolower($this->serverText('HTTPS'));
         if ($https === 'on' || $https === '1') {
             return true;
         }
 
-        if ((int) ($server['SERVER_PORT'] ?? 80) === 443) {
+        if ((int) $this->serverText('SERVER_PORT', '80') === 443) {
             return true;
         }
 
@@ -274,8 +285,7 @@ class Request
 
     public function isJson(): bool
     {
-        $server = $this->server ?? $_SERVER;
-        $contentType = (string) ($server['CONTENT_TYPE'] ?? $server['HTTP_CONTENT_TYPE'] ?? '');
+        $contentType = $this->serverText('CONTENT_TYPE', $this->serverText('HTTP_CONTENT_TYPE'));
         return \stripos($contentType, 'application/json') !== false
             || \stripos($contentType, '+json') !== false;
     }
@@ -329,7 +339,7 @@ class Request
      */
     public function isAtpiRequest(string $prefix = '/atpi'): bool
     {
-        if (isset(Atom::$app) && \method_exists(Atom::$app, 'isAtpiMode') && Atom::$app->isAtpiMode()) {
+        if (isset(Atom::$app) && Atom::$app->isAtpiMode()) {
             return true;
         }
 
@@ -454,7 +464,7 @@ class Request
         if (isset($server['PHP_AUTH_USER']) && \is_string($server['PHP_AUTH_USER'])) {
             return [
                 'username' => $server['PHP_AUTH_USER'],
-                'password' => (string) ($server['PHP_AUTH_PW'] ?? ''),
+                'password' => $this->serverText('PHP_AUTH_PW'),
             ];
         }
 
@@ -562,8 +572,7 @@ class Request
      */
     public function getQueryParams(): array
     {
-        $source = $this->query ?? $_GET;
-        return InputFilter::cleanArray($source, false, $this->rawFields);
+        return self::clean($this->query ?? $_GET, $this->rawFields);
     }
 
     /**
@@ -588,7 +597,7 @@ class Request
      */
     public function getFiles(): array
     {
-        return $this->files ?? $_FILES;
+        return $this->files ?? Settings::of($_FILES)->all();
     }
 
     public function getRawBody(): string
@@ -611,8 +620,7 @@ class Request
     {
         $rawFields = [...$this->rawFields, ...$rawFields];
         if ($this->isGet()) {
-            $source = $this->query ?? $_GET;
-            return InputFilter::cleanArray($source, false, $rawFields);
+            return self::clean($this->query ?? $_GET, $rawFields);
         }
 
         if ($this->isJson()) {
@@ -620,25 +628,24 @@ class Request
             if ($raw !== '') {
                 $decoded = \json_decode($raw, true);
                 if (\is_array($decoded)) {
-                    return InputFilter::cleanArray($decoded, false, $rawFields);
+                    return self::clean($decoded, $rawFields);
                 }
             }
         }
 
         if ($this->isPost()) {
-            $source = $this->post ?? $_POST;
-            return InputFilter::cleanArray($source, false, $rawFields);
+            return self::clean($this->post ?? $_POST, $rawFields);
         }
 
         if ($this->isPut() || $this->isPatch() || $this->isDelete()) {
             if ($this->post !== null && $this->post !== []) {
-                return InputFilter::cleanArray($this->post, false, $rawFields);
+                return self::clean($this->post, $rawFields);
             }
             $raw = $this->getRawBody();
             if ($raw !== '') {
                 $parsed = [];
                 \parse_str($raw, $parsed);
-                return InputFilter::cleanArray($parsed, false, $rawFields);
+                return self::clean($parsed, $rawFields);
             }
         }
 
@@ -746,7 +753,7 @@ class Request
             return $default;
         }
 
-        return match (\strtolower(\trim((string) $val))) {
+        return match (\is_scalar($val) ? \strtolower(\trim((string) $val)) : '') {
             '1', 'true', 'yes', 'on' => true,
             '0', 'false', 'no', 'off' => false,
             default => $default,
@@ -877,7 +884,7 @@ class Request
      */
     public function getServerParams(): array
     {
-        return $this->server ?? $_SERVER;
+        return $this->server ?? Settings::of($_SERVER)->all();
     }
 
     /**
@@ -887,7 +894,7 @@ class Request
      */
     public function getCookies(): array
     {
-        return $this->cookies ?? $_COOKIE;
+        return $this->cookies ?? Settings::of($_COOKIE)->all();
     }
 
     /**

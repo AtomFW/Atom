@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\PerformanceProfiler;
 
+use Atom\Config\Settings;
 use Throwable;
 
 /**
@@ -38,8 +39,9 @@ final readonly class ResourceSnapshot
         if (\function_exists('getrusage')) {
             $usage = \getrusage(0);
             if (\is_array($usage)) {
-                $cpuUserUs = ((int) ($usage['ru_utime.tv_sec'] ?? 0) * 1_000_000) + (int) ($usage['ru_utime.tv_usec'] ?? 0);
-                $cpuSysUs = ((int) ($usage['ru_stime.tv_sec'] ?? 0) * 1_000_000) + (int) ($usage['ru_stime.tv_usec'] ?? 0);
+                $times = Settings::of($usage);
+                $cpuUserUs = $times->int('ru_utime.tv_sec') * 1_000_000 + $times->int('ru_utime.tv_usec');
+                $cpuSysUs = $times->int('ru_stime.tv_sec') * 1_000_000 + $times->int('ru_stime.tv_usec');
             }
         }
 
@@ -134,11 +136,13 @@ final readonly class ResourceSnapshot
             ];
         }
 
+        $status = Settings::of($st);
+
         return [
-            'opcacheEnabled' => !empty($st['opcache_enabled']),
-            'jitEnabled' => !empty($st['jit']['enabled']),
-            'hitRatePercent' => \round((float) ($st['opcache_statistics']['opcache_hit_rate'] ?? 0.0), 2),
-            'usedMemoryBytes' => (int) ($st['memory_usage']['used_memory'] ?? 0),
+            'opcacheEnabled' => $status->bool('opcache_enabled'),
+            'jitEnabled' => $status->section('jit')->bool('enabled'),
+            'hitRatePercent' => \round($status->section('opcache_statistics')->float('opcache_hit_rate'), 2),
+            'usedMemoryBytes' => $status->section('memory_usage')->int('used_memory'),
         ];
     }
 

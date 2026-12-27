@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\LiveData;
 
+use Atom\Config\Settings;
 use Override;
 use Stringable;
 use Time\Duration;
@@ -152,7 +153,7 @@ final readonly class SseEvent implements Stringable
             data: isset($raw['data']) && \is_string($raw['data']) ? $raw['data'] : null,
             event: isset($raw['event']) && \is_string($raw['event']) ? $raw['event'] : null,
             id: isset($raw['id']) && \is_scalar($raw['id']) ? (string) $raw['id'] : null,
-            retryMs: isset($raw['retry_ms']) ? (int) $raw['retry_ms'] : null,
+            retryMs: isset($raw['retry_ms']) ? Settings::of($raw)->int('retry_ms') : null,
             comment: isset($raw['comment']) && \is_string($raw['comment']) ? $raw['comment'] : null,
         );
     }

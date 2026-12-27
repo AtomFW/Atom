@@ -15,6 +15,16 @@ use Throwable;
 
 /**
  * Constant-memory streaming file scanner (`fopen`/`fread` with `try/finally` handle safety and PHP 8.6 `clamp()`).
+ *
+ * @phpstan-type ScannerOptions array{
+ *   chunkSize?: int,
+ *   maxBytesPerFile?: int|null,
+ *   includeExtensions?: list<string>,
+ *   excludeExtensions?: list<string>,
+ *   excludePaths?: list<string>,
+ *   signatures?: array<int, string|array{regex?: string}>,
+ *   caseInsensitive?: bool,
+ * }
  */
 final class FileSafetyScanner
 {
@@ -46,15 +56,8 @@ final class FileSafetyScanner
     private int $maxSignatureLength = 1;
 
     /**
-     * @param array{
-     *   chunkSize?: int,
-     *   maxBytesPerFile?: int|null,
-     *   includeExtensions?: list<string>,
-     *   excludeExtensions?: list<string>,
-     *   excludePaths?: list<string>,
-     *   signatures?: array<int, string|array{regex?: string}>,
-     *   caseInsensitive?: bool,
-     * } $options
+     * @param ScannerOptions $options
+     * @throws InvalidArgumentException When a signature is neither a text nor a regular expression
      */
     public function __construct(array $options = [], ?LoggerInterface $logger = null)
     {
@@ -111,7 +114,10 @@ final class FileSafetyScanner
     {
         $max = 1;
         foreach ($this->signatures as $s) {
-            $len = (\is_array($s) && isset($s['regex'])) ? 256 : \strlen((string) $s);
+            if (\is_array($s) && !isset($s['regex'])) {
+                throw new InvalidArgumentException("A signature must be a text or an array with the key 'regex'.");
+            }
+            $len = \is_array($s) ? 256 : \strlen($s);
             if ($len > $max) {
                 $max = $len;
             }
@@ -266,7 +272,7 @@ final class FileSafetyScanner
                     }
                 }
 
-                $chunk = \fread($handle, $toRead);
+                $chunk = \fread($handle, \max(1, $toRead));
                 if ($chunk === false || $chunk === '') {
                     break;
                 }
@@ -305,8 +311,8 @@ final class FileSafetyScanner
         bool $truncated,
     ): void {
         foreach ($this->signatures as $sig) {
-            if (\is_array($sig) && isset($sig['regex'])) {
-                $pattern = (string) $sig['regex'];
+            if (\is_array($sig)) {
+                $pattern = $sig['regex'] ?? '';
                 if (!self::isValidRegex($pattern)) {
                     continue;
                 }
@@ -334,7 +340,7 @@ final class FileSafetyScanner
                     );
                 }
             } else {
-                $needle = (string) $sig;
+                $needle = $sig;
                 if ($needle === '') {
                     continue;
                 }

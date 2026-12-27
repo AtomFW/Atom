@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Images;
 
+use Atom\Config\Settings;
 use GdImage;
 use Imagick;
 use Psr\Log\LoggerInterface;
@@ -363,6 +364,7 @@ final class ImageTransformer
     public function applyFilter(string $filter, array $options = []): self
     {
         $filter = \strtolower($filter);
+        $settings = Settings::of($options);
         if ($this->isUsingImagick() && $this->imagick !== null) {
             switch ($filter) {
                 case 'grayscale':
@@ -370,19 +372,19 @@ final class ImageTransformer
                     $this->imagick->setImageColorspace(Imagick::COLORSPACE_GRAY);
                     break;
                 case 'sepia':
-                    $this->imagick->sepiaToneImage(isset($options['threshold']) ? (int) $options['threshold'] : 80);
+                    $this->imagick->sepiaToneImage($settings->int('threshold', 80));
                     break;
                 case 'brightness':
-                    $this->imagick->modulateImage(100 + (int) ($options['amount'] ?? 0), 100, 100);
+                    $this->imagick->modulateImage(100 + $settings->int('amount'), 100, 100);
                     break;
                 case 'contrast':
-                    $times = \clamp((int) ($options['amount'] ?? 10), 0, 100);
+                    $times = \clamp($settings->int('amount', 10), 0, 100);
                     for ($i = 0; $i < $times; $i++) {
                         $this->imagick->contrastImage(true);
                     }
                     break;
                 case 'blur':
-                    $this->imagick->blurImage((float) ($options['radius'] ?? 1), (float) ($options['sigma'] ?? 0.5));
+                    $this->imagick->blurImage($settings->float('radius', 1.0), $settings->float('sigma', 0.5));
                     break;
                 default:
                     $this->logger->warning("Unknown filter: {$filter}", ['method' => __METHOD__, 'path' => $this->path]);
@@ -402,10 +404,10 @@ final class ImageTransformer
                 \imagefilter($gd, \IMG_FILTER_COLORIZE, 90, 60, 30);
                 break;
             case 'brightness':
-                \imagefilter($gd, \IMG_FILTER_BRIGHTNESS, (int) ($options['amount'] ?? 0));
+                \imagefilter($gd, \IMG_FILTER_BRIGHTNESS, $settings->int('amount'));
                 break;
             case 'contrast':
-                \imagefilter($gd, \IMG_FILTER_CONTRAST, (int) ($options['amount'] ?? -10));
+                \imagefilter($gd, \IMG_FILTER_CONTRAST, $settings->int('amount', -10));
                 break;
             case 'blur':
                 \imagefilter($gd, \IMG_FILTER_GAUSSIAN_BLUR);
@@ -423,11 +425,12 @@ final class ImageTransformer
      */
     public function addText(string $text, array $options = []): self
     {
-        $font = isset($options['fontFile']) ? (string) $options['fontFile'] : null;
-        $size = \clamp((int) ($options['size'] ?? 16), 1, 1024);
-        $color = (string) ($options['color'] ?? '#ffffff');
-        $opacity = isset($options['opacity']) ? \clamp((float) $options['opacity'], 0.0, 1.0) : 1.0;
-        $angle = (float) ($options['angle'] ?? 0.0);
+        $settings = Settings::of($options);
+        $font = isset($options['fontFile']) ? $settings->string('fontFile') : null;
+        $size = \clamp($settings->int('size', 16), 1, 1024);
+        $color = $settings->string('color', '#ffffff');
+        $opacity = \clamp($settings->float('opacity', 1.0), 0.0, 1.0);
+        $angle = $settings->float('angle');
 
         if ($this->isUsingImagick() && $this->imagick !== null) {
             $draw = new \ImagickDraw();
@@ -448,8 +451,9 @@ final class ImageTransformer
 
         $gd = $this->requireGd();
         $bbox = ($font !== null && \is_file($font)) ? \imagettfbbox($size, $angle, $font, $text) : false;
-        $textW = \is_array($bbox) ? \abs($bbox[2] - $bbox[0]) : (int) (\strlen($text) * ($size / 2));
-        $textH = \is_array($bbox) ? \abs($bbox[7] - $bbox[1]) : $size;
+        $box = Settings::of($bbox);
+        $textW = $bbox !== false ? \abs($box->int('2') - $box->int('0')) : (int) (\strlen($text) * ($size / 2));
+        $textH = $bbox !== false ? \abs($box->int('7') - $box->int('1')) : $size;
         [$x, $y] = $this->textPositionFromOptions($textW, $textH, $options);
         $col = $this->hexColorAllocate($gd, $color, $opacity);
 
@@ -468,10 +472,11 @@ final class ImageTransformer
      */
     private function textPositionFromOptions(int $textW, int $textH, array $options): array
     {
-        $x = isset($options['x']) ? (int) $options['x'] : null;
-        $y = isset($options['y']) ? (int) $options['y'] : null;
-        $align = (string) ($options['align'] ?? 'left');
-        $valign = (string) ($options['valign'] ?? 'top');
+        $settings = Settings::of($options);
+        $x = isset($options['x']) ? $settings->int('x') : null;
+        $y = isset($options['y']) ? $settings->int('y') : null;
+        $align = $settings->string('align', 'left');
+        $valign = $settings->string('valign', 'top');
 
         $x ??= match ($align) {
             'center' => (int) (($this->width - $textW) / 2),
@@ -493,11 +498,12 @@ final class ImageTransformer
      */
     public function addWatermark(string $wmPathOrBlob, array $options = []): self
     {
-        $opacity = isset($options['opacity']) ? \clamp((float) $options['opacity'], 0.0, 1.0) : 0.5;
-        $scale = isset($options['scale']) ? \clamp((float) $options['scale'], 0.01, 10.0) : 0.2;
-        $position = (string) ($options['position'] ?? 'bottom-right');
-        $x = isset($options['x']) ? (int) $options['x'] : null;
-        $y = isset($options['y']) ? (int) $options['y'] : null;
+        $settings = Settings::of($options);
+        $opacity = \clamp($settings->float('opacity', 0.5), 0.0, 1.0);
+        $scale = \clamp($settings->float('scale', 0.2), 0.01, 10.0);
+        $position = $settings->string('position', 'bottom-right');
+        $x = isset($options['x']) ? $settings->int('x') : null;
+        $y = isset($options['y']) ? $settings->int('y') : null;
 
         $wm = new self($this->logger, $this->limit);
         try {
@@ -769,23 +775,19 @@ final class ImageTransformer
     }
 
     /**
-     * @return array{0: int, 1: int, 2: int}
+     * @return array{int<0, 255>, int<0, 255>, int<0, 255>}
      */
     private function parseHexRgb(string $hex): array
     {
         $hex = \ltrim($hex, '#');
         if (\strlen($hex) === 3) {
-            return [
-                (int) \hexdec(\str_repeat($hex[0], 2)),
-                (int) \hexdec(\str_repeat($hex[1], 2)),
-                (int) \hexdec(\str_repeat($hex[2], 2)),
-            ];
+            $hex = $hex[0] . $hex[0] . $hex[1] . $hex[1] . $hex[2] . $hex[2];
         }
 
         return [
-            (int) \hexdec(\substr($hex, 0, 2)),
-            (int) \hexdec(\substr($hex, 2, 2)),
-            (int) \hexdec(\substr($hex, 4, 2)),
+            \clamp((int) \hexdec(\substr($hex, 0, 2)), 0, 255),
+            \clamp((int) \hexdec(\substr($hex, 2, 2)), 0, 255),
+            \clamp((int) \hexdec(\substr($hex, 4, 2)), 0, 255),
         ];
     }
 

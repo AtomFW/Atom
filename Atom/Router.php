@@ -24,10 +24,11 @@ use Time\Duration;
 
 /**
  * @phpstan-type RouteOptions array{atpi?: bool, format?: ResponseFormat|string|null, permission?: string|list<string>, confirmPassword?: bool, public?: bool}
+ * @phpstan-type RouteHandler callable|array{0: class-string<Controller>|Controller, 1: string}|string
  */
 class Router
 {
-    /** @var array<string, array<string, callable|array{0: class-string<Controller>|Controller, 1: string}|string>> */
+    /** @var array<string, array<string, RouteHandler>> */
     private array $routeMap = [];
 
     /** @var array<string, array<string, array{atpi: bool, format: ?ResponseFormat}>> */
@@ -53,6 +54,7 @@ class Router
     }
 
     /**
+     * @param RouteHandler $callback
      * @param RouteOptions|bool $options
      */
     public function get(
@@ -66,6 +68,7 @@ class Router
     }
 
     /**
+     * @param RouteHandler $callback
      * @param RouteOptions|bool $options
      */
     public function post(
@@ -79,6 +82,7 @@ class Router
     }
 
     /**
+     * @param RouteHandler $callback
      * @param RouteOptions|bool $options
      */
     public function put(
@@ -92,6 +96,7 @@ class Router
     }
 
     /**
+     * @param RouteHandler $callback
      * @param RouteOptions|bool $options
      */
     public function patch(
@@ -105,6 +110,7 @@ class Router
     }
 
     /**
+     * @param RouteHandler $callback
      * @param RouteOptions|bool $options
      */
     public function delete(
@@ -118,6 +124,7 @@ class Router
     }
 
     /**
+     * @param RouteHandler $callback
      * @param RouteOptions|bool $options
      */
     public function options(
@@ -131,6 +138,7 @@ class Router
     }
 
     /**
+     * @param RouteHandler $callback
      * @param RouteOptions|bool $options
      */
     public function head(
@@ -144,6 +152,7 @@ class Router
     }
 
     /**
+     * @param RouteHandler $callback
      * @param RouteOptions|bool $options
      */
     public function any(
@@ -272,6 +281,9 @@ class Router
         return null;
     }
 
+    /**
+     * @return RouteHandler|false
+     */
     public function getCallback(?Request $request = null): callable|array|string|false
     {
         return $this->findRoute($request ?? $this->request)['callback'] ?? false;
@@ -333,7 +345,7 @@ class Router
         if (!\is_array($handler)) {
             return RouteAccess::ofHandler($handler);
         }
-        $action = (\is_object($handler[0]) ? $handler[0]::class : $handler[0]) . '::' . $handler[1];
+        $action = self::actionName($handler);
 
         return $this->actionAccess[$action] ??= RouteAccess::ofHandler($handler);
     }
@@ -362,10 +374,26 @@ class Router
         return $routes;
     }
 
+    /**
+     * @param array<array-key, mixed> $handler Controller and the name of its method
+     */
+    private static function actionName(array $handler): string
+    {
+        $controller = $handler[0] ?? null;
+        $method = $handler[1] ?? null;
+        if (\is_object($controller)) {
+            $controller = $controller::class;
+        }
+
+        return \is_string($controller) && \is_string($method)
+            ? "{$controller}::{$method}"
+            : throw new LogicException('A route needs a controller and the name of its method, for example [HomeController::class, "index"].');
+    }
+
     private static function describe(mixed $handler): string
     {
         if (\is_array($handler)) {
-            return (\is_object($handler[0]) ? $handler[0]::class : $handler[0]) . '::' . $handler[1] . '()';
+            return self::actionName($handler) . '()';
         }
         if ($handler instanceof Closure) {
             $function = new ReflectionFunction($handler);
@@ -620,7 +648,7 @@ class Router
      */
     public function renderView(string $view, array $params = []): string
     {
-        return Atom::$app->view->renderView($view, $params);
+        return self::view()->renderView($view, $params);
     }
 
     /**
@@ -628,10 +656,16 @@ class Router
      */
     public function renderViewOnly(string $view, array $params = []): string
     {
-        return Atom::$app->view->renderViewOnly($view, $params);
+        return self::view()->renderViewOnly($view, $params);
+    }
+
+    private static function view(): View
+    {
+        return Atom::$app->view ?? throw new LogicException('The application has no views.');
     }
 
     /**
+     * @param RouteHandler $callback
      * @param RouteOptions|bool $options
      */
     private function registerRoute(
@@ -672,9 +706,8 @@ class Router
         }
 
         $cleanUrl = '/' . \trim($url, '/');
-        $combined = $this->currentGroupPrefix . ($cleanUrl === '/' ? '' : $cleanUrl);
 
-        return $combined === '' ? '/' : $combined;
+        return $this->currentGroupPrefix . ($cleanUrl === '/' ? '' : $cleanUrl);
     }
 
     /**

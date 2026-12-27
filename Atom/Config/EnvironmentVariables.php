@@ -43,7 +43,7 @@ class EnvironmentVariables extends LoadEnvironmentVariables
      */
     public static function needsDatabaseServer(callable $read): bool
     {
-        return \strtolower(\trim((string) $read('DB_DRIVER'))) !== 'sqlite'
+        return \strtolower(\trim(Settings::text($read('DB_DRIVER')))) !== 'sqlite'
             && !\array_any(
                 self::DATABASE_OPTIONAL_FLAGS,
                 static fn(string $flag): bool => static::normalizeEnvValue($read($flag)) === true,

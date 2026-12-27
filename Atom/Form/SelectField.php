@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Form;
 
+use Atom\Config\Settings;
 use Atom\Filter\InputFilter;
 use Atom\Model;
 use Override;
@@ -53,7 +54,7 @@ class SelectField extends BaseField
 
         foreach ($options as $key => $value) {
             $label = \is_array($value) ? ($value[0] ?? '') : $value;
-            $rawAttr = \is_array($value) && isset($value[1]) ? (string) $value[1] : '';
+            $rawAttr = \is_array($value) && isset($value[1]) ? Settings::text($value[1]) : '';
             $safeAttr = \preg_replace('/[^a-zA-Z0-9\-_="\' ]/', '', $rawAttr) ?? '';
 
             $html .= \sprintf(

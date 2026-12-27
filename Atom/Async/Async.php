@@ -8,6 +8,7 @@ use Atom\Atom;
 use Atom\Async\Exception\AggregateAsyncException;
 use Atom\Async\Exception\AsyncException;
 use Atom\Async\Exception\AsyncTimeoutException;
+use Atom\Config\Settings;
 use Closure;
 use Fiber;
 use Generator;
@@ -32,6 +33,7 @@ final class Async
     private bool $enableSwooleCliRun;
     private int $defaultConcurrency;
     private int $defaultChannelCapacity;
+    /** @var int<1, max> */
     private int $streamChunkBytes;
     private int $maxNamedLocks;
 
@@ -61,7 +63,7 @@ final class Async
             : (AsyncDriver::tryFrom(\strtolower(\trim($driver))) ?? AsyncDriver::Auto);
         $this->defaultConcurrency = \clamp($defaultConcurrency, 1, 10_000);
         $this->defaultChannelCapacity = \clamp($defaultChannelCapacity, 1, 100_000);
-        $this->streamChunkBytes = \clamp($streamChunkBytes, 1024, 16_777_216);
+        $this->streamChunkBytes = \max(1024, \min($streamChunkBytes, 16_777_216));
         $this->maxNamedLocks = \clamp($maxNamedLocks, 16, 65_536);
         $this->enableSwooleCliRun = $enableSwooleCliRun;
         $this->scheduler = new FiberScheduler($pollTickMs, $maxActiveFibers);
@@ -85,20 +87,20 @@ final class Async
      */
     public static function fromConfig(array $config = []): self
     {
-        $driverBlock = \is_array($config['driver'] ?? null) ? $config['driver'] : [];
-        $limits = \is_array($config['limits'] ?? null) ? $config['limits'] : [];
-        $driverStr = (string) ($driverBlock['driver'] ?? $config['default'] ?? 'auto');
+        $settings = Settings::of($config);
+        $driver = $settings->section('driver');
+        $limits = $settings->section('limits');
 
         return new self(
-            driver: $driverStr,
-            defaultConcurrency: (int) ($limits['defaultConcurrency'] ?? 32),
-            pollTickMs: (int) ($driverBlock['pollTickMs'] ?? 5),
-            maxActiveFibers: (int) ($driverBlock['maxActiveFibers'] ?? 2048),
-            defaultChannelCapacity: (int) ($limits['defaultChannelCapacity'] ?? 64),
-            streamChunkBytes: (int) ($limits['streamChunkBytes'] ?? 65536),
-            maxNamedLocks: (int) ($limits['maxNamedLocks'] ?? 512),
-            enableSwooleCliRun: (bool) ($driverBlock['enableSwooleCliRun'] ?? true),
-            enabled: (bool) ($config['on'] ?? true),
+            driver: $driver->string('driver', $settings->string('default', 'auto')),
+            defaultConcurrency: $limits->int('defaultConcurrency', 32),
+            pollTickMs: $driver->int('pollTickMs', 5),
+            maxActiveFibers: $driver->int('maxActiveFibers', 2048),
+            defaultChannelCapacity: $limits->int('defaultChannelCapacity', 64),
+            streamChunkBytes: $limits->int('streamChunkBytes', 65536),
+            maxNamedLocks: $limits->int('maxNamedLocks', 512),
+            enableSwooleCliRun: $driver->bool('enableSwooleCliRun', true),
+            enabled: $settings->bool('on', true),
         );
     }
 
@@ -129,7 +131,9 @@ final class Async
             return false;
         }
 
-        return (int) $cls::getCid() > 0;
+        $id = $cls::getCid();
+
+        return \is_int($id) && $id > 0;
     }
 
     /**
@@ -139,7 +143,8 @@ final class Async
      */
     public static function currentSwooleContext(): ?\ArrayAccess
     {
-        $context = self::isInSwooleCoroutine() ? self::resolveSwooleCoroutineClass()::getContext() : null;
+        $coroutine = self::isInSwooleCoroutine() ? self::resolveSwooleCoroutineClass() : null;
+        $context = $coroutine !== null ? $coroutine::getContext() : null;
 
         return $context instanceof \ArrayAccess ? $context : null;
     }
@@ -427,7 +432,6 @@ final class Async
             $dur = $this->normalizeOptionalDuration($timeout);
             $limiter = $concurrency > 0 ? $this->semaphore($concurrency) : null;
 
-            /** @var array<int|string, Future<mixed>> $futures */
             $futures = [];
 
             foreach ($tasks as $key => $task) {
@@ -721,13 +725,29 @@ final class Async
         if (self::isInSwooleCoroutine()) {
             $coroCls = self::resolveSwooleCoroutineClass();
             if ($coroCls !== null && \method_exists($coroCls, 'sleep')) {
-                $sec = $dur->seconds + ($dur->nanoseconds / 1_000_000_000);
-                $coroCls::sleep(\max(0.001, $sec));
+                self::pauseCoroutine($coroCls, $dur->seconds + ($dur->nanoseconds / 1_000_000_000));
                 return;
             }
         }
 
         $this->scheduler->sleep($dur);
+    }
+
+    /**
+     * Pauses the current coroutine for at least one millisecond. `sleep()` of OpenSwoole takes only whole seconds, and Swoole
+     * has no `usleep()`.
+     *
+     * @param string $coroutine Name of the class given by `resolveSwooleCoroutineClass()`
+     */
+    public static function pauseCoroutine(string $coroutine, float $seconds): void
+    {
+        $seconds = \max(0.001, $seconds);
+        if (\method_exists($coroutine, 'usleep')) {
+            $coroutine::usleep((int) \round($seconds * 1_000_000));
+            return;
+        }
+
+        $coroutine::sleep($seconds);
     }
 
     /**
@@ -738,7 +758,7 @@ final class Async
         if (self::isInSwooleCoroutine()) {
             $coroCls = self::resolveSwooleCoroutineClass();
             if ($coroCls !== null && \method_exists($coroCls, 'sleep')) {
-                $coroCls::sleep(0.001);
+                self::pauseCoroutine($coroCls, 0.001);
                 return;
             }
         }
@@ -876,7 +896,7 @@ final class Async
             $coroCls = self::resolveSwooleCoroutineClass();
             if ($coroCls !== null && \method_exists($coroCls, 'getContext')) {
                 $ctx = $coroCls::getContext();
-                if ($ctx instanceof \ArrayAccess || \is_object($ctx)) {
+                if ($ctx instanceof \ArrayAccess) {
                     $ctx[$key] = $value;
                     return $this;
                 }
@@ -947,7 +967,7 @@ final class Async
             throw new InvalidArgumentException('Expected a valid stream resource in readStreamAsync().');
         }
 
-        $chunkLen = $maxBytes > 0 ? \clamp($maxBytes, 1, 16_777_216) : $this->streamChunkBytes;
+        $chunkLen = $maxBytes > 0 ? \min($maxBytes, 16_777_216) : $this->streamChunkBytes;
         if (!self::isInSwooleCoroutine()) {
             \stream_set_blocking($stream, false);
             $chunk = \fread($stream, $chunkLen);
@@ -1052,7 +1072,7 @@ final class Async
      */
     public function streamFileChunks(string $filePath, int $chunkBytes = 0): Generator
     {
-        $size = $chunkBytes > 0 ? \clamp($chunkBytes, 1024, 16_777_216) : $this->streamChunkBytes;
+        $size = $chunkBytes > 0 ? \max(1024, \min($chunkBytes, 16_777_216)) : $this->streamChunkBytes;
         $handle = \fopen($filePath, 'rb');
         if (!\is_resource($handle)) {
             throw new AsyncException("Unable to open file for async streaming: {$filePath}");
@@ -1176,13 +1196,12 @@ final class Async
         $swooleRunFn = \implode('\\', ['Swoole', 'Coroutine', 'run']);
         $openSwooleCoreRunFn = \implode('\\', ['OpenSwoole', 'Core', 'Coroutine', 'run']);
         $openSwooleCoro = self::resolveSwooleCoroutineClass();
+        $runFn = self::firstCallable($openSwooleCoreRunFn, $swooleRunFn);
 
         if ($openSwooleCoro !== null && \method_exists($openSwooleCoro, 'run')) {
             $openSwooleCoro::run($runner);
-        } elseif (\function_exists($openSwooleCoreRunFn)) {
-            $openSwooleCoreRunFn($runner);
-        } elseif (\function_exists($swooleRunFn)) {
-            $swooleRunFn($runner);
+        } elseif ($runFn !== null) {
+            $runFn($runner);
         } else {
             $rootFuture = $this->scheduler->spawn(fn(): mixed => $entrypoint($this));
             return $this->scheduler->awaitFuture($rootFuture);
@@ -1219,8 +1238,7 @@ final class Async
                     return null;
                 }
                 $this->beforeWaiting?->__invoke();
-                $sec = $timeout !== null ? ($timeout->seconds + ($timeout->nanoseconds / 1_000_000_000)) : -1.0;
-                $signal = $doneChannel->pop($sec);
+                $signal = self::waitForSignal($doneChannel, $timeout);
                 if ($signal === false && $timeout !== null && $future->isPending()) {
                     $ms = \round(($timeout->seconds * 1000) + ($timeout->nanoseconds / 1_000_000), 2);
                     $future->reject(new AsyncTimeoutException("Swoole coroutine timed out after {$ms} ms."));
@@ -1262,8 +1280,7 @@ final class Async
                             return null;
                         }
                         $this->beforeWaiting?->__invoke();
-                        $sec = $timeout !== null ? ($timeout->seconds + ($timeout->nanoseconds / 1_000_000_000)) : -1.0;
-                        $ok = $signalChan->pop($sec);
+                        $ok = self::waitForSignal($signalChan, $timeout);
                         if ($ok === false && $timeout !== null && $f->isPending()) {
                             $f->reject(new AsyncTimeoutException('Async operation timed out.'));
                         }
@@ -1280,6 +1297,31 @@ final class Async
         }
 
         return $this->scheduler->createAwaitableFuture();
+    }
+
+    /**
+     * @param object $channel Channel of the extension that serves coroutines
+     * @return mixed False when the time is over
+     */
+    private static function waitForSignal(object $channel, ?Duration $timeout): mixed
+    {
+        $pop = [$channel, 'pop'];
+        if (!\is_callable($pop)) {
+            throw new AsyncException('The channel of the installed extension cannot wait for a signal.');
+        }
+
+        return $pop($timeout !== null ? $timeout->seconds + $timeout->nanoseconds / 1_000_000_000 : -1.0);
+    }
+
+    private static function firstCallable(string ...$names): ?callable
+    {
+        foreach ($names as $name) {
+            if (\is_callable($name)) {
+                return $name;
+            }
+        }
+
+        return null;
     }
 
     public static function resolveSwooleCoroutineClass(): ?string

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Atom\Modules\TrafficInspector;
 
+use Atom\Config\Settings;
+
 /**
  * Self-contained visual HTML renderer for `TrafficInspector`, displaying:
  * 1. SKĄD I PO CO: Client IP, Proxy chain, Referer/Origin, User-Agent, User/Session, and inferred Request Purpose
@@ -21,29 +23,32 @@ final readonly class TrafficInspectorRenderer
         $in = $trace->inbound;
         $route = $trace->routeAndFiles;
         $out = $trace->outbound;
+        $inbound = Settings::of($in);
+        $routing = Settings::of($route);
+        $outbound = Settings::of($out);
 
-        $method = $this->esc(\strtoupper((string) ($in['method'] ?? 'GET')));
-        $url = $this->esc((string) ($in['url'] ?? '/'));
-        $status = (int) ($out['statusCode'] ?? 200);
-        $statusPhrase = $this->esc((string) ($out['statusPhrase'] ?? 'OK'));
+        $method = $this->esc(\strtoupper($inbound->string('method', 'GET')));
+        $url = $this->esc($inbound->string('url', '/'));
+        $status = $outbound->int('statusCode', 200);
+        $statusPhrase = $this->esc($outbound->string('statusPhrase', 'OK'));
         $statusColorClass = $status >= 500 ? 'st-5xx' : ($status >= 400 ? 'st-4xx' : ($status >= 300 ? 'st-3xx' : 'st-2xx'));
 
-        $clientIp = $this->esc((string) ($in['clientIp'] ?? '127.0.0.1'));
-        $clientType = $this->esc((string) ($in['clientType'] ?? 'Browser'));
-        $intentCode = $this->esc((string) ($in['intentCode'] ?? 'http_request'));
-        $intentDesc = $this->esc((string) ($in['intentDescription'] ?? ''));
-        $referer = $this->esc((string) ($in['referer'] ?? '(direct / brak Referer)'));
-        $origin = $this->esc((string) ($in['origin'] ?? '(same-origin / brak Origin)'));
-        $userAgent = $this->esc((string) ($in['userAgent'] ?? '(brak User-Agent)'));
-        $authActor = $this->esc((string) ($in['actor'] ?? 'Guest'));
+        $clientIp = $this->esc($inbound->string('clientIp', '127.0.0.1'));
+        $clientType = $this->esc($inbound->string('clientType', 'Browser'));
+        $intentCode = $this->esc($inbound->string('intentCode', 'http_request'));
+        $intentDesc = $this->esc($inbound->string('intentDescription'));
+        $referer = $this->esc($inbound->string('referer', '(direct / brak Referer)'));
+        $origin = $this->esc($inbound->string('origin', '(same-origin / brak Origin)'));
+        $userAgent = $this->esc($inbound->string('userAgent', '(brak User-Agent)'));
+        $authActor = $this->esc($inbound->string('actor', 'Guest'));
 
-        $matchedHandler = $this->esc((string) ($route['handlerSummary'] ?? 'Unmatched'));
-        $matchedPattern = $this->esc((string) ($route['matchedPattern'] ?? '(none)'));
+        $matchedHandler = $this->esc($routing->string('handlerSummary', 'Unmatched'));
+        $matchedPattern = $this->esc($routing->string('matchedPattern', '(none)'));
 
-        $whyText = $this->esc((string) ($out['whyExplanation'] ?? ''));
-        $originWhere = $this->esc((string) ($out['originSummary'] ?? 'Unknown'));
-        $contentType = $this->esc((string) ($out['contentType'] ?? 'text/html'));
-        $bodyBytes = (int) ($out['bodySizeBytes'] ?? 0);
+        $whyText = $this->esc($outbound->string('whyExplanation'));
+        $originWhere = $this->esc($outbound->string('originSummary', 'Unknown'));
+        $contentType = $this->esc($outbound->string('contentType', 'text/html'));
+        $bodyBytes = $outbound->int('bodySizeBytes');
         $durMs = \number_format($trace->durationMs, 2);
 
         $traversedHtml = '';
@@ -52,9 +57,10 @@ final readonly class TrafficInspectorRenderer
             if (!\is_array($item)) {
                 continue;
             }
-            $fRole = $this->esc((string) ($item['role'] ?? 'code'));
-            $fPath = $this->esc((string) ($item['file'] ?? ''));
-            $fLine = isset($item['line']) ? ':' . (int) $item['line'] : '';
+            $step = Settings::of($item);
+            $fRole = $this->esc($step->string('role', 'code'));
+            $fPath = $this->esc($step->string('file'));
+            $fLine = isset($item['line']) ? ':' . $step->int('line') : '';
 
             $traversedHtml .= \sprintf(
                 '<li class="trail-item"><span class="step-num">%d</span><span class="role-badge role-%s">%s</span><code class="mono">%s%s</code></li>',
@@ -72,11 +78,12 @@ final readonly class TrafficInspectorRenderer
             if (!\is_array($st)) {
                 continue;
             }
-            $sName = $this->esc((string) ($st['name'] ?? ''));
-            $sCat = $this->esc((string) ($st['category'] ?? 'core'));
-            $sDur = \number_format((float) ($st['durationMs'] ?? 0.0), 3);
-            $sLoc = ($st['file'] ?? null) !== null ? $this->esc((string) $st['file']) . ':' . (int) ($st['line'] ?? 1) : 'internal';
-            $sErr = ($st['error'] ?? null) !== null ? '<span class="err-tag">' . $this->esc((string) $st['error']) . '</span>' : '';
+            $stage = Settings::of($st);
+            $sName = $this->esc($stage->string('name'));
+            $sCat = $this->esc($stage->string('category', 'core'));
+            $sDur = \number_format($stage->float('durationMs'), 3);
+            $sLoc = ($st['file'] ?? null) !== null ? $this->esc($stage->string('file')) . ':' . $stage->int('line', 1) : 'internal';
+            $sErr = ($st['error'] ?? null) !== null ? '<span class="err-tag">' . $this->esc($stage->string('error')) . '</span>' : '';
 
             $stagesHtml .= \sprintf(
                 '<div class="stage-row"><span class="role-badge role-%s">%s</span><strong class="mono">%s</strong>%s<span class="muted mono" style="margin-left:auto">%s (%s ms)</span></div>',
@@ -95,10 +102,11 @@ final readonly class TrafficInspectorRenderer
             if (!\is_array($inc)) {
                 continue;
             }
+            $included = Settings::of($inc);
             $includedHtml .= \sprintf(
                 '<div class="inc-row"><span class="role-badge">%s</span><code class="mono">%s</code></div>',
-                $this->esc((string) ($inc['group'] ?? 'PHP')),
-                $this->esc((string) ($inc['file'] ?? '')),
+                $this->esc($included->string('group', 'PHP')),
+                $this->esc($included->string('file')),
             );
         }
         if ($includedHtml === '') {
@@ -108,9 +116,10 @@ final readonly class TrafficInspectorRenderer
         $historyHtml = '';
         foreach ($recentTraces as $recent) {
             $active = $recent->traceId === $trace->traceId ? ' active' : '';
-            $rMethod = $this->esc(\strtoupper((string) ($recent->inbound['method'] ?? 'GET')));
-            $rUrl = $this->esc((string) ($recent->inbound['url'] ?? '/'));
-            $rCode = (int) ($recent->outbound['statusCode'] ?? 200);
+            $recentIn = Settings::of($recent->inbound);
+            $rMethod = $this->esc(\strtoupper($recentIn->string('method', 'GET')));
+            $rUrl = $this->esc($recentIn->string('url', '/'));
+            $rCode = Settings::of($recent->outbound)->int('statusCode', 200);
             $historyHtml .= \sprintf(
                 '<a class="hist-pill%s" href="?trace=%s"><span class="mono">%s %s</span> <strong>%d</strong> (%0.1f ms)</a>',
                 $active,
@@ -130,10 +139,10 @@ final readonly class TrafficInspectorRenderer
             'cookies' => $in['cookies'] ?? [],
             'uploadedFiles' => $in['uploadedFiles'] ?? [],
         ]);
-        $inRawPreview = $this->esc((string) ($in['rawBodyPreview'] ?? ''));
+        $inRawPreview = $this->esc($inbound->string('rawBodyPreview'));
         $outHeadersJson = $this->prettyJson($out['headers'] ?? []);
         $outStatusTimelineJson = $this->prettyJson($out['statusTimeline'] ?? []);
-        $outBodyPreview = $this->esc((string) ($out['bodyPreview'] ?? ''));
+        $outBodyPreview = $this->esc($outbound->string('bodyPreview'));
         $fullTraceJson = $this->prettyJson($trace->toArray());
 
         return <<<HTML

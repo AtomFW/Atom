@@ -24,6 +24,7 @@ use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use ReflectionClass;
+use Tests\Atom\Kernel\CompleteApplication;
 
 final class DemoBlockingMiddleware extends BaseMiddleware
 {
@@ -127,7 +128,7 @@ final class TrafficInspectorTest extends TestCase
         $app->attachProbe($profiler);
 
         Atom::$ROOT_DIR = $this->tempDir . \DIRECTORY_SEPARATOR;
-        Atom::$app = $app;
+        Atom::$app = CompleteApplication::of($app);
 
         $req1 = Request::create(
             query: ['utm_source' => 'newsletter'],
@@ -235,5 +236,15 @@ final class TrafficInspectorTest extends TestCase
 
         self::assertSame(['TrafficInspector:ti0001_create_traffic_traces'], $runner->migrateUp('TrafficInspector'));
         self::assertSame(['TrafficInspector:ti0001_create_traffic_traces'], $runner->migrateDown('TrafficInspector', 1));
+    }
+
+    public function testKeysToHideMayBeWrittenAsText(): void
+    {
+        $inspector = new TrafficInspector(['on' => true, 'capture' => ['redactKeys' => 'Pin, token']]);
+        $hidden = new \ReflectionMethod($inspector, 'redactMap')->invoke($inspector, ['pin' => '1234', 'user_token' => 'abc', 'name' => 'Ola']);
+
+        self::assertSame('Ola', $hidden['name']);
+        self::assertStringNotContainsString('1234', (string) \json_encode($hidden));
+        self::assertStringNotContainsString('abc', (string) \json_encode($hidden));
     }
 }

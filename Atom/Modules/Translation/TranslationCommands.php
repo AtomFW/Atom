@@ -270,7 +270,10 @@ final readonly class TranslationCommands
             throw new InvalidArgumentException('The application does not use changed texts. Set TRANSLATION_DATABASE=true first.');
         }
         $forms = \str_starts_with($text, '{"') ? \json_decode($text, true, 3) : null;
-        $translator->change($locale, $key, \is_array($forms) ? $forms : $text);
+        $changed = \is_array($forms)
+            ? TranslationText::forms($forms) ?? throw new InvalidArgumentException('Every form for numbers must be a text.')
+            : $text;
+        $translator->change($locale, $key, $changed);
         $terminal->success('Changed. Other processes will see it after the time set in cacheSeconds.');
 
         return 0;

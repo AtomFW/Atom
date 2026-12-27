@@ -17,6 +17,7 @@ use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use ReflectionClass;
+use Tests\Atom\Kernel\CompleteApplication;
 
 final class PerformanceProfilerTest extends TestCase
 {
@@ -116,7 +117,7 @@ final class PerformanceProfilerTest extends TestCase
         $app->request = Request::create(server: ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/checkout']);
         $app->response = new Response();
         $app->router = new Router($app->request, $app->response);
-        Atom::$app = $app;
+        Atom::$app = CompleteApplication::of($app);
 
         $app->router->get('/checkout', function () use ($profiler): string {
             // Simulate N+1 database queries (4 identical queries)

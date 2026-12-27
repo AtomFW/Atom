@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\WebPush;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\Modules\Contract\Module;
 
 /**
@@ -17,14 +18,13 @@ final class WebPush extends Module
      */
     public function sender(): WebPushAdapter
     {
-        $app = Atom::$app->config->get('app');
-        $config = \is_array($app['webPush'] ?? null) ? $app['webPush'] : [];
+        $settings = Settings::of(Atom::$app->config->get('app'))->section('webPush');
 
         return new WebPushAdapter([
             'VAPID' => [
-                'subject' => (string) ($config['mail'] ?? ''),
-                'publicKey' => (string) ($config['publicKey'] ?? ''),
-                'privateKey' => (string) ($config['privateKey'] ?? ''),
+                'subject' => $settings->string('mail'),
+                'publicKey' => $settings->string('publicKey'),
+                'privateKey' => $settings->string('privateKey'),
             ],
         ]);
     }

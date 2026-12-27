@@ -130,7 +130,9 @@ final class EnvCatalog
                     : $file->getExtension() === 'php',
             );
             foreach (new RecursiveIteratorIterator($tree) as $file) {
-                $found[] = \str_replace('\\', '/', \substr($file->getPathname(), \strlen($root) + 1));
+                if ($file instanceof SplFileInfo) {
+                    $found[] = \str_replace('\\', '/', \substr($file->getPathname(), \strlen($root) + 1));
+                }
             }
             \sort($found, \SORT_STRING);
 

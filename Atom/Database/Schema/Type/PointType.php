@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\DataBase\Schema\Type;
 
+use Atom\DataBase\Row;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
@@ -75,7 +76,7 @@ final class PointType extends Type
             return null;
         }
 
-        return self::coordinates((string) $value) ?? throw InvalidType::new($value, self::class, ['POINT(x y)', '(x,y)']);
+        return self::coordinates(Row::toString($value)) ?? throw InvalidType::new($value, self::class, ['POINT(x y)', '(x,y)']);
     }
 
     /**

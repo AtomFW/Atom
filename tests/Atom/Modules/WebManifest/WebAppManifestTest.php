@@ -341,4 +341,17 @@ class WebAppManifestTest extends TestCase
         $this->assertIsString($jsonString);
         $this->assertStringContainsString('Test App', $jsonString);
     }
+
+    public function testWrongIconsAreReportedAndDoNotBreakTheManifest(): void
+    {
+        $manifest = new WebAppManifest(['name' => 'A', 'icons' => ['x.png', ['src' => 'y.png']]]);
+        $manifest->addIcon('y.png', '1x1');
+
+        self::assertSame(["Icon at index 0 must contain 'src'."], $manifest->validate());
+        self::assertSame([['src' => 'y.png', 'sizes' => '1x1']], $manifest->getIcons());
+
+        $empty = new WebAppManifest(['name' => 'A', 'icons' => null, 'categories' => null]);
+        self::assertSame([], $empty->validate());
+        self::assertSame(['news'], $empty->addCategory('news')->getCategories());
+    }
 }

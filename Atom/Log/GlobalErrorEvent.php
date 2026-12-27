@@ -79,7 +79,7 @@ final readonly class GlobalErrorEvent
             $fLine = (int) ($frame['line'] ?? 0);
             $fClass = (string) ($frame['class'] ?? '');
             $fType = (string) ($frame['type'] ?? '');
-            $fFunc = (string) ($frame['function'] ?? '{main}');
+            $fFunc = $frame['function'];
             $frames[] = \sprintf('%s:%d %s%s%s()', $fFile, $fLine, $fClass, $fType, $fFunc);
         }
 
@@ -95,7 +95,7 @@ final readonly class GlobalErrorEvent
         }
 
         $rawCode = $throwable->getCode();
-        $normalizedCode = \is_int($rawCode) || \is_string($rawCode) ? $rawCode : (string) $rawCode;
+        $normalizedCode = \is_int($rawCode) ? $rawCode : (string) $rawCode;
 
         return new self(
             kind: self::KIND_EXCEPTION,
@@ -141,7 +141,7 @@ final readonly class GlobalErrorEvent
                 $fLine = (int) ($frame['line'] ?? 0);
                 $fClass = (string) ($frame['class'] ?? '');
                 $fType = (string) ($frame['type'] ?? '');
-                $fFunc = (string) ($frame['function'] ?? '{main}');
+                $fFunc = $frame['function'];
                 $frames[] = \sprintf('%s:%d %s%s%s()', $fFile, $fLine, $fClass, $fType, $fFunc);
             }
         }

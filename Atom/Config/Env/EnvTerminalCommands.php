@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Config\Env;
 
+use Atom\Config\Settings;
 use Atom\Terminal\Terminal;
 use Closure;
 use InvalidArgumentException;
@@ -44,28 +45,31 @@ final readonly class EnvTerminalCommands
     {
         [$names, $json] = self::split($args);
         $env = ($this->env)();
-        $report = isset($names[0]) ? $env->inspect($names[0]) : $env->validate();
+        if (isset($names[0])) {
+            $variable = $env->inspect($names[0]);
+            $exitCode = $variable['valid'] ? 0 : 1;
+            if ($json) {
+                return self::printJson($terminal, $variable, $exitCode);
+            }
+            $this->printVariable($terminal, Settings::of($variable));
+
+            return $exitCode;
+        }
+
+        $report = $env->validate();
         $exitCode = $report['valid'] ? 0 : 1;
         if ($json) {
             return self::printJson($terminal, $report, $exitCode);
         }
 
-        if (isset($names[0])) {
-            $this->printVariable($terminal, $report);
-
-            return $exitCode;
-        }
-
         if ($report['issues'] !== []) {
-            $terminal->table(['Level', 'Line', 'Variable', 'Message'], \array_map(
-                static fn(array $issue): array => [
-                    (string) $issue['severity'],
-                    (string) ($issue['line'] ?? '-'),
-                    $issue['key'] !== '' ? (string) $issue['key'] : '-',
-                    (string) $issue['message'],
-                ],
-                $report['issues'],
-            ));
+            $rows = [];
+            foreach ($report['issues'] as $values) {
+                $issue = Settings::of($values);
+                $key = $issue->string('key');
+                $rows[] = [$issue->string('severity'), $issue->string('line', '-'), $key !== '' ? $key : '-', $issue->string('message')];
+            }
+            $terminal->table(['Level', 'Line', 'Variable', 'Message'], $rows);
         }
 
         $summary = "Atom {$report['atomVersion']}: {$report['variables']} variables, "
@@ -109,10 +113,11 @@ final readonly class EnvTerminalCommands
         }
 
         $default = (string) \json_encode($variable['default'], \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES);
-        $terminal->writeln($variable['set']
-            ? "{$variable['key']}={$variable['value']}"
-            : "{$variable['key']} is not set in .env, default: {$default}");
-        self::printNotes($terminal, $variable['notes']);
+        $read = Settings::of($variable);
+        $terminal->writeln($read->bool('set')
+            ? "{$read->string('key')}={$read->string('value')}"
+            : "{$read->string('key')} is not set in .env, default: {$default}");
+        self::printNotes($terminal, self::texts($read, 'notes'));
 
         return 0;
     }
@@ -145,34 +150,44 @@ final readonly class EnvTerminalCommands
         return 0;
     }
 
-    /**
-     * @param array<string, mixed> $report
-     */
-    private function printVariable(Terminal $terminal, array $report): void
+    private function printVariable(Terminal $terminal, Settings $report): void
     {
-        $name = (string) $report['key'];
-        if (!$report['existsInCode']) {
-            $similar = $report['similar'] !== [] ? ' Similar: ' . \implode(', ', $report['similar']) . '.' : '';
-            $terminal->error("{$name} is not read by any PHP file of Atom {$report['atomVersion']}.{$similar}");
+        $name = $report->string('key');
+        if (!$report->bool('existsInCode')) {
+            $names = self::texts($report, 'similar');
+            $similar = $names !== [] ? ' Similar: ' . \implode(', ', $names) . '.' : '';
+            $terminal->error("{$name} is not read by any PHP file of Atom {$report->string('atomVersion')}.{$similar}");
 
             return;
         }
 
+        $choices = self::texts($report, 'choices');
+        $configPaths = self::texts($report, 'configPaths');
         $terminal->table(['Property', 'Value'], [
             ['Variable', $name],
-            ['Read as', (string) $report['type'] . ($report['choices'] !== [] ? ': ' . \implode(', ', $report['choices']) : '')],
-            ['Configuration', $report['configPaths'] !== [] ? \implode(', ', $report['configPaths']) : '-'],
-            ['PHP files', \implode(', ', $report['locations'])],
-            ['Set in .env', $report['set'] ? 'yes' : 'no (the default is used)'],
-            ['Access', (string) $report['access']],
+            ['Read as', $report->string('type') . ($choices !== [] ? ': ' . \implode(', ', $choices) : '')],
+            ['Configuration', $configPaths !== [] ? \implode(', ', $configPaths) : '-'],
+            ['PHP files', \implode(', ', self::texts($report, 'locations'))],
+            ['Set in .env', $report->bool('set') ? 'yes' : 'no (the default is used)'],
+            ['Access', $report->string('access')],
         ]);
-        foreach ($report['issues'] as $issue) {
-            $message = "Line {$issue['line']}: {$name} {$issue['message']}";
-            $issue['severity'] === EnvIssue::ERROR ? $terminal->error($message) : $terminal->warn($message);
+        $issues = $report->section('issues')->all();
+        foreach ($issues as $values) {
+            $issue = Settings::of($values);
+            $message = "Line {$issue->string('line')}: {$name} {$issue->string('message')}";
+            $issue->string('severity') === EnvIssue::ERROR ? $terminal->error($message) : $terminal->warn($message);
         }
-        if ($report['issues'] === []) {
-            $terminal->success("{$name} is correct for Atom {$report['atomVersion']}.");
+        if ($issues === []) {
+            $terminal->success("{$name} is correct for Atom {$report->string('atomVersion')}.");
         }
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function texts(Settings $report, string $name): array
+    {
+        return Settings::texts($report->section($name)->all());
     }
 
     /**

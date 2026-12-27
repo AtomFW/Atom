@@ -7,6 +7,7 @@ namespace App\Controllers;
 use App\Models\LoginForm;
 use App\Models\User;
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\Controller;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
@@ -17,6 +18,7 @@ use Atom\Modules\WebPush\PushSubscriptionStore;
 use Atom\Modules\WebPush\WebPush;
 use Atom\Modules\WebPush\WebPushAdapter;
 use InvalidArgumentException;
+use Minishlink\WebPush\MessageSentReport;
 
 final class SiteController extends Controller
 {
@@ -65,7 +67,7 @@ final class SiteController extends Controller
         if ($request->isPost()) {
             $request->fillModel($registerModel);
             if ($registerModel->validate() && $registerModel->save()) {
-                Atom::$app->session->setFlash('success', 'Thanks for registering');
+                Atom::$app->session?->setFlash('success', 'Thanks for registering');
                 $response->redirect(Atom::$ROOT_URI);
                 return 'Show success page';
             }
@@ -117,7 +119,7 @@ final class SiteController extends Controller
     {
         $uploader = self::uploader(['max_files' => 5]);
         $result = $uploader->uploadMultipleFromField('file', [
-            'title' => (string) ($request->getBody()['title'] ?? 'No Title'),
+            'title' => Settings::of($request->getBody())->string('title', 'No Title'),
         ], $request->getFiles());
 
         return self::json($response, BrowserUploadManager::withoutServerPaths($result));
@@ -126,16 +128,17 @@ final class SiteController extends Controller
     public function uploadMulti(Request $request, Response $response): string
     {
         $uploader = self::uploader(['chunk_size' => 100 * 1024]);
-        $query = $request->getQueryParams();
+        $query = Settings::of($request->getQueryParams());
         $post = $request->getBody();
-        $uploadId = (string) ($post['upload_id'] ?? '');
-        $title = \trim((string) ($post['title'] ?? ''));
+        $sent = Settings::of($post);
+        $uploadId = $sent->string('upload_id');
+        $title = \trim($sent->string('title'));
 
-        $payload = match ((string) ($query['action'] ?? '')) {
+        $payload = match ($query->string('action')) {
             'start' => $uploader->startChunkSession(
-                (string) ($post['filename'] ?? 'file.bin'),
-                (int) ($post['total_size'] ?? 0),
-                (int) ($post['total_chunks'] ?? 0),
+                $sent->string('filename', 'file.bin'),
+                $sent->int('total_size'),
+                $sent->int('total_chunks'),
                 $title === '' ? [] : ['title' => $title],
             ),
             'chunk' => $uploader->saveChunkFromRequest($uploadId, $post, $request->getFiles()),
@@ -143,7 +146,7 @@ final class SiteController extends Controller
             'pause' => $uploader->pause($uploadId),
             'resume' => $uploader->resume($uploadId),
             'cancel' => $uploader->cancel($uploadId),
-            'status' => $uploader->status((string) ($query['upload_id'] ?? '')),
+            'status' => $uploader->status($query->string('upload_id')),
             default => ['ok' => false, 'error' => 'Unknown action.'],
         };
 
@@ -190,6 +193,9 @@ final class SiteController extends Controller
         $sent = 0;
         $failed = 0;
         foreach ($webPush->flush() as $report) {
+            if (!$report instanceof MessageSentReport) {
+                continue;
+            }
             if ($report->isSuccess()) {
                 $sent++;
                 continue;
@@ -232,7 +238,9 @@ final class SiteController extends Controller
 
     private static function currentUserId(): string
     {
-        return (string) Atom::$app->session->get('user');
+        $user = Atom::$app->session?->get('user');
+
+        return \is_scalar($user) ? (string) $user : '';
     }
 
     /**

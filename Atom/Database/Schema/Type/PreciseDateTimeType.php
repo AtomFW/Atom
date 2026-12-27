@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\DataBase\Schema\Type;
 
+use Atom\DataBase\Row;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Platforms\OraclePlatform;
@@ -68,10 +69,11 @@ final class PreciseDateTimeType extends Type
             return $value;
         }
 
+        $text = Row::toString($value);
         try {
-            return new \DateTimeImmutable((string) $value, new \DateTimeZone('UTC'));
+            return new \DateTimeImmutable($text, new \DateTimeZone('UTC'));
         } catch (\Exception $e) {
-            throw InvalidFormat::new((string) $value, self::class, 'Y-m-d H:i:s.u', $e);
+            throw InvalidFormat::new($text, self::class, 'Y-m-d H:i:s.u', $e);
         }
     }
 }

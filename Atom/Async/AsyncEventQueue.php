@@ -94,7 +94,9 @@ final class AsyncEventQueue
         $delayNs = $normalizedDelay !== null
             ? (($normalizedDelay->seconds * 1_000_000_000) + $normalizedDelay->nanoseconds)
             : 0;
-        $dueAtNs = $delayNs > 0 ? (\hrtime(true) + $delayNs) : 0;
+        $due = $delayNs > 0 ? \hrtime(true) + $delayNs : 0;
+        // A delay of centuries does not fit in an integer.
+        $dueAtNs = \is_int($due) ? $due : \PHP_INT_MAX;
 
         $id = 'aq_' . (++$this->sequence);
         $label = $name !== '' ? $name : $id;
@@ -467,7 +469,7 @@ final class AsyncEventQueue
             $coroCls = Async::resolveSwooleCoroutineClass();
             if ($coroCls !== null && \method_exists($coroCls, 'getContext')) {
                 $ctx = $coroCls::getContext();
-                if ($ctx instanceof \ArrayAccess || \is_object($ctx)) {
+                if ($ctx instanceof \ArrayAccess) {
                     $ctx[self::COROUTINE_BUCKET_KEY] = $bucket;
                     return;
                 }

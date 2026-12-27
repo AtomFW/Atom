@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Translation;
 
+use Atom\Config\Settings;
 use InvalidArgumentException;
 
 /**
@@ -83,26 +84,28 @@ final readonly class TranslationSettings
      */
     public static function fromConfig(array $config, array $app, string $root): self
     {
-        $directory = (string) ($config['directory'] ?? 'resources/lang');
+        $settings = Settings::of($config);
+        $application = Settings::of($app);
+        $directory = $settings->string('directory', 'resources/lang');
         $isAbsolute = \preg_match('~^(?:[/\\\\]|[A-Za-z]:)~', $directory) === 1;
 
         return new self(
-            (string) ($app['locale'] ?? 'pl'),
-            (string) ($app['fallbackLocale'] ?? $app['locale'] ?? 'en'),
+            $application->string('locale', 'pl'),
+            $application->string('fallbackLocale', $application->string('locale', 'en')),
             self::names($config['locales'] ?? ''),
             self::names($config['detect'] ?? 'query,cookie,user,header'),
             \rtrim($isAbsolute ? $directory : \rtrim($root, '/\\') . '/' . $directory, '/\\'),
-            (string) ($config['queryName'] ?? 'lang'),
-            (string) ($config['cookieName'] ?? 'atom_lang'),
-            \max(0, (int) ($config['cookieDays'] ?? 365)),
-            (string) ($config['missing'] ?? 'auto'),
+            $settings->string('queryName', 'lang'),
+            $settings->string('cookieName', 'atom_lang'),
+            \max(0, $settings->int('cookieDays', 365)),
+            $settings->string('missing', 'auto'),
             \filter_var($app['debug'] ?? false, \FILTER_VALIDATE_BOOL),
             \filter_var($config['database'] ?? false, \FILTER_VALIDATE_BOOL),
-            \max(0, (int) ($config['cacheSeconds'] ?? 60)),
+            \max(0, $settings->int('cacheSeconds', 60)),
             self::names($config['scriptGroups'] ?? ''),
-            '/' . \trim((string) ($config['scriptPath'] ?? '/_atom/lang'), '/'),
-            (string) ($config['timeZone'] ?? ''),
-            \rtrim('/' . \trim((string) ($config['pathBase'] ?? ''), '/'), '/'),
+            '/' . \trim($settings->string('scriptPath', '/_atom/lang'), '/'),
+            $settings->string('timeZone'),
+            \rtrim('/' . \trim($settings->string('pathBase'), '/'), '/'),
             self::names($config['scan'] ?? 'app,public,resources'),
         );
     }
@@ -112,8 +115,8 @@ final readonly class TranslationSettings
      */
     private static function names(mixed $names): array
     {
-        $names = \is_array($names) ? $names : \explode(',', (string) $names);
+        $names = \is_array($names) ? Settings::texts($names) : \explode(',', Settings::text($names));
 
-        return \array_values(\array_unique(\array_diff(\array_map(static fn(mixed $name): string => \trim((string) $name), $names), [''])));
+        return \array_values(\array_unique(\array_diff(\array_map(\trim(...), $names), [''])));
     }
 }

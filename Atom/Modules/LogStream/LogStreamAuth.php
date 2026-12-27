@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\LogStream;
 
+use Atom\Config\Settings;
 use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\Security\ReplayGuard;
@@ -213,7 +214,7 @@ final class LogStreamAuth
 
         $path = $request->getUrl();
         $serverParams = $request->getServerParams();
-        $rawQuery = (string) ($serverParams['QUERY_STRING'] ?? '');
+        $rawQuery = Settings::of($serverParams)->string('QUERY_STRING');
         if ($rawQuery === '' && $request->getQueryParams() !== []) {
             $params = $request->getQueryParams();
             \ksort($params);

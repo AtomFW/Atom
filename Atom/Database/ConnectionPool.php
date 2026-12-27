@@ -6,6 +6,7 @@ namespace Atom\DataBase;
 
 use Atom\Async\Channel;
 use Atom\Async\Exception\AsyncTimeoutException;
+use Atom\Config\Settings;
 use Closure;
 use PDO;
 use RuntimeException;
@@ -63,14 +64,16 @@ final class ConnectionPool
      */
     public static function fromConfig(Closure $open, array $config): self
     {
+        $settings = Settings::of($config);
+
         return new self(
             open: $open,
-            keepsConnections: (bool) ($config['on'] ?? true),
-            minConnections: (int) ($config['minConnections'] ?? 2),
-            maxConnections: (int) ($config['maxConnections'] ?? 10),
-            waitTimeoutMs: (int) ($config['waitTimeoutMs'] ?? 5000),
-            maxIdleSeconds: (int) ($config['maxIdleTimeSeconds'] ?? 60),
-            checkAfterSeconds: (int) ($config['heartbeatIntervalSeconds'] ?? 30),
+            keepsConnections: $settings->bool('on', true),
+            minConnections: $settings->int('minConnections', 2),
+            maxConnections: $settings->int('maxConnections', 10),
+            waitTimeoutMs: $settings->int('waitTimeoutMs', 5000),
+            maxIdleSeconds: $settings->int('maxIdleTimeSeconds', 60),
+            checkAfterSeconds: $settings->int('heartbeatIntervalSeconds', 30),
         );
     }
 

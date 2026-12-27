@@ -61,7 +61,9 @@ final class Channel
     public function length(): int
     {
         if ($this->swooleChannel !== null && \method_exists($this->swooleChannel, 'length')) {
-            return (int) $this->swooleChannel->length();
+            $length = $this->swooleChannel->length();
+
+            return \is_int($length) ? $length : 0;
         }
 
         return $this->buffer->count();

@@ -23,6 +23,23 @@ final class TranslationText
         return $value !== [] && \array_all(\array_keys($value), self::isForm(...));
     }
 
+    /**
+     * @param array<array-key, mixed> $value
+     * @return array<string, string>|null Null when something in it is not a text
+     */
+    public static function forms(array $value): ?array
+    {
+        $forms = [];
+        foreach ($value as $name => $form) {
+            if (!\is_string($form)) {
+                return null;
+            }
+            $forms[(string) $name] = $form;
+        }
+
+        return $forms;
+    }
+
     public static function isForm(int|string $name): bool
     {
         return \in_array($name, PluralRules::CATEGORIES, true) || \preg_match('/^=\d{1,9}$/D', (string) $name) === 1;

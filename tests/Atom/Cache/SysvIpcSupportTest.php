@@ -148,7 +148,7 @@ class SysvIpcSupportTest extends TestCase
     {
         $before = time();
         $result = SysvIpcSupport::computeExpiresAt(null, 3600);
-        $this->assertIsInt($result);
+        $this->assertIsFloat($result);
         $this->assertGreaterThanOrEqual($before + 3600, $result);
     }
 
@@ -179,7 +179,7 @@ class SysvIpcSupportTest extends TestCase
         $defaultTtl = 7200; // 2 hours
         $result = SysvIpcSupport::computeExpiresAt($ttl, $defaultTtl);
         
-        $this->assertIsInt($result);
+        $this->assertIsFloat($result);
         $this->assertGreaterThanOrEqual(time() + $ttl, $result);
     }
 
@@ -191,7 +191,21 @@ class SysvIpcSupportTest extends TestCase
         $defaultTtl = 3600; // 1 hour
         $result = SysvIpcSupport::computeExpiresAt(null, $defaultTtl);
         
-        $this->assertIsInt($result);
+        $this->assertIsFloat($result);
         $this->assertGreaterThanOrEqual(time() + $defaultTtl, $result);
+    }
+
+    public function testFractionOfSecondIsNotTreatedAsNoExpiration(): void
+    {
+        $before = microtime(true);
+        $expiresAt = SysvIpcSupport::computeExpiresAt(\Time\Duration::fromMilliseconds(10));
+
+        $this->assertIsFloat($expiresAt);
+        $this->assertGreaterThanOrEqual($before + 0.01, $expiresAt);
+        $this->assertLessThan($before + 0.5, $expiresAt);
+        $this->assertFalse(SysvIpcSupport::isExpired($expiresAt + 1));
+        usleep(12_000);
+        $this->assertTrue(SysvIpcSupport::isExpired($expiresAt));
+        $this->assertNull(SysvIpcSupport::computeExpiresAt(\Time\Duration::fromSeconds(0)));
     }
 }

@@ -9,6 +9,8 @@ use Atom\Modules\Contract\Module;
 
 /**
  * Receives files from browsers, also in parts, and checks their content. Defaults are in `config/filesystem.php` (`upload`).
+ *
+ * @phpstan-import-type ScannerOptions from FileSafetyScanner
  */
 final class Upload extends Module
 {
@@ -38,7 +40,7 @@ final class Upload extends Module
     /**
      * Looks for scripts and other dangerous content in a file.
      *
-     * @param array<string, mixed> $options
+     * @param ScannerOptions $options
      */
     public function scanner(array $options = []): FileSafetyScanner
     {

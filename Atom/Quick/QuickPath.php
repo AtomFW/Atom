@@ -148,11 +148,13 @@ final class QuickPath
     private function unwrap(mixed $value): mixed
     {
         while ($value instanceof Closure) {
-            if (!isset($this->prepared[$value])) {
+            $result = $this->prepared[$value] ?? null;
+            if (!\is_array($result)) {
                 // Wrapped, because the result may be null.
-                $this->prepared[$value] = [$value($this->registry)];
+                $result = [$value($this->registry)];
+                $this->prepared[$value] = $result;
             }
-            $value = $this->prepared[$value][0];
+            $value = $result[0];
         }
 
         return $value;

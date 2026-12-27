@@ -178,7 +178,9 @@ final class CacheWrapper implements CacheItemPoolInterface, CacheInterface
         $items = $this->ensureAdapter()->getItems($keys);
         $out = [];
         foreach ($items as $item) {
-            $out[$item->getKey()] = $item;
+            if ($item instanceof CacheItemInterface) {
+                $out[$item->getKey()] = $item;
+            }
         }
 
         return $out;

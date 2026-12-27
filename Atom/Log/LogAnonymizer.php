@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Log;
 
+use Atom\Config\Settings;
 use SensitiveParameter;
 use Stringable;
 use Throwable;
@@ -165,7 +166,7 @@ final readonly class LogAnonymizer
                 if (\preg_match('/\bhost=([^;\s]+)/i', $dsn, $hm) === 1 && \trim($hm[1]) !== '') {
                     $dbHosts[] = \trim($hm[1]);
                 }
-                if (\preg_match('/\bpassword=([^;\s]+)/i', $dsn, $pm) === 1 && $pm[1] !== '') {
+                if (\preg_match('/\bpassword=([^;\s]+)/i', $dsn, $pm) === 1) {
                     $secrets[] = $pm[1];
                 }
             }
@@ -183,8 +184,8 @@ final readonly class LogAnonymizer
             }
         }
 
-        if (\is_array($dbConfig['redis']['default'] ?? null)) {
-            $redisDefault = $dbConfig['redis']['default'];
+        $redisDefault = Settings::of($dbConfig)->section('redis')->all()['default'] ?? null;
+        if (\is_array($redisDefault)) {
             if (\is_string($redisDefault['host'] ?? null) && \trim($redisDefault['host']) !== '') {
                 $dbHosts[] = \trim($redisDefault['host']);
             }
@@ -278,15 +279,15 @@ final readonly class LogAnonymizer
                 '/\b((?:mysql|mariadb|mysqli|pgsql|postgres(?:ql)?|sqlsrv|mssql|oci|mongodb(?:\+srv)?|rediss?|amqps?):\/\/)(?:([^\/\s:@?#"\\\']*)(?::([^\/\s@?#"\\\']*))?@)?(\[[0-9a-fA-F:#]+\]|[A-Za-z0-9.\-_#]+)(:\d+)?(\/[A-Za-z0-9_\-.#]+)?/i',
                 function (array $m): string {
                     $scheme = $m[1];
-                    $hasUserPart = ($m[2] ?? '') !== '' || ($m[3] ?? '') !== '' || \str_contains($m[0], '@');
+                    $hasUserPart = $m[2] !== '' || $m[3] !== '' || \str_contains($m[0], '@');
                     $authPart = '';
                     if ($hasUserPart) {
-                        $rawUser = $m[2] ?? '';
-                        $hasPass = isset($m[3]) && \str_contains(\substr($m[0], \strlen($scheme)), ':') && \strpos($m[0], '@') !== false;
+                        $rawUser = $m[2];
+                        $hasPass = \str_contains(\substr($m[0], \strlen($scheme)), ':') && \strpos($m[0], '@') !== false;
                         $userToken = $rawUser === ''
                             ? ''
                             : (\str_starts_with($rawUser, '[REDACTED') ? $rawUser : '[REDACTED_USER]');
-                        $authPart = $hasPass && ($m[3] ?? '') !== ''
+                        $authPart = $hasPass && $m[3] !== ''
                             ? $userToken . ':[REDACTED_SECRET]@'
                             : ($userToken !== '' ? $userToken . '@' : '');
                     }

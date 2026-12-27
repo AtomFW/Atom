@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Cron\Store;
 
+use Atom\Config\Settings;
 use Atom\Modules\Cron\Contract\CronStoreInterface;
 use Atom\Modules\Cron\CronTaskRecord;
 use Override;
@@ -42,7 +43,7 @@ final class FileCronStore implements CronStoreInterface
         $state = $this->readState();
         $raw = $state['tasks'][$name] ?? null;
 
-        return \is_array($raw) ? CronTaskRecord::fromArray($raw) : null;
+        return \is_array($raw) ? CronTaskRecord::fromArray(Settings::of($raw)->all()) : null;
     }
 
     #[Override]
@@ -51,7 +52,7 @@ final class FileCronStore implements CronStoreInterface
         $state = $this->readState();
         foreach ($state['tasks'] as $raw) {
             if (\is_array($raw)) {
-                yield CronTaskRecord::fromArray($raw);
+                yield CronTaskRecord::fromArray(Settings::of($raw)->all());
             }
         }
     }
@@ -85,7 +86,7 @@ final class FileCronStore implements CronStoreInterface
             return;
         }
 
-        $state['tasks'][$name] = CronTaskRecord::fromArray($raw)
+        $state['tasks'][$name] = CronTaskRecord::fromArray(Settings::of($raw)->all())
             ->afterRun($executedAtEpoch, $nextDueEpoch, $durationMs, $succeeded, $errorMessage, $server)
             ->toArray();
         $this->writeState($state);
@@ -96,7 +97,7 @@ final class FileCronStore implements CronStoreInterface
     {
         $state = $this->readState();
         $cur = $state['locks'][$taskName] ?? null;
-        if (\is_array($cur) && (int) ($cur['expires_at'] ?? 0) > $nowEpoch && ($cur['owner'] ?? '') !== $ownerId) {
+        if (\is_array($cur) && Settings::of($cur)->int('expires_at') > $nowEpoch && ($cur['owner'] ?? '') !== $ownerId) {
             return false;
         }
 
@@ -174,10 +175,12 @@ final class FileCronStore implements CronStoreInterface
             return ['tasks' => [], 'locks' => [], 'last_tick' => null];
         }
 
+        $saved = Settings::of($decoded);
+
         return [
-            'tasks' => \is_array($decoded['tasks'] ?? null) ? $decoded['tasks'] : [],
-            'locks' => \is_array($decoded['locks'] ?? null) ? $decoded['locks'] : [],
-            'last_tick' => isset($decoded['last_tick']) ? (int) $decoded['last_tick'] : null,
+            'tasks' => $saved->section('tasks')->all(),
+            'locks' => $saved->section('locks')->all(),
+            'last_tick' => isset($decoded['last_tick']) ? $saved->int('last_tick') : null,
         ];
     }
 

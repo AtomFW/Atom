@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Modules\Cron\Store;
 
 use Atom\DataBase\Database;
+use Atom\DataBase\Row;
 use Atom\DataBase\Schema\Collation;
 use Atom\DataBase\Schema\ColumnKind;
 use Atom\DataBase\Schema\SchemaBuilder;
@@ -175,7 +176,7 @@ final class DatabaseCronStore implements CronStoreInterface
     public function getLastSchedulerTick(): ?int
     {
         $this->ensureSchema();
-        $tick = (int) $this->database->fetchValue($this->tableName, 'last_run_at', ['name' => self::META_TICK_SENTINEL]);
+        $tick = Row::toInt($this->database->fetchValue($this->tableName, 'last_run_at', ['name' => self::META_TICK_SENTINEL]));
 
         return $tick > 0 ? $tick : null;
     }

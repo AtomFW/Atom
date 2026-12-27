@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Server;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use Atom\Uuid\Enum\UuidNamespace;
 use Atom\Uuid\Uuid;
 use InvalidArgumentException;
@@ -208,6 +209,6 @@ final readonly class ServerIdentity
     {
         $data = \json_decode($json, true);
 
-        return \is_array($data) ? $data : [];
+        return Settings::of($data)->all();
     }
 }

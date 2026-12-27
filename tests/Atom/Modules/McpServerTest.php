@@ -13,7 +13,9 @@ use Atom\Modules\ModuleMigrationRunner;
 use Atom\Modules\NameGenerator\Name;
 use Atom\Modules\OAuth\OAuth;
 use Atom\Support\DataRegistry;
+use InvalidArgumentException;
 use PDO;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 
@@ -210,5 +212,37 @@ final class McpServerTest extends TestCase
 
         self::assertSame(['McpServer:ms0001_create_mcp_audit_logs'], $runner->migrateUp('McpServer'));
         self::assertSame(['McpServer:ms0001_create_mcp_audit_logs'], $runner->migrateDown('McpServer', 1));
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    #[DataProvider('wrongParameters')]
+    public function testAnAgentGetsAnErrorForAParameterThatIsNotAText(string $method, array $params): void
+    {
+        $mcp = new McpServer(['on' => true, 'permissions' => ['allowWriteActions' => true, 'allowTerminalCommands' => true]]);
+
+        $reply = $mcp->handleMessage(['jsonrpc' => '2.0', 'id' => 1, 'method' => $method, 'params' => $params]);
+
+        self::assertSame(-32602, $reply['error']['code'] ?? null);
+    }
+
+    /**
+     * @return iterable<string, array{string, array<string, mixed>}>
+     */
+    public static function wrongParameters(): iterable
+    {
+        yield 'tool name' => ['tools/call', ['name' => ['atom.status']]];
+        yield 'path' => ['tools/call', ['name' => 'atom.data.get', 'arguments' => ['path' => ['a']]]];
+        yield 'command arguments' => ['tools/call', ['name' => 'atom.terminal.run', 'arguments' => ['command' => 'version', 'args' => [['a']]]]];
+        yield 'resource' => ['resources/read', ['uri' => ['a']]];
+        yield 'prompt' => ['prompts/get', ['name' => 'atom.diagnose', 'arguments' => ['focus' => ['a']]]];
+    }
+
+    public function testAWrongEntryOnTheListOfAllowedAddressesIsNotSkipped(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        new McpServer(['on' => true, 'auth' => ['allowedIps' => [['127.0.0.1']]]]);
     }
 }

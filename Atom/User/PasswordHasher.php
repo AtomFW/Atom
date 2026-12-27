@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\User;
 
 use Atom\Atom;
+use Atom\Config\Settings;
 use SensitiveParameter;
 
 /**
@@ -23,7 +24,7 @@ final readonly class PasswordHasher
     {
         $auth = isset(Atom::$app) && isset(Atom::$app->config) ? Atom::$app->config->get('auth') : [];
 
-        return new self(\is_array($auth) && \is_array($auth['hashing'] ?? null) ? $auth['hashing'] : []);
+        return new self(Settings::of($auth)->section('hashing')->all());
     }
 
     public function hash(#[SensitiveParameter] string $password): string
@@ -63,14 +64,15 @@ final readonly class PasswordHasher
      */
     private function algorithm(): array
     {
-        $driver = \strtolower((string) ($this->policy['driver'] ?? 'argon2id'));
+        $policy = Settings::of($this->policy);
+        $driver = \strtolower($policy->string('driver', 'argon2id'));
         if ($driver === 'argon2id' && \defined('PASSWORD_ARGON2ID')) {
             return [\PASSWORD_ARGON2ID, [
-                'memory_cost' => \clamp((int) ($this->policy['memoryCost'] ?? 65536), 8192, 4_194_304),
-                'time_cost' => \clamp((int) ($this->policy['timeCost'] ?? 4), 1, 64),
+                'memory_cost' => \clamp($policy->int('memoryCost', 65536), 8192, 4_194_304),
+                'time_cost' => \clamp($policy->int('timeCost', 4), 1, 64),
             ]];
         }
 
-        return [\PASSWORD_BCRYPT, ['cost' => \clamp((int) ($this->policy['bcryptCost'] ?? 12), 4, 31)]];
+        return [\PASSWORD_BCRYPT, ['cost' => \clamp($policy->int('bcryptCost', 12), 4, 31)]];
     }
 }

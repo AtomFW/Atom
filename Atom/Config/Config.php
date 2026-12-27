@@ -8,6 +8,7 @@ use Atom\Atom;
 use Atom\Exception\IO\Generative\FileNotFoundGenerativeException;
 use InvalidArgumentException;
 use RuntimeException;
+use Stringable;
 
 /**
  * Centralized configuration manager with `.env` loading, driver choice resolution,
@@ -120,7 +121,7 @@ final class Config extends EnvironmentVariables
 
                 $configData = require $cacheFile;
                 if (\is_array($configData)) {
-                    static::$from[$fileName] = $configData;
+                    static::$from[$fileName] = Settings::of($configData)->all();
                     continue;
                 }
 
@@ -155,6 +156,7 @@ final class Config extends EnvironmentVariables
             if (!\is_array($configData)) {
                 throw new FileNotFoundGenerativeException('Invalid config data for file: %s', $fileName);
             }
+            $configData = Settings::of($configData)->all();
 
             // The first file read; it may switch the database off without any variable in the environment.
             if ($fileName === 'app' && !Atom::resolveFlag($configData['noDB'] ?? false) && !Atom::resolveMicroserviceMode($configData)) {
@@ -172,7 +174,12 @@ final class Config extends EnvironmentVariables
         return true;
     }
 
-    public static function get(string $key, bool $useDefaultChoice = true): mixed
+    /**
+     * Content of a configuration file. With `$useDefaultChoice` the entry `driver` holds the settings chosen by `default`.
+     *
+     * @return array<string, mixed>
+     */
+    public static function get(string $key, bool $useDefaultChoice = true): array
     {
         $var = static::$from[$key] ?? null;
         if ($var === null) {
@@ -186,32 +193,42 @@ final class Config extends EnvironmentVariables
         if (isset($var['default'], $var['choices']) && \is_array($var['choices'])) {
             $defaultChoice = $var['default'];
             $choices = $var['choices'];
+            $driver = \is_array($var['driver'] ?? null) ? $var['driver'] : [];
 
             if (\is_array($defaultChoice)) {
                 foreach ($defaultChoice as $keys => $value) {
                     if (!\is_scalar($value) || !isset($choices[(string) $value])) {
-                        throw new RuntimeException("Default choice '" . (string) $value . "' not found in choices for config key '{$key}'.");
+                        throw new RuntimeException("Default choice '" . self::describe($value) . "' not found in choices for config key '{$key}'.");
                     }
-                    $var['driver'][$keys] = $choices[(string) $value];
+                    $driver[$keys] = $choices[(string) $value];
+                    $var['driver'] = $driver;
                 }
             } else {
-                $choiceKey = (string) $defaultChoice;
+                $choiceKey = self::describe($defaultChoice);
                 if (!isset($choices[$choiceKey])) {
                     throw new RuntimeException("Default choice '{$choiceKey}' not found in choices for config key '{$key}'.");
                 }
                 $var['driver'] = $choices[$choiceKey];
             }
         } elseif (isset($var['default']) && \is_array($var['default'])) {
+            $driver = \is_array($var['driver'] ?? null) ? $var['driver'] : [];
             foreach ($var['default'] as $keys => $value) {
-                if (\is_scalar($value) && isset($var[$keys][(string) $value])) {
-                    $var['driver'][$keys] = $var[$keys][(string) $value];
+                $choices = $var[$keys] ?? null;
+                if (\is_scalar($value) && \is_array($choices) && isset($choices[(string) $value])) {
+                    $driver[$keys] = $choices[(string) $value];
+                    $var['driver'] = $driver;
                 } else {
-                    throw new RuntimeException("Default choice '{$keys}' not found in configuration file for config value '" . (string) $value . "' or key '{$key}'.");
+                    throw new RuntimeException("Default choice '{$keys}' not found in configuration file for config value '" . self::describe($value) . "' or key '{$key}'.");
                 }
             }
         }
 
         return $var;
+    }
+
+    private static function describe(mixed $choice): string
+    {
+        return \is_scalar($choice) || $choice instanceof Stringable ? (string) $choice : \get_debug_type($choice);
     }
 
     /**

@@ -6,7 +6,7 @@ namespace Tests\Atom\Form;
 
 use PHPUnit\Framework\TestCase;
 use Atom\Model;
-use Atom\form\Form;
+use Atom\Form\Form;
 
 /**
  * Test suite for the Form component.
@@ -89,7 +89,7 @@ class FormTest extends TestCase
         $form = new Form();
         $field = $form->field($model, 'attribute');
         
-        $this->assertInstanceOf(\Atom\form\Field::class, $field);
+        $this->assertInstanceOf(\Atom\Form\Field::class, $field);
     }
 
     /**
@@ -102,7 +102,7 @@ class FormTest extends TestCase
         $form = new Form();
         $field = $form->textareaField($model, 'attribute');
         
-        $this->assertInstanceOf(\Atom\form\TextareaField::class, $field);
+        $this->assertInstanceOf(\Atom\Form\TextareaField::class, $field);
     }
 
     /**
@@ -115,7 +115,7 @@ class FormTest extends TestCase
         $form = new Form();
         $field = $form->selectField($model, 'attribute');
         
-        $this->assertInstanceOf(\Atom\form\SelectField::class, $field);
+        $this->assertInstanceOf(\Atom\Form\SelectField::class, $field);
     }
 
     /**
@@ -128,7 +128,7 @@ class FormTest extends TestCase
         $form = new Form();
         $field = $form->progressField($model, 'attribute');
         
-        $this->assertInstanceOf(\Atom\form\ProgressField::class, $field);
+        $this->assertInstanceOf(\Atom\Form\ProgressField::class, $field);
     }
 
     /**
@@ -141,7 +141,7 @@ class FormTest extends TestCase
         $form = new Form();
         $field = $form->meterField($model, 'attribute');
         
-        $this->assertInstanceOf(\Atom\form\MeterField::class, $field);
+        $this->assertInstanceOf(\Atom\Form\MeterField::class, $field);
     }
 
     /**

@@ -6,7 +6,9 @@ namespace Tests\Atom\Session;
 
 use Atom\DataBase\Database;
 use Atom\Session\Store\DatabaseSessionStore;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use PDO;
+use PDOException;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -52,6 +54,46 @@ final class DatabaseSessionStoreTest extends TestCase
         $this->store->prepare();
 
         self::assertSame(['a' => 1], $this->store->read('one')?->values);
+    }
+
+    /**
+     * PostgreSQL then reports a repeated value in its own list of tables, and not that the table exists.
+     */
+    public function testTableMadeByAnotherProcessAtTheSameMomentIsUsed(): void
+    {
+        $store = new DatabaseSessionStore(self::databaseLosingTheRace(isTableMade: true), cleanupDivisor: \PHP_INT_MAX);
+        $store->prepare();
+
+        self::assertTrue($store->write('one', ['a' => 1], [], 60));
+        self::assertSame(['a' => 1], $store->read('one')?->values);
+    }
+
+    public function testTheSameErrorWithoutTheTableIsNotHidden(): void
+    {
+        $this->expectException(UniqueConstraintViolationException::class);
+        new DatabaseSessionStore(self::databaseLosingTheRace(isTableMade: false))->prepare();
+    }
+
+    private static function databaseLosingTheRace(bool $isTableMade): Database
+    {
+        return Database::fromExistingPdo(new class ('sqlite::memory:', $isTableMade) extends PDO {
+            public function __construct(string $dsn, private readonly bool $isTableMade)
+            {
+                parent::__construct($dsn);
+            }
+
+            public function exec(string $statement): int|false
+            {
+                if (!\str_starts_with($statement, 'CREATE TABLE')) {
+                    return parent::exec($statement);
+                }
+                if ($this->isTableMade) {
+                    parent::exec($statement);
+                }
+
+                throw new PDOException('UNIQUE constraint failed: pg_type.typname');
+            }
+        });
     }
 
     public function testTableOfTheApplicationWithTheSameNameIsNotUsed(): void

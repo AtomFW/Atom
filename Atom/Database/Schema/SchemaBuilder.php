@@ -6,6 +6,7 @@ namespace Atom\DataBase\Schema;
 
 use Atom\DataBase\Database;
 use Doctrine\DBAL\Exception\TableExistsException;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Types\Type;
 
@@ -60,6 +61,9 @@ final class SchemaBuilder
         return $this->database ?? throw new \LogicException('A schema preview has no database.');
     }
 
+    /**
+     * @phpstan-impure Another process may create the table at any moment.
+     */
     public function hasTable(string $table): bool
     {
         return $this->inspector?->tableExists($this->compiler->tableName($table)) ?? false;
@@ -94,6 +98,13 @@ final class SchemaBuilder
         } catch (TableExistsException) {
             // Another process created it in the meantime.
             return;
+        } catch (UniqueConstraintViolationException $e) {
+            // PostgreSQL reports it this way when both processes create the table at the same moment.
+            if ($this->hasTable($table)) {
+                return;
+            }
+
+            throw $e;
         }
 
         try {

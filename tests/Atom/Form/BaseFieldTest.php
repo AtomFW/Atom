@@ -30,7 +30,7 @@ class BaseFieldTest extends TestCase
         $this->model->method('getLabel')->with('test')->willReturn('Test Label');
         $this->model->method('getFirstError')->with('test')->willReturn('');
 
-        $this->field = $this->getMockBuilder(\Atom\form\BaseField::class)->setConstructorArgs([$this->model, 'test'])->onlyMethods(['renderInput'])->getMock();
+        $this->field = $this->getMockBuilder(\Atom\Form\BaseField::class)->setConstructorArgs([$this->model, 'test'])->onlyMethods(['renderInput'])->getMock();
         $this->field->method('renderInput')
                    ->willReturn('<input type="text" name="test" value="">');
     }
@@ -41,7 +41,7 @@ class BaseFieldTest extends TestCase
     public function testConstructorSetsProperties()
     {
         $model = $this->createMock(\Atom\Model::class);
-        $field = new class($model, 'test') extends \Atom\form\BaseField {
+        $field = new class($model, 'test') extends \Atom\Form\BaseField {
             public function renderInput() {
                 return '<input type="text">';
             }

@@ -1274,7 +1274,7 @@ final class TypeCaster
     private static function formatAtomDateTime(mixed $value, string $mode): mixed
     {
         if (!isset(Atom::$app->datetime)) {
-            return self::toText($value);
+            return self::toText(self::moment($value));
         }
 
         // A time or a date alone does not point to a moment, so there is nothing to move to another time zone.
@@ -1353,7 +1353,7 @@ final class TypeCaster
             return Atom::$app->datetime->toSQL(self::moment($value));
         }
 
-        return self::toText($value);
+        return self::toText(self::moment($value));
     }
 
     private static function castCustomFromForm(mixed $value, ?string $className, bool $allowsNull): mixed

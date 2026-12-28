@@ -89,8 +89,9 @@ final class CacheWrapper implements CacheItemPoolInterface, CacheInterface
     ): void {
         try {
             $adapter = new RedisCachePool(
-                static function () use ($dsn, $namespace, $defaultLifetime, $tagAware): AdapterInterface {
+                static function (LoggerInterface $failures) use ($dsn, $namespace, $defaultLifetime, $tagAware): AdapterInterface {
                     $redis = new RedisAdapter(RedisAdapter::createConnection($dsn), $namespace, $defaultLifetime);
+                    $redis->setLogger($failures);
 
                     return $tagAware ? new TagAwareAdapter($redis) : $redis;
                 },

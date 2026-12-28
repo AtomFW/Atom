@@ -6,6 +6,8 @@ namespace Tests\Atom\Component\Cache;
 
 use Atom\Component\Cache\RedisCachePool;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
+use RedisException;
 use RuntimeException;
 use Symfony\Component\Cache\Adapter\AdapterInterface;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
@@ -49,6 +51,32 @@ final class RedisCachePoolTest extends TestCase
         self::assertTrue($pool->hasItem('b'));
         self::assertTrue($pool->deleteItem('b'));
         self::assertFalse($pool->hasItem('b'));
+    }
+
+    public function testConnectionThatFailedOnlyInTheLogIsReplaced(): void
+    {
+        /** @var list<LoggerInterface> $logs */
+        $logs = [];
+        $told = [];
+        $pool = new RedisCachePool(static function (LoggerInterface $log) use (&$logs): AdapterInterface {
+            $logs[] = $log;
+
+            return new TagAwareAdapter(new ArrayAdapter());
+        }, static function (\Throwable $e) use (&$told): void {
+            $told[] = $e->getMessage();
+        });
+
+        $pool->using(static fn(): null => $logs[0]->warning('A value cannot be saved.', ['exception' => new RuntimeException('Not about Redis.')]));
+        $pool->getItem('a');
+        self::assertCount(1, $logs, 'The connection still works.');
+
+        $pool->using(static fn(): null => $logs[0]->warning('Failed to fetch items.', ['exception' => new RedisException('went away')]));
+        self::assertSame(['went away'], $told);
+
+        $pool->save($pool->getItem('a')->set(1));
+        self::assertTrue($pool->hasItem('a'));
+        self::assertCount(2, $logs, 'One new connection is used from now on.');
+        self::assertSame(['went away'], $told);
     }
 
     public function testBrokenConnectionIsNotUsedAgainAndTheCacheIsThenEmpty(): void

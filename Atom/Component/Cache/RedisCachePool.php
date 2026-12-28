@@ -10,6 +10,7 @@ use Atom\Async\Semaphore;
 use Closure;
 use Override;
 use Psr\Cache\CacheItemInterface;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\Cache\Adapter\AdapterInterface;
 use Symfony\Component\Cache\Adapter\NullAdapter;
 use Symfony\Component\Cache\Adapter\TagAwareAdapter;
@@ -24,6 +25,9 @@ use Time\Duration;
  * One connection of the extension `redis` may be used by only one coroutine of Swoole / OpenSwoole at a time; a second one
  * stops the whole worker. So every operation borrows a connection that nobody uses and gives it back right after. When all
  * are taken, the next coroutine waits, because a worker may keep only a limited number of connections and files open.
+ *
+ * The cache of Symfony does not throw when Redis goes away, it only writes to its log. So every connection has a log of its own,
+ * and one that failed is not used again: the extension does not repair it even after Redis is back.
  */
 final class RedisCachePool implements TagAwareAdapterInterface
 {
@@ -31,7 +35,7 @@ final class RedisCachePool implements TagAwareAdapterInterface
     private const int WAIT_SECONDS = 5;
     private const int PAUSE_SECONDS = 5;
 
-    /** @var list<AdapterInterface> */
+    /** @var list<array{AdapterInterface, RedisFailureLog}> */
     private array $idle = [];
 
     private int $retryAt = 0;
@@ -39,12 +43,13 @@ final class RedisCachePool implements TagAwareAdapterInterface
     private ?Semaphore $turns = null;
 
     /**
-     * @param Closure(): AdapterInterface $connect Makes a cache with its own connection
+     * @param Closure(LoggerInterface): AdapterInterface $connect Makes a cache with its own connection, which writes its errors to the given log
      * @param Closure(Throwable): void $onFailure Told that Redis does not answer; for a few seconds the cache is then empty
      */
     public function __construct(private readonly Closure $connect, private readonly Closure $onFailure)
     {
-        $this->idle[] = $connect();
+        $failures = new RedisFailureLog();
+        $this->idle[] = [$connect($failures), $failures];
     }
 
     /**
@@ -163,14 +168,22 @@ final class RedisCachePool implements TagAwareAdapterInterface
      */
     private function borrow(Closure $work): mixed
     {
-        $cache = \array_pop($this->idle) ?? $this->connect();
-        if ($cache === null) {
+        $connection = \array_pop($this->idle) ?? $this->connect();
+        if ($connection === null) {
             return $work(self::emptyCache());
         }
 
+        [$cache, $failures] = $connection;
         // After an exception the state of the connection is not known, so it is not used again.
         $result = $work($cache);
-        $this->idle[] = $cache;
+        if ($failures->last !== null) {
+            // The other unused connections were made before the failure too.
+            $this->idle = [];
+            ($this->onFailure)($failures->last);
+
+            return $result;
+        }
+        $this->idle[] = $connection;
 
         return $result;
     }
@@ -180,14 +193,19 @@ final class RedisCachePool implements TagAwareAdapterInterface
         return new TagAwareAdapter(new NullAdapter());
     }
 
-    private function connect(): ?AdapterInterface
+    /**
+     * @return array{AdapterInterface, RedisFailureLog}|null
+     */
+    private function connect(): ?array
     {
         if ($this->retryAt > \time()) {
             return null;
         }
 
         try {
-            return ($this->connect)();
+            $failures = new RedisFailureLog();
+
+            return [($this->connect)($failures), $failures];
         } catch (Throwable $e) {
             $this->retryAt = \time() + self::PAUSE_SECONDS;
             ($this->onFailure)($e);

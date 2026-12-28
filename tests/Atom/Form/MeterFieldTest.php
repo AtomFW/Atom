@@ -6,7 +6,7 @@ namespace Tests\Atom\Form;
 
 use PHPUnit\Framework\TestCase;
 use Atom\Model;
-use Atom\form\MeterField;
+use Atom\Form\MeterField;
 
 /**
  * Test suite for the MeterField component.

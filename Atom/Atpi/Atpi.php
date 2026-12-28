@@ -123,8 +123,8 @@ final class Atpi
         $cors = $settings->section('cors');
         $corsCfg = $cors->all();
         $this->corsEnabled = $cors->bool('on', true);
-        // A list is refused, because the default would let every site in.
-        [$this->corsAllowOrigin] = Settings::texts([$corsCfg['allowOrigin'] ?? '*']);
+        // A list is refused, because skipping it would hide a mistake in the settings.
+        [$this->corsAllowOrigin] = Settings::texts([$corsCfg['allowOrigin'] ?? '']);
         $this->corsAllowMethods = \is_array($corsCfg['allowMethods'] ?? null)
             ? Settings::texts($corsCfg['allowMethods'])
             : ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
@@ -862,7 +862,7 @@ final class Atpi
     }
 
     /**
-     * Origin that may call the endpoints from a browser (`*` for any), or an empty text when CORS is off.
+     * Origin that may call the endpoints from a browser (`*` for any), or an empty text when no other site may do it.
      */
     public function corsOrigin(): string
     {
@@ -871,12 +871,12 @@ final class Atpi
 
     public function corsAllowsCredentials(): bool
     {
-        return $this->corsEnabled && $this->corsAllowCredentials && $this->corsAllowOrigin !== '*';
+        return $this->corsEnabled && $this->corsAllowCredentials && !\in_array($this->corsAllowOrigin, ['', '*'], true);
     }
 
     public function applyCorsHeaders(Response $response): void
     {
-        if (!$this->corsEnabled) {
+        if ($this->corsOrigin() === '') {
             return;
         }
 

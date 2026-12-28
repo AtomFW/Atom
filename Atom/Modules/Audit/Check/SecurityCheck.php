@@ -175,7 +175,11 @@ final readonly class SecurityCheck implements AuditCheckInterface
     {
         $atpi = $context->config('atpi');
         $cors = $atpi->section('cors');
-        if ($cors->bool('on', true) && $cors->bool('allowCredentials') && $cors->string('allowOrigin', '*') === '*') {
+        $isOpen = $cors->bool('on', true) && $cors->string('allowOrigin') === '*';
+        if ($isOpen && !$cors->bool('allowCredentials')) {
+            yield Finding::info('Pages of every website may call the ATPI.', 'When it needs keys or tokens, write one address in ATPI_CORS_ORIGIN or leave it empty.', 'ATPI_CORS_ORIGIN');
+        }
+        if ($isOpen && $cors->bool('allowCredentials')) {
             yield Finding::error('Every website may use the ATPI together with cookies of the visitor.', 'Write one address in ATPI_CORS_ORIGIN, or set ATPI_CORS_CREDENTIALS=false.', 'ATPI_CORS_ORIGIN');
         }
         if ($atpi->section('auth')->bool('acceptLegacySignature')) {

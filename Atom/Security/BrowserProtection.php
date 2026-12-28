@@ -39,6 +39,8 @@ final readonly class BrowserProtection
             'X-Content-Type-Options' => $security['contentTypeOptions'] ?? '',
             'Referrer-Policy' => $security['referrerPolicy'] ?? '',
             'Permissions-Policy' => $security['permissionsPolicy'] ?? '',
+            'Content-Security-Policy' => $security['csp'] ?? '',
+            'Content-Security-Policy-Report-Only' => $security['cspReportOnly'] ?? '',
         ];
 
         return new self(
@@ -47,6 +49,16 @@ final readonly class BrowserProtection
             forceHttps: (bool) \filter_var($appConfig['forceHttps'] ?? false, \FILTER_VALIDATE_BOOL),
             appUrl: self::text($appConfig['uri'] ?? ''),
         );
+    }
+
+    /**
+     * PHP adds its version to every answer (`expose_php`). It is removed first, so also pages of errors at the start do not have it.
+     */
+    public static function hidePhpVersion(): void
+    {
+        if (!\headers_sent() && \array_any(\headers_list(), static fn(string $header): bool => \stripos($header, 'X-Powered-By: PHP/') === 0)) {
+            \header_remove('X-Powered-By');
+        }
     }
 
     /**
@@ -104,7 +116,7 @@ final readonly class BrowserProtection
     {
         $response->setCookie(self::REDIRECT_COOKIE, '1', \time() + self::REDIRECT_COOKIE_SECONDS, secure: false);
         $response->setHeader('Cache-Control', 'no-store');
-        $response->redirect($address, 302);
+        $response->redirectExternal($address, 302);
     }
 
     private static function hostOf(Request $request): string

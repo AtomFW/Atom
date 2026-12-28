@@ -35,6 +35,7 @@ return [
         'unauthorized' => 'The key is wrong, ended or was removed.',
         'forbidden' => 'You do not have permission to open this page',
         'foreign_page' => 'The request was refused, because it was not sent from a page of this site. Reload the page and try again.',
+        'foreign_redirect' => 'The redirect was refused, because its address leads outside this site.',
         'password' => 'Type your password again to do this.',
         'not_found' => 'The page was not found',
         'method' => 'This address does not accept this method.',

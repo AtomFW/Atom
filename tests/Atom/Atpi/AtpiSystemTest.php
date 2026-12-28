@@ -162,7 +162,7 @@ final class AtpiSystemTest extends TestCase
         );
         self::assertSame('', $optBody);
         self::assertSame(204, $optRes->getStatusCode());
-        self::assertSame('*', $optRes->getHeader('Access-Control-Allow-Origin'));
+        self::assertSame('https://panel.example', $optRes->getHeader('Access-Control-Allow-Origin'));
 
         // 2. Auto-wrapped array closure (`GET /atpi/v1/ping`)
         $pingRes = Response::createIsolated();
@@ -351,7 +351,7 @@ final class AtpiSystemTest extends TestCase
             $optRes,
         );
         self::assertSame(204, $optRes->getStatusCode());
-        self::assertSame('*', $optRes->getHeader('Access-Control-Allow-Origin'));
+        self::assertSame('https://panel.example', $optRes->getHeader('Access-Control-Allow-Origin'));
 
         $uploadRes = Response::createIsolated();
         $uploadJson = $app->handle(
@@ -557,6 +557,7 @@ final class AtpiSystemTest extends TestCase
                 'xmlRootElement' => $xmlRootElement,
                 'strictFormat' => true,
                 'skipUiOnPrefix' => true,
+                'cors' => ['allowOrigin' => 'https://panel.example'],
                 'auth' => ['hmacSecret' => 'test-hmac-secret-key-2026'],
             ],
             'updater' => [

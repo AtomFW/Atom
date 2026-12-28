@@ -10,6 +10,7 @@ use Atom\Atom;
 use Atom\Filter\TypeCaster;
 use Atom\Model;
 use Atom\Types\Point;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Generator;
 use LogicException;
 use PDOStatement;
@@ -246,6 +247,7 @@ abstract class DbModel extends Model
      * Inserts the current model instance into the database using non-destructive type extraction.
      *
      * @throws AllowedValueException When a value is not on the list of its column
+     * @throws UniqueConstraintViolationException When another record already has a value that must not repeat
      */
     public function save(): bool
     {

@@ -6,7 +6,9 @@ namespace Atom\HttpFoundation;
 
 use Atom\Atom;
 use Atom\Config\Settings;
+use Atom\Exception\UnsafeRedirectException;
 use Atom\HttpFoundation\Exception\ResponseFormatViolationException;
+use Atom\Security\RedirectGuard;
 use Closure;
 use Generator;
 use JsonSerializable;
@@ -746,29 +748,46 @@ class Response
     }
 
     /**
-     * Redirects the client to a sanitized URL (protected against CRLF header splitting).
+     * Sends the visitor to another page of this application: a path, an address under `APP_URL` or on a host from `APP_REDIRECT_HOSTS`.
+     *
+     * @throws UnsafeRedirectException When the address leads elsewhere, for example `//evil.example` given in a link
      */
     public function redirect(string $url, int|HttpStatus $statusCode = 302): void
+    {
+        $this->sendRedirect(RedirectGuard::forApplication()->check($url), $statusCode);
+    }
+
+    /**
+     * Sends the visitor to another site, such as a payment or a sign-in page. Never give it an address that came with the request.
+     *
+     * @throws UnsafeRedirectException When it is not a full HTTP address
+     */
+    public function redirectExternal(string $url, int|HttpStatus $statusCode = 302): void
+    {
+        $this->sendRedirect(RedirectGuard::checkExternal($url), $statusCode);
+    }
+
+    private function sendRedirect(string $safeUrl, int|HttpStatus $statusCode): void
     {
         if ($this->isStrictFormat() && $this->enforcedFormat->isDataFormat()) {
             throw new ResponseFormatViolationException(
                 $this->enforcedFormat,
-                "HTTP Redirect -> {$url}",
+                "HTTP Redirect -> {$safeUrl}",
                 "Browser HTML redirect is disallowed while strict '{$this->enforcedFormat->value}' mode is active.",
             );
         }
 
         $numericCode = $statusCode instanceof HttpStatus ? $statusCode->value : $statusCode;
-        $safeUrl = \str_replace(["\r", "\n", "\0"], '', $url);
         $this->status = $numericCode;
         $this->statusReason = "Redirect ({$numericCode}) -> {$safeUrl}";
         $this->headers['Location'] = $safeUrl;
 
         $probe = isset(Atom::$app) ? Atom::$app->probe : null;
         if ($probe !== null) {
-            $trace = \debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, 2);
-            $caller = $trace[0] ?? [];
-            $callerFnFrame = $trace[1] ?? [];
+            // The first frame is the call from redirect() or redirectExternal().
+            $trace = \debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, 3);
+            $caller = $trace[1] ?? [];
+            $callerFnFrame = $trace[2] ?? [];
             $this->statusOriginFile = isset($caller['file']) ? (string) $caller['file'] : null;
             $this->statusOriginLine = isset($caller['line']) ? (int) $caller['line'] : null;
             $fnName = isset($callerFnFrame['function'])

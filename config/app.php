@@ -560,6 +560,41 @@ return [
         'permissionsPolicy' => env('APP_SECURITY_PERMISSIONS_POLICY', 'camera=(), microphone=(), geolocation=()'),
 
         /**
+         * Content-Security-Policy header: from where a page may load scripts, styles and other content, and where it may send data.
+         *
+         * Add here the hosts that your views use. `'unsafe-inline'` stays because the views have scripts and `onclick` in HTML;
+         * remove it from `script-src` when yours do not. Whether other pages may show this one in a frame is decided by
+         * `frameOptions`. An empty text sends no header.
+         *
+         * @var string
+         */
+        'csp' => env(
+            'APP_SECURITY_CSP',
+            "default-src 'self'; "
+            . "script-src 'self' 'unsafe-inline' https://timonix.pl https://code.jquery.com https://cdnjs.cloudflare.com; "
+            . "style-src 'self' 'unsafe-inline' https://timonix.pl; "
+            . "font-src 'self' data: https://timonix.pl; "
+            . "img-src 'self' data: blob: https:; "
+            . "object-src 'none'; base-uri 'self'; form-action 'self'",
+        ),
+
+        /**
+         * Content-Security-Policy-Report-Only header, to try a stricter policy: the browser blocks nothing and writes in its
+         * console what it would block. Empty by default.
+         *
+         * @var string
+         */
+        'cspReportOnly' => env('APP_SECURITY_CSP_REPORT_ONLY', ''),
+
+        /**
+         * Other sites to which `redirect()` may send visitors, separated by commas, e.g. `pay.example.com,login.example.com:8443`.
+         * Paths and the host of `APP_URL` are always allowed.
+         *
+         * @var string
+         */
+        'redirectHosts' => (string) env('APP_REDIRECT_HOSTS', ''),
+
+        /**
          * Accept requests with an `Authorization: Bearer <token>` header.
          *
          * While it is false, such requests get 403. Signing in with OAuth tokens and Bearer keys of ATPI and of the MCP

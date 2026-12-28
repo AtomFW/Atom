@@ -188,9 +188,11 @@ final class AuditTest extends TestCase
         ];
         yield 'agents when the module is off' => [['mcp' => "'on' => true, 'auth' => ['on' => false]"], []];
         yield 'keys and other websites' => [
-            ['atpi' => "'cors' => ['allowCredentials' => true], 'auth' => ['hmacSecret' => 'abc123']"],
+            ['atpi' => "'cors' => ['allowOrigin' => '*', 'allowCredentials' => true], 'auth' => ['hmacSecret' => 'abc123']"],
             ['error ATPI_CORS_ORIGIN', 'warning ATPI_HMAC_SECRET'],
         ];
+        yield 'ATPI open to every website' => [['atpi' => "'cors' => ['allowOrigin' => '*']"], ['info ATPI_CORS_ORIGIN']];
+        yield 'ATPI for one website' => [['atpi' => "'cors' => ['allowOrigin' => 'https://a.example', 'allowCredentials' => true]"], []];
         yield 'database' => [
             ['database' => "'default' => 'mysql', 'choices' => ['mysql' => ['driver' => 'mysql', 'user' => 'root', 'password' => '']]"],
             ['error DB_PASSWORD', 'warning DB_USERNAME'],

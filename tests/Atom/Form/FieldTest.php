@@ -38,6 +38,21 @@ class FieldTest extends TestCase
         $this->assertEquals(Field::TYPE_PASSWORD, $field->type);
     }
 
+    public function testTypedPasswordIsNotSentBackInThePage(): void
+    {
+        $model = new class extends Model {
+            public string $password = 'Secret#1';
+
+            public function rules(): array
+            {
+                return [];
+            }
+        };
+
+        self::assertStringNotContainsString('Secret#1', new Field($model, 'password')->passwordField()->renderInput());
+        self::assertStringContainsString('Secret#1', new Field($model, 'password')->renderInput());
+    }
+
     /**
      * Test file field sets type.
      */

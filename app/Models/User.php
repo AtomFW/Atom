@@ -8,6 +8,7 @@ use Atom\Atom;
 use Atom\Structure\Cast;
 use Atom\User\PasswordHasher;
 use Atom\User\UserModel;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 
 final class User extends UserModel
 {
@@ -152,9 +153,13 @@ final class User extends UserModel
         ];
     }
 
+    /**
+     * Returns false with a message in `errors`, when somebody else took the name or the address after `validate()`.
+     */
     #[\Override]
     public function save(): bool
     {
+        $typedPassword = $this->password;
         $this->password = PasswordHasher::fromConfig()->hash($this->password);
 
         $nowSql = Atom::$app->datetime->now()->toSQL();
@@ -163,7 +168,16 @@ final class User extends UserModel
         $this->lastActiveAt = $nowSql;
         $this->lastLoginAt = $nowSql;
 
-        return parent::save();
+        try {
+            return parent::save();
+        } catch (UniqueConstraintViolationException $e) {
+            $this->password = $typedPassword;
+            if ($this->validate()) {
+                throw $e;
+            }
+
+            return false;
+        }
     }
 
     #[\Override]

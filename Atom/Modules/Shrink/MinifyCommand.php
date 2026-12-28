@@ -66,7 +66,11 @@ final readonly class MinifyCommand
             return 0;
         }
 
-        $shrink = new AssetMinifier($terminal->logger(), [...$resPaths, ...$defaultShrinkConfig]);
+        $shrink = new AssetMinifier($terminal->logger(), [
+            ...$resPaths,
+            ...$defaultShrinkConfig,
+            'allowedDirs' => [$sourceCssDir, $sourceJsDir, $targetCssDir, $targetJsDir],
+        ]);
 
         $bar = $terminal->createProgressBar($totalFiles);
         $bar->start('Starting asset minification');

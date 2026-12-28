@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Exception;
 
 use Atom\HttpFoundation\HttpStatus;
+use Atom\Security\RedirectGuard;
 use RuntimeException;
 
 /**
@@ -34,11 +35,31 @@ final class HttpResponseException extends RuntimeException
         );
     }
 
+    /**
+     * Allows the same addresses as `Response::redirect()`.
+     *
+     * @throws UnsafeRedirectException
+     */
     public static function redirect(string $url, int|HttpStatus $status = 302): self
+    {
+        return self::to(RedirectGuard::forApplication()->check($url), $status);
+    }
+
+    /**
+     * Leads to another site, as `Response::redirectExternal()`. Never give it an address that came with the request.
+     *
+     * @throws UnsafeRedirectException
+     */
+    public static function redirectExternal(string $url, int|HttpStatus $status = 302): self
+    {
+        return self::to(RedirectGuard::checkExternal($url), $status);
+    }
+
+    private static function to(string $safeUrl, int|HttpStatus $status): self
     {
         return new self(
             status: $status instanceof HttpStatus ? $status->value : $status,
-            headers: ['Location' => \str_replace(["\r", "\n", "\0"], '', $url)],
+            headers: ['Location' => $safeUrl],
         );
     }
 }

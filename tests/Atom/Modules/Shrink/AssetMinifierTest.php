@@ -45,7 +45,7 @@ class AssetMinifierTest extends TestCase
         }
 
         $this->logger = $this->createMock(T4LOG::class);
-        $this->shrink = new AssetMinifier($this->logger, $this->options);
+        $this->shrink = new AssetMinifier($this->logger, [...$this->options, 'resources' => $this->fixturesDir . '/']);
     }
 
     protected function tearDown(): void
@@ -336,6 +336,80 @@ class AssetMinifierTest extends TestCase
         // Test save method with empty paths (will throw exceptions)
         $this->expectException(\Exception::class);
         $this->shrink->save();
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function foreignFiles(): iterable
+    {
+        yield 'secrets' => ['.env'];
+        yield 'stylesheet outside the folder' => ['outside.css'];
+        yield 'folder with a similar name' => ['assets-other/a.css'];
+        yield 'way back' => ['assets/../outside.css'];
+        yield 'not a stylesheet' => ['assets/notes.txt'];
+        yield 'secrets in the folder' => ['assets/.env'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('foreignFiles')]
+    public function testOnlyStylesheetsInTheAllowedFolderAreReadAndWritten(string $file): void
+    {
+        foreach (['assets', 'assets-other'] as $directory) {
+            mkdir("{$this->fixturesDir}/{$directory}");
+        }
+        file_put_contents("{$this->fixturesDir}/{$file}", 'SECRET=1');
+        file_put_contents("{$this->fixturesDir}/assets/good.css", 'a { color: red; }');
+        $shrink = new AssetMinifier($this->logger, ['resources' => $this->fixturesDir . '/assets/']);
+        $path = "{$this->fixturesDir}/{$file}";
+        $good = "{$this->fixturesDir}/assets/good.css";
+
+        self::assertSame('a{color:red}', $shrink->css($good));
+        $attempts = [
+            fn() => $shrink->css($path),
+            fn() => $shrink->js($path),
+            fn() => $shrink->addCss($path),
+            fn() => $shrink->join('css', [$path], $good),
+            fn() => $shrink->join('css', [$good], $path),
+            fn() => $shrink->cssWithSave($good, $path),
+        ];
+        foreach ($attempts as $number => $attempt) {
+            try {
+                $attempt();
+                self::fail("Attempt {$number} was not refused.");
+            } catch (FileNotFoundException) {
+                self::assertSame('SECRET=1', file_get_contents($path));
+            }
+        }
+    }
+
+    public function testFolderOutsideIsNotScanned(): void
+    {
+        $shrink = new AssetMinifier($this->logger, ['resources' => $this->fixturesDir . '/assets/']);
+        mkdir($this->fixturesDir . '/assets');
+        $shrink->autoScanCssDir($this->fixturesDir . '/assets');
+
+        $this->expectException(FileNotFoundException::class);
+        $shrink->autoScanCssDir($this->fixturesDir);
+    }
+
+    public function testWithoutConfiguredFoldersNothingIsRead(): void
+    {
+        file_put_contents($this->fixturesDir . '/test.css', 'a { color: red; }');
+
+        $this->expectException(FileNotFoundException::class);
+        (new AssetMinifier($this->logger, []))->css($this->fixturesDir . '/test.css');
+    }
+
+    public function testStylesheetCannotBringInAnotherFile(): void
+    {
+        $secret = $this->fixturesDir . '/secret.txt';
+        file_put_contents($secret, 'SECRET=1');
+        // The library opens a content that is a path, and `@import` from the root of the disk.
+        $rooted = (string) preg_replace('~^[A-Za-z]:~', '', str_replace('\\', '/', $secret));
+        foreach ([$secret, "@import \"{$rooted}\";"] as $number => $content) {
+            file_put_contents("{$this->fixturesDir}/{$number}.css", $content);
+            self::assertStringNotContainsString('SECRET', $this->shrink->css("{$this->fixturesDir}/{$number}.css"));
+        }
     }
 
     /**

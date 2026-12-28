@@ -45,7 +45,7 @@ class ResponseTest extends TestCase
         $response = new TestableResponse();
         
         $this->expectOutputString('');
-        $response->redirect('https://example.com');
+        $response->redirectExternal('https://example.com');
         
         // Check if redirect header is set (we can't directly test this in isolation)
         $this->assertTrue(true);
@@ -249,7 +249,7 @@ class ResponseTest extends TestCase
         $this->expectOutputString('');
         
         try {
-            $response->redirect('https://example.com');
+            $response->redirectExternal('https://example.com');
         } catch (ExitSignal $e) {
             // We expect this to throw a fatal error due to exit, so catch it
             $this->addToAssertionCount(1); // Mark test as passed

@@ -17,6 +17,7 @@ final class FrameworkText
         'You don\'t have permission to access this page' => 'error.forbidden',
         'The request was refused, because it was not sent from a page of this site. Reload the page and try again.' => 'error.foreign_page',
         'The key is wrong, ended or was removed.' => 'error.unauthorized',
+        'The redirect was refused, because its address leads outside this site.' => 'error.foreign_redirect',
         'Type your password again to do this.' => 'error.password',
         'Page not found' => 'error.not_found',
         'This address does not accept this method.' => 'error.method',

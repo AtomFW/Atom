@@ -303,6 +303,7 @@ class Atom
     public function __construct(string $rootDir, ?RuntimeDetector $runtimeOverride = null)
     {
         $bootStartNs = \hrtime(true);
+        BrowserProtection::hidePhpVersion();
         $resolvedRoot = $rootDir !== '' ? \realpath($rootDir) : false;
         if ($resolvedRoot === false) {
             throw new RuntimeException('Invalid base path configuration specified.');

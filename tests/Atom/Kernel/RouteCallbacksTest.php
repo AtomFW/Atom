@@ -182,6 +182,25 @@ final class RouteCallbacksTest extends TestCase
         self::assertSame('<body><b>n</b>1</body>', $this->answer('GET', '/fixed')[1]);
     }
 
+    public function testRedirectLeadsElsewhereOnlyWhenTheRouteSaysSo(): void
+    {
+        $this->router->redirect('/docs/{page}', 'https://docs.example/{page}');
+        $this->router->redirect('/old/{a:.*}/to/{b:.+}', '/{a}/{b}');
+        $this->router->get('/next', static function (Request $request, Response $response): string {
+            $response->redirect((string) $request->input('next'));
+
+            return '';
+        });
+
+        self::assertSame('https://docs.example/start', $this->send('GET', '/docs/start')[2]->getHeader('Location'));
+        self::assertSame('/x/evil.example', $this->send('GET', '/old/x/to/evil.example')[2]->getHeader('Location'));
+        foreach (['/old//to/evil.example', '/next?next=//evil.example', '/next?next=https://evil.example/'] as $address) {
+            [$status, , $response] = $this->send('GET', $address);
+            self::assertSame([400, null], [$status, $response->getHeader('Location')], $address);
+        }
+        self::assertSame('/cart', $this->send('GET', '/next?next=/cart')[2]->getHeader('Location'));
+    }
+
     public function testRedirectKeepsPartsOfTheAddress(): void
     {
         $this->router->redirect('/product/{id}/{name:.+}', '/shop/{id}?name={name}', 301);

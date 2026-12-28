@@ -20,9 +20,9 @@ $form = new Form();
             <?php echo $form->field($model, 'lastName') ?>
         </div>
     </div>
-    <?php // echo $form->field($model, 'email', )->emailField() ?>
-    <?php // echo $form->field($model, 'password')->passwordField() ?>
-    <?php // echo $form->field($model, 'passwordConfirm')->passwordField() ?>
+    <?php echo $form->field($model, 'email')->emailField() ?>
+    <?php echo $form->field($model, 'password')->passwordField() ?>
+    <?php echo $form->field($model, 'passwordConfirm')->passwordField() ?>
     <?php // echo $form->textareaField($model, 'textarea') ?>
     <?php // echo $form->selectField($model, 'optionone') ?>
     <?php // echo $form->progressField($model, 'pro') ?>

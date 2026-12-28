@@ -225,6 +225,7 @@ class Router
 
     /**
      * Sends visitors to another address, which may use parts of the old one: `redirect('/product/{id}', '/shop/{id}', 301)`.
+     * An address of another site works only when `$to` itself begins with `https://` or `http://`.
      */
     public function redirect(string $from, string $to, int $status = 302): void
     {
@@ -236,7 +237,12 @@ class Router
             foreach ($request->getRouteParams() as $name => $value) {
                 $parts["{{$name}}"] = \rawurlencode(Settings::text($value));
             }
-            $response->redirect(\strtr($to, $parts), $status);
+            $address = \strtr($to, $parts);
+            if (\preg_match('~^https?://~i', $to) === 1) {
+                $response->redirectExternal($address, $status);
+            } else {
+                $response->redirect($address, $status);
+            }
 
             return '';
         }, ['public' => true]);

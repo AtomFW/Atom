@@ -35,6 +35,7 @@ return [
         'unauthorized' => 'Klucz jest niepoprawny, wygasł lub został usunięty.',
         'forbidden' => 'Nie masz uprawnień do otwarcia tej strony',
         'foreign_page' => 'Żądanie zostało odrzucone, bo nie wysłano go ze strony tego serwisu. Odśwież stronę i spróbuj ponownie.',
+        'foreign_redirect' => 'Przekierowanie zostało odrzucone, bo jego adres prowadzi poza ten serwis.',
         'password' => 'Wpisz ponownie hasło, aby to zrobić.',
         'not_found' => 'Nie znaleziono strony',
         'method' => 'Ten adres nie przyjmuje takiej metody.',

@@ -144,6 +144,20 @@ final class RoutingAnswersTest extends TestCase
         return [$this->app->handle(Request::fromRequest($method, $address), $response), $response];
     }
 
+    public function testOtherSitesMayCallAtpiOnlyWhenTheyAreAllowed(): void
+    {
+        foreach ([[[], null], [['allowCredentials' => true], null], [['allowOrigin' => '*'], '*'], [['allowOrigin' => 'https://a.test'], 'https://a.test'], [['on' => false, 'allowOrigin' => '*'], null]] as [$cors, $expected]) {
+            $response = Response::createIsolated();
+            $atpi = new Atpi($this->app->router, null, null, null, ['on' => true, 'cors' => $cors]);
+            $atpi->applyCorsHeaders($response);
+
+            self::assertSame($expected, $response->getHeader('Access-Control-Allow-Origin'));
+            self::assertSame($expected ?? '', $atpi->corsOrigin());
+            self::assertFalse($atpi->corsAllowsCredentials());
+            self::assertSame($expected !== null, $response->hasHeader('Access-Control-Allow-Methods'));
+        }
+    }
+
     public function testListOfOriginsIsRefusedInsteadOfLettingEverySiteIn(): void
     {
         $this->expectException(InvalidArgumentException::class);

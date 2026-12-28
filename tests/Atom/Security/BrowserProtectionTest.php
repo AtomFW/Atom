@@ -22,6 +22,7 @@ final class BrowserProtectionTest extends TestCase
             'contentTypeOptions' => 'nosniff',
             'referrerPolicy' => 'strict-origin-when-cross-origin',
             'permissionsPolicy' => 'camera=()',
+            'csp' => "default-src 'self'",
         ],
     ];
 
@@ -35,6 +36,38 @@ final class BrowserProtectionTest extends TestCase
         self::assertSame('strict-origin-when-cross-origin', $response->getHeader('Referrer-Policy'));
         self::assertSame('camera=()', $response->getHeader('Permissions-Policy'));
         self::assertSame('max-age=31536000', $response->getHeader('Strict-Transport-Security'));
+        self::assertSame("default-src 'self'", $response->getHeader('Content-Security-Policy'));
+        self::assertNull($response->getHeader('Content-Security-Policy-Report-Only'));
+    }
+
+    public function testStricterPolicyMayBeTriedWithoutBlocking(): void
+    {
+        $response = Response::createIsolated();
+        BrowserProtection::fromConfig(['security' => ['on' => true, 'csp' => '', 'cspReportOnly' => "script-src 'self'"]])
+            ->addHeaders(self::request([]), $response);
+
+        self::assertNull($response->getHeader('Content-Security-Policy'));
+        self::assertSame("script-src 'self'", $response->getHeader('Content-Security-Policy-Report-Only'));
+    }
+
+    public function testDefaultPolicyStopsForeignContent(): void
+    {
+        $config = require \dirname(__DIR__, 3) . '/config/app.php';
+        $response = Response::createIsolated();
+        BrowserProtection::fromConfig($config)->addHeaders(self::request([]), $response);
+        $policy = [];
+        foreach (\explode(';', (string) $response->getHeader('Content-Security-Policy')) as $part) {
+            [$name, $sources] = [...\explode(' ', \trim($part), 2), ''];
+            $policy[$name] = \explode(' ', $sources);
+        }
+
+        self::assertSame(["'self'"], $policy['default-src']);
+        self::assertSame(["'none'"], $policy['object-src']);
+        self::assertSame(["'self'"], $policy['base-uri']);
+        self::assertSame(["'self'"], $policy['form-action']);
+        foreach (['*', 'http:', 'https:', 'data:', "'unsafe-eval'"] as $source) {
+            self::assertNotContains($source, $policy['script-src']);
+        }
     }
 
     public function testTurnedOffHeadersAreNotSent(): void

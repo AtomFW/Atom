@@ -116,11 +116,14 @@ return [
         'on' => (bool) env('ATPI_CORS_ON', true),
 
         /**
-         * Allowed `Origin` value ('*' or explicit origin URL).
+         * Another site whose pages may call the endpoints from a browser, e.g. `https://panel.example.com`.
+         *
+         * Empty: only pages of this site. `*` lets every site in, so use it only when all endpoints are public and none needs
+         * a key or a token. Programs outside a browser do not depend on this setting.
          *
          * @var string
          */
-        'allowOrigin' => (string) env('ATPI_CORS_ORIGIN', '*'),
+        'allowOrigin' => (string) env('ATPI_CORS_ORIGIN', ''),
 
         /**
          * Allowed HTTP methods for CORS preflight.

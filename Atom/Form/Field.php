@@ -62,7 +62,8 @@ class Field extends BaseField
     public function renderInput(): string
     {
         $inputClass = $this->resolveInputClass();
-        $inputValue = $this->resolveInputValue();
+        // A password typed before is never sent back in the page.
+        $inputValue = $this->type === self::TYPE_PASSWORD ? '' : $this->resolveInputValue();
         $extraProps = $this->model->property($this->attribute);
 
         return \sprintf(

@@ -16,6 +16,8 @@ use SplFileInfo;
 /**
  * Stateless CSS & JS asset minifier without shared static minifier state (Swoole-safe)
  * and SMB/Samba-safe stream I/O.
+ *
+ * Reads and writes only `.css` and `.js` files in the folders of resources and assets, and in `allowedDirs` of the options.
  */
 final class AssetMinifier
 {
@@ -39,51 +41,26 @@ final class AssetMinifier
 
     public function addCss(string $path): void
     {
-        if (!\is_file($path)) {
-            $this->logger->error(
-                \sprintf('File css not found: %s', $path),
-                ['path' => $path, 'type' => 'FileNotFoundException'],
-            );
-            throw new FileNotFoundException();
-        }
+        $this->assertSource('css', $path);
 
         $this->cssPaths[] = $path;
     }
 
     public function css(string $path): string
     {
-        if (!\is_file($path)) {
-            $this->logger->error(
-                \sprintf('File css single not found: %s', $path),
-                ['path' => $path, 'type' => 'FileNotFoundException'],
-            );
-            throw new FileNotFoundException();
-        }
+        $this->assertSource('css', $path);
 
-        $css = new Minify\CSS();
+        $css = self::minifier('css');
         $css->add($this->readAsset($path));
         return $css->minify();
     }
 
     public function cssWithSave(string $path, string $targetPath): string
     {
-        if (!\is_file($path)) {
-            $this->logger->error(
-                \sprintf('File css single with save not found: %s', $path),
-                ['path' => $path, 'type' => 'FileNotFoundException'],
-            );
-            throw new FileNotFoundException();
-        }
+        $this->assertSource('css', $path);
+        $this->assertSource('css', $targetPath);
 
-        if (!\file_exists($targetPath)) {
-            $this->logger->error(
-                \sprintf('File css single with save not found for save: %s', $targetPath),
-                ['path' => $targetPath, 'type' => 'FileNotFoundException'],
-            );
-            throw new FileNotFoundException();
-        }
-
-        $css = new Minify\CSS();
+        $css = self::minifier('css');
         $css->add($this->readAsset($path));
         $minified = $css->minify();
         $this->writeAsset($targetPath, $minified);
@@ -101,6 +78,8 @@ final class AssetMinifier
             throw new FileNotFoundException();
         }
 
+        $this->assertInside($dirPath);
+
         $scanDir = $this->option->bool('onlyRootDir')
             ? $dirPath . $this->option->string('rootCssDir', $this->option->string('rootCssDirName'))
             : $dirPath;
@@ -110,51 +89,26 @@ final class AssetMinifier
 
     public function addJs(string $path): void
     {
-        if (!\is_file($path)) {
-            $this->logger->error(
-                \sprintf('File js not found: %s', $path),
-                ['path' => $path, 'type' => 'FileNotFoundException'],
-            );
-            throw new FileNotFoundException();
-        }
+        $this->assertSource('js', $path);
 
         $this->jsPaths[] = $path;
     }
 
     public function js(string $path): string
     {
-        if (!\is_file($path)) {
-            $this->logger->error(
-                \sprintf('File js single not found: %s', $path),
-                ['path' => $path, 'type' => 'FileNotFoundException'],
-            );
-            throw new FileNotFoundException();
-        }
+        $this->assertSource('js', $path);
 
-        $js = new Minify\JS();
+        $js = self::minifier('js');
         $js->add($this->readAsset($path));
         return $js->minify();
     }
 
     public function jsWithSave(string $path, string $targetPath): string
     {
-        if (!\is_file($path)) {
-            $this->logger->error(
-                \sprintf('File js single with save not found: %s', $path),
-                ['path' => $path, 'type' => 'FileNotFoundException'],
-            );
-            throw new FileNotFoundException();
-        }
+        $this->assertSource('js', $path);
+        $this->assertSource('js', $targetPath);
 
-        if (!\file_exists($targetPath)) {
-            $this->logger->error(
-                \sprintf('File js single with save not found for save: %s', $targetPath),
-                ['path' => $targetPath, 'type' => 'FileNotFoundException'],
-            );
-            throw new FileNotFoundException();
-        }
-
-        $js = new Minify\JS();
+        $js = self::minifier('js');
         $js->add($this->readAsset($path));
         $minified = $js->minify();
         $this->writeAsset($targetPath, $minified);
@@ -171,6 +125,8 @@ final class AssetMinifier
             );
             throw new FileNotFoundException();
         }
+
+        $this->assertInside($dirPath);
 
         $scanDir = $this->option->bool('onlyRootDir')
             ? $dirPath . $this->option->string('rootDir', $this->option->string('rootJsDirName'))
@@ -217,7 +173,7 @@ final class AssetMinifier
         }
 
         if ($this->option->bool('singleFile')) {
-            $cssMinifier = new Minify\CSS();
+            $cssMinifier = self::minifier('css');
             foreach ($this->cssPaths as $path) {
                 $cssMinifier->add($this->readAsset($path));
             }
@@ -225,7 +181,7 @@ final class AssetMinifier
             $cssOut = $this->option->string('assetsCssRootMainPath') . $this->option->string('cssSingleFileName') . '.min.css';
             $this->writeAsset($cssOut, $cssMinifier->minify());
 
-            $jsMinifier = new Minify\JS();
+            $jsMinifier = self::minifier('js');
             foreach ($this->jsPaths as $path) {
                 $jsMinifier->add($this->readAsset($path));
             }
@@ -238,7 +194,7 @@ final class AssetMinifier
         }
 
         foreach ($this->cssPaths as $path) {
-            $css = new Minify\CSS();
+            $css = self::minifier('css');
             $css->add($this->readAsset($path));
 
             $outPath = \str_replace(
@@ -251,7 +207,7 @@ final class AssetMinifier
         }
 
         foreach ($this->jsPaths as $path) {
-            $js = new Minify\JS();
+            $js = self::minifier('js');
             $js->add($this->readAsset($path));
 
             $outPath = \str_replace(
@@ -274,12 +230,121 @@ final class AssetMinifier
      */
     public function join(string $type, array $paths, string $targetPath): void
     {
-        $minifier = $type === 'css' ? new Minify\CSS() : new Minify\JS();
+        $minifier = self::minifier($type);
         foreach ($paths as $path) {
+            $this->assertSource($type, $path);
             $minifier->add($this->readAsset($path));
         }
 
+        $this->assertType($type, $targetPath);
+        $this->assertInside($targetPath);
         $this->writeAsset($targetPath, $minifier->minify());
+    }
+
+    /**
+     * Reads and writes only stylesheets and scripts in the folders of the application, whatever path the caller gives.
+     *
+     * @param 'css'|'js' $type
+     */
+    private function assertSource(string $type, string $path): void
+    {
+        if (!\is_file($path)) {
+            $this->refuse($path, "File {$type} not found: {$path}");
+        }
+        $this->assertType($type, (string) \realpath($path));
+        $this->assertInside($path);
+    }
+
+    private function assertType(string $type, string $path): void
+    {
+        if (\strtolower(\pathinfo($path, \PATHINFO_EXTENSION)) !== $type) {
+            $this->refuse($path, "It is not a {$type} file: {$path}");
+        }
+    }
+
+    private function assertInside(string $path): void
+    {
+        $canonical = self::canonical($path);
+        foreach ($canonical === null ? [] : $this->allowedDirs() as $directory) {
+            if (\str_starts_with($canonical . \DIRECTORY_SEPARATOR, $directory . \DIRECTORY_SEPARATOR)) {
+                return;
+            }
+        }
+        $this->refuse($path, "The path leads outside the folders of assets: {$path}");
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function allowedDirs(): array
+    {
+        $directories = $this->option->all()['allowedDirs'] ?? [];
+        $directories = \is_array($directories) ? \array_filter($directories, \is_string(...)) : [];
+        foreach (['resources', 'assets', 'resourcesCssDirPath', 'resourcesJsDirPath', 'assetsCssDirPath', 'assetsJsDirPath'] as $name) {
+            $directories[] = $this->option->string($name);
+        }
+
+        $found = [];
+        foreach ($directories as $directory) {
+            $canonical = $directory === '' ? null : self::canonical($directory);
+            // The root of a disk would allow everything.
+            if ($canonical !== null && \dirname($canonical) !== $canonical) {
+                $found[] = $canonical;
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * Real path without symbolic links. A part that does not exist yet stays as written, but must not have `..`.
+     */
+    private static function canonical(string $path): ?string
+    {
+        $missing = '';
+        $existing = \rtrim($path, '/\\');
+        while ($existing !== '' && !\file_exists($existing) && \dirname($existing) !== $existing) {
+            $name = \basename($existing);
+            if ($name === '..') {
+                return null;
+            }
+            $missing = \DIRECTORY_SEPARATOR . $name . $missing;
+            $existing = \rtrim(\dirname($existing), '/\\');
+        }
+        $real = \realpath($existing === '' ? \DIRECTORY_SEPARATOR : $existing);
+
+        return $real === false ? null : \rtrim($real, '/\\') . $missing;
+    }
+
+    private function refuse(string $path, string $message): never
+    {
+        $this->logger->error($message, ['path' => $path, 'type' => 'FileNotFoundException']);
+
+        throw new FileNotFoundException();
+    }
+
+    /**
+     * The library would also read every file named in `@import` or given as the content, so it may not open files at all.
+     *
+     * @param 'css'|'js' $type
+     */
+    private static function minifier(string $type): Minify\Minify
+    {
+        return $type === 'css'
+            ? new class extends Minify\CSS {
+                #[\Override]
+                protected function canImportFile($path): bool
+                {
+                    return false;
+                }
+            }
+            : new class extends Minify\JS {
+                #[\Override]
+                protected function canImportFile($path): bool
+                {
+                    return false;
+                }
+            };
     }
 
     private function readAsset(string $path): string

@@ -79,6 +79,10 @@ These protections work without any configuration. The variables in brackets chan
 |---|---|
 | Bearer tokens | Requests with an `Authorization: Bearer` header get 403. OAuth tokens and Bearer keys of ATPI and MCP work only after `APP_SECURITY_ALLOW_BEARER=true`; `X-API-Key` and Basic credentials do not need it |
 | Forms (CSRF) | `POST`, `PUT`, `PATCH` and `DELETE` requests from pages of other sites get 403. `Form::begin()` adds the token; in hand-written forms use `Form::csrfField()`. Requests with an allowed Bearer token, an API key or no session cookie are not affected. Sites and paths that must be open, such as a payment return page: `APP_SECURITY_CSRF_TRUSTED_ORIGINS`, `APP_SECURITY_CSRF_EXCEPT` |
+| Content Security Policy | Pages load scripts, styles and fonts only from this site and the hosts listed in `csp` of `config/app.php`, and send forms only here. Add the hosts of your views, or try a policy without blocking first (`APP_SECURITY_CSP`, `APP_SECURITY_CSP_REPORT_ONLY`) |
+| ATPI in browsers | Pages of other sites cannot call ATPI. Allow one in `ATPI_CORS_ORIGIN`; use `*` only for public data, without keys and tokens |
+| PHP version | Atom removes the `X-Powered-By` header of PHP. For files that work without Atom set `expose_php=Off` in `php.ini` |
+| Redirects | `redirect()` leads only to paths, the host of `APP_URL` and the hosts in `APP_REDIRECT_HOSTS`; another address gets 400. For a payment or sign-in page chosen by the application use `redirectExternal()` |
 | Permissions | Whatever nobody allowed is refused, and a refusal wins over every permission. See [Permissions](#permissions) |
 | Allowed values | A model does not store a role, a status or another value that is not on the list of its column (`DB_ALLOWED_VALUES_CHECK`). See [Allowed Values](#allowed-values) |
 | Accounts | Only accounts with the status `active` or `pending_verification` can sign in or use OAuth tokens and API keys |

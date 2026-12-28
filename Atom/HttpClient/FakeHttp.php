@@ -25,7 +25,9 @@ final class FakeHttp
     /**
      * @param array<string, mixed>|Closure(HttpRequest): mixed $responses
      */
-    public function __construct(private readonly array|Closure $responses) {}
+    public function __construct(private readonly array|Closure $responses)
+    {
+    }
 
     /**
      * @internal

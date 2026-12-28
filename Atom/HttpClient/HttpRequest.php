@@ -29,7 +29,8 @@ final readonly class HttpRequest
         #[SensitiveParameter]
         public mixed $body,
         public HttpOptions $options,
-    ) {}
+    ) {
+    }
 
     /**
      * @param array<string, mixed> $query

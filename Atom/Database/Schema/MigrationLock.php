@@ -20,7 +20,9 @@ final readonly class MigrationLock
 {
     private const int RETRY_MICROSECONDS = 200_000;
 
-    public function __construct(private Connection $connection) {}
+    public function __construct(private Connection $connection)
+    {
+    }
 
     /**
      * Runs the callback while holding the lock. After `$timeoutSeconds` without the lock it runs anyway,

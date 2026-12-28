@@ -7,4 +7,6 @@ namespace Atom\HttpClient\Exception;
 /**
  * The connection, the response, or the awaited condition did not arrive in time.
  */
-class TimeoutException extends ConnectionException {}
+class TimeoutException extends ConnectionException
+{
+}

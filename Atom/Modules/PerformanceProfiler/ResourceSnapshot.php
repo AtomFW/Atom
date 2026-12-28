@@ -24,7 +24,8 @@ final readonly class ResourceSnapshot
         public int $diskReadBytes = 0,
         public int $diskWriteBytes = 0,
         public int $includedFilesCount = 0,
-    ) {}
+    ) {
+    }
 
     /**
      * Captures an instantaneous process resource snapshot (`O(1)` syscalls).

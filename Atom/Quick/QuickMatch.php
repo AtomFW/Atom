@@ -15,7 +15,8 @@ final readonly class QuickMatch
         public string $problem,
         public int $depth,
         public bool $isForbidden = false,
-    ) {}
+    ) {
+    }
 
     public static function found(mixed $value): self
     {

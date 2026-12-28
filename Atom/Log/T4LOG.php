@@ -285,7 +285,7 @@ class T4LOG implements LoggerInterface
 
         $this->agentAnonymizer = new LogAnonymizer(
             projectRoot: $projectRoot,
-            salt: $agent->string('salt', $settings->string('agentSalt', 'atom-agent-telemetry')),
+            salt: $agent->string('salt', $settings->string('agentSalt')),
             relativePaths: $agent->bool('relativePaths', $settings->bool('agentRelativePaths', true)),
             anonymizeSensitive: $agent->bool('anonymizeSensitive', $settings->bool('agentAnonymizeSensitive', true)),
             knownDbNames: [...$dbTargets['dbNames'], ...Settings::texts($agent->section('knownDbNames')->all())],
@@ -808,6 +808,7 @@ class T4LOG implements LoggerInterface
     /**
      * Enables or reconfigures separate agent-ready anonymized logs with relative project paths.
      *
+     * @param string $salt Empty means the one drawn by this installation
      * @param array<string, mixed> $databaseConfig
      */
     public function configureAgentLog(
@@ -816,7 +817,7 @@ class T4LOG implements LoggerInterface
         bool $relativePaths = true,
         bool $anonymizeSensitive = true,
         #[SensitiveParameter]
-        string $salt = 'atom-agent-telemetry',
+        string $salt = '',
         string $format = 'jsonl',
         #[SensitiveParameter]
         array $databaseConfig = [],

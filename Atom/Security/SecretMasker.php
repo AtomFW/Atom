@@ -54,7 +54,8 @@ final readonly class SecretMasker
 
     public function __construct(
         private Randomizer $randomizer = new Randomizer(new Secure()),
-    ) {}
+    ) {
+    }
 
     /**
      * Masks a single secret value.

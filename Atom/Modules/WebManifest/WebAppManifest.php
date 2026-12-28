@@ -82,26 +82,115 @@ final class WebAppManifest implements JsonSerializable, Stringable
         return $this;
     }
 
-    public function setName(string $name): static { $this->data['name'] = $name; return $this; }
-    public function getName(): ?string { return $this->text('name'); }
-    public function setShortName(string $short): static { $this->data['short_name'] = $short; return $this; }
-    public function getShortName(): ?string { return $this->text('short_name'); }
-    public function setStartUrl(string $url): static { $this->data['start_url'] = $url; return $this; }
-    public function getStartUrl(): string { return $this->text('start_url') ?? '/'; }
-    public function setScope(string $scope): static { $this->data['scope'] = $scope; return $this; }
-    public function getScope(): ?string { return $this->text('scope'); }
-    public function setDisplay(string $display): static { $this->data['display'] = $display; return $this; }
-    public function getDisplay(): ?string { return $this->text('display'); }
-    public function setThemeColor(string $color): static { $this->data['theme_color'] = $color; return $this; }
-    public function getThemeColor(): ?string { return $this->text('theme_color'); }
-    public function setBackgroundColor(string $color): static { $this->data['background_color'] = $color; return $this; }
-    public function getBackgroundColor(): ?string { return $this->text('background_color'); }
-    public function setDescription(string $description): static { $this->data['description'] = $description; return $this; }
-    public function getDescription(): ?string { return $this->text('description'); }
-    public function setLang(string $lang): static { $this->data['lang'] = $lang; return $this; }
-    public function getLang(): ?string { return $this->text('lang'); }
-    public function setDir(string $dir): static { $this->data['dir'] = $dir; return $this; }
-    public function getDir(): ?string { return $this->text('dir'); }
+    public function setName(string $name): static
+    {
+        $this->data['name'] = $name;
+        return $this;
+    }
+
+    public function getName(): ?string
+    {
+        return $this->text('name');
+    }
+
+    public function setShortName(string $short): static
+    {
+        $this->data['short_name'] = $short;
+        return $this;
+    }
+
+    public function getShortName(): ?string
+    {
+        return $this->text('short_name');
+    }
+
+    public function setStartUrl(string $url): static
+    {
+        $this->data['start_url'] = $url;
+        return $this;
+    }
+
+    public function getStartUrl(): string
+    {
+        return $this->text('start_url') ?? '/';
+    }
+
+    public function setScope(string $scope): static
+    {
+        $this->data['scope'] = $scope;
+        return $this;
+    }
+
+    public function getScope(): ?string
+    {
+        return $this->text('scope');
+    }
+
+    public function setDisplay(string $display): static
+    {
+        $this->data['display'] = $display;
+        return $this;
+    }
+
+    public function getDisplay(): ?string
+    {
+        return $this->text('display');
+    }
+
+    public function setThemeColor(string $color): static
+    {
+        $this->data['theme_color'] = $color;
+        return $this;
+    }
+
+    public function getThemeColor(): ?string
+    {
+        return $this->text('theme_color');
+    }
+
+    public function setBackgroundColor(string $color): static
+    {
+        $this->data['background_color'] = $color;
+        return $this;
+    }
+
+    public function getBackgroundColor(): ?string
+    {
+        return $this->text('background_color');
+    }
+
+    public function setDescription(string $description): static
+    {
+        $this->data['description'] = $description;
+        return $this;
+    }
+
+    public function getDescription(): ?string
+    {
+        return $this->text('description');
+    }
+
+    public function setLang(string $lang): static
+    {
+        $this->data['lang'] = $lang;
+        return $this;
+    }
+
+    public function getLang(): ?string
+    {
+        return $this->text('lang');
+    }
+
+    public function setDir(string $dir): static
+    {
+        $this->data['dir'] = $dir;
+        return $this;
+    }
+
+    public function getDir(): ?string
+    {
+        return $this->text('dir');
+    }
 
     private function text(string $key): ?string
     {

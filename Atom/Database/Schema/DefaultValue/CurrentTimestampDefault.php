@@ -19,7 +19,9 @@ use Doctrine\DBAL\Schema\DefaultExpression;
  */
 final readonly class CurrentTimestampDefault implements DefaultExpression
 {
-    public function __construct(private int $precision = 3) {}
+    public function __construct(private int $precision = 3)
+    {
+    }
 
     #[\Override]
     public function toSQL(AbstractPlatform $platform): string

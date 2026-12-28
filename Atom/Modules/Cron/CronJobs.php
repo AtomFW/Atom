@@ -21,7 +21,8 @@ final readonly class CronJobs
         private array $jobs = [],
         private CronTimingMode $timingMode = CronTimingMode::Late,
         private float $halfThresholdRatio = 0.5,
-    ) {}
+    ) {
+    }
 
     public function withJob(string $name, Duration $interval, callable $callback): self
     {

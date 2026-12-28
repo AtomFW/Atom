@@ -9,4 +9,6 @@ use RuntimeException;
 /**
  * Base of every exception thrown by `Atom\HttpClient`. Messages never contain credentials or query strings.
  */
-class HttpClientException extends RuntimeException {}
+class HttpClientException extends RuntimeException
+{
+}

@@ -36,7 +36,8 @@ final readonly class ServerIdentity
         public bool $isStored,
         private string $root,
         private array $hosts = [],
-    ) {}
+    ) {
+    }
 
     /**
      * Identity of the running application, also in a command that works without the kernel.

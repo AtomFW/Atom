@@ -19,7 +19,8 @@ final readonly class ExchangePeerRule
         public array $allowedChannels = ['*'],
         public ?string $signingPublicKeyHex = null,
         public array $scopes = ['*'],
-    ) {}
+    ) {
+    }
 
     public function allowsChannel(string $channel): bool
     {

@@ -167,16 +167,7 @@ class Atom
     }
 
     public ?UserModel $user {
-        get {
-            $scope = $this->scope();
-            $resolver = $scope->userResolver;
-            if ($resolver !== null) {
-                $scope->userResolver = null;
-                $resolver();
-            }
-
-            return $scope->user;
-        }
+        get => $this->recognizedUser();
         set {
             $scope = $this->scope();
             $scope->userResolver = null;
@@ -293,6 +284,21 @@ class Atom
     public UidFactory $uid;
     public ?RuntimeProbeInterface $probe = null;
     public private(set) int $bootDurationNs = 0;
+
+    /**
+     * The person is looked for only when something asks about them.
+     */
+    private function recognizedUser(): ?UserModel
+    {
+        $scope = $this->scope();
+        $resolver = $scope->userResolver;
+        if ($resolver !== null) {
+            $scope->userResolver = null;
+            $resolver();
+        }
+
+        return $scope->user;
+    }
 
     public function __construct(string $rootDir, ?RuntimeDetector $runtimeOverride = null)
     {

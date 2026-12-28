@@ -24,7 +24,8 @@ final readonly class TrafficTrace
         public array $inbound,
         public array $routeAndFiles,
         public array $outbound,
-    ) {}
+    ) {
+    }
 
     /**
      * @return array<string, mixed>

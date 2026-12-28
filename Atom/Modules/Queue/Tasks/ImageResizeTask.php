@@ -17,5 +17,6 @@ final readonly class ImageResizeTask implements TaskInterface
         public int $width,
         public int $height,
         public int $quality = 90,
-    ) {}
+    ) {
+    }
 }

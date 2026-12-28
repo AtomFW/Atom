@@ -9,6 +9,7 @@ use Atom\Modules\Audit\AuditCheckInterface;
 use Atom\Modules\Audit\AuditContext;
 use Atom\Modules\Audit\Finding;
 use Atom\Modules\Audit\Severity;
+use Atom\Security\LocalSalt;
 use Override;
 use SensitiveParameter;
 
@@ -34,6 +35,7 @@ final readonly class SecurityCheck implements AuditCheckInterface
         yield from $this->dashboards($context);
         yield from $this->connections($context);
         yield from $this->database($context);
+        yield from $this->salts($context);
     }
 
     /**
@@ -232,6 +234,50 @@ final readonly class SecurityCheck implements AuditCheckInterface
         }
         if (\in_array(\strtolower($database->string('user')), ['root', 'postgres', 'sa'], true)) {
             yield Finding::warning('The application uses the account of the administrator of the database.', 'Make a user with rights only to this database.', 'DB_USERNAME');
+        }
+    }
+
+    /**
+     * Values that hide addresses in logs and make fingerprints of browsers.
+     *
+     * @return iterable<Finding>
+     */
+    private function salts(AuditContext $context): iterable
+    {
+        $logger = $context->config('logger');
+        $agentLog = $logger->section('agentLog');
+        $isLogRead = $agentLog->bool('on') || ($logger->section('logStream')->bool('on') && $context->isModuleOn('LogStream'));
+        if ($isLogRead && $agentLog->bool('anonymizeSensitive', true)) {
+            $salt = $agentLog->string('salt');
+            if (\in_array($salt, LocalSalt::KNOWN, true)) {
+                yield Finding::warning(
+                    'Addresses hidden in logs for agents can be guessed, because the salt is known from the code of Atom.',
+                    'Leave LOG_AGENT_SALT empty in .env, and copy the entry "salt" of config/logger.php from this version of Atom.',
+                    'LOG_AGENT_SALT',
+                );
+            } else {
+                yield from self::shortKey('LOG_AGENT_SALT', $salt);
+            }
+        }
+
+        $blocker = $context->config('app')->section('security')->section('blocker');
+        if (!$context->isModuleOn('AccessGuard') || !$blocker->bool('on', true)) {
+            return;
+        }
+        $salt = $blocker->string('fingerprintSalt');
+        if (\in_array($salt, LocalSalt::KNOWN, true)) {
+            yield Finding::warning(
+                'Fingerprints of browsers can be computed by everybody, because the salt is known from the code of Atom.',
+                'Leave SECURITY_FINGERPRINT_SALT empty in .env, and copy the entry "fingerprintSalt" of config/app.php from this version '
+                    . 'of Atom. Earlier bans of fingerprints must then be added again.',
+                'SECURITY_FINGERPRINT_SALT',
+            );
+        } elseif ($salt === '' && $context->config('cluster')->bool('on')) {
+            yield Finding::info(
+                'Every server of the cluster has its own salt, so a ban of a fingerprint works only on the server where it was made.',
+                'Run `php atom.php salt:save` on one server and copy SECURITY_FINGERPRINT_SALT from its .env to the others.',
+                'SECURITY_FINGERPRINT_SALT',
+            );
         }
     }
 

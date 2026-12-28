@@ -17,7 +17,8 @@ final readonly class BlockVerdict
         public string $country = '',
         public string $fingerprint = '',
         public int $httpStatus = 403,
-    ) {}
+    ) {
+    }
 
     public static function allow(string $ip = '', string $country = '', string $fingerprint = ''): self
     {

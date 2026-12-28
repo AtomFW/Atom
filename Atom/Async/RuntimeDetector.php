@@ -35,7 +35,8 @@ final readonly class RuntimeDetector
         public bool $inSwooleCoroutine,
         public bool $swooleConfigured,
         public bool $openSwooleConfigured,
-    ) {}
+    ) {
+    }
 
     /**
      * Automatically inspects PHP SAPI, native finish functions, loaded extensions, and Atom `Config` / `.env`.

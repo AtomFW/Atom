@@ -7,4 +7,6 @@ namespace Atom\Async\Exception;
 /**
  * Thrown when an asynchronous fiber, coroutine, stream wait, or `Future` exceeds its `\Time\Duration` deadline.
  */
-final class AsyncTimeoutException extends AsyncException {}
+final class AsyncTimeoutException extends AsyncException
+{
+}

@@ -20,7 +20,8 @@ final class AuthMiddleware extends BaseMiddleware
      */
     public function __construct(
         protected array $actions = [],
-    ) {}
+    ) {
+    }
 
     /**
      * @throws ForbiddenException If the user is not authenticated.

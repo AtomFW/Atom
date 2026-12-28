@@ -30,7 +30,8 @@ final readonly class Point implements TypeConvertibleInterface, Stringable
     public function __construct(
         public float $latitude,
         public float $longitude,
-    ) {}
+    ) {
+    }
 
     /**
      * Creates a geographic Point with latitude clamped to [-90, 90] and longitude to [-180, 180].

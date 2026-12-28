@@ -14,7 +14,8 @@ final readonly class TerminalTools
         public ApiKeyAdmin $keys,
         public AccessStore $store,
         public DatabasePermissionSource $source,
-    ) {}
+    ) {
+    }
 
     /**
      * @param array{admin: PermissionAdmin, keys: ApiKeyAdmin, store: AccessStore, source: DatabasePermissionSource, ...} $tools

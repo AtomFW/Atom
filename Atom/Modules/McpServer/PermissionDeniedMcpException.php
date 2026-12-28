@@ -9,4 +9,6 @@ use RuntimeException;
 /**
  * Thrown when an AI agent attempts an MCP operation disabled by `config/mcp.php` permissions.
  */
-final class PermissionDeniedMcpException extends RuntimeException {}
+final class PermissionDeniedMcpException extends RuntimeException
+{
+}

@@ -63,7 +63,8 @@ final readonly class Quick
         public bool $escapesHtml = true,
         private string $trueText = 'true',
         private string $falseText = 'false',
-    ) {}
+    ) {
+    }
 
     /**
      * Creates Quick with the settings from `config/quick.php`; a missing file or setting means the default value.

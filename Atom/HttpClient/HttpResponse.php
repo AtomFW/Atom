@@ -33,7 +33,8 @@ final readonly class HttpResponse
         public array $redirects = [],
         public ?string $savedTo = null,
         public bool $fromCache = false,
-    ) {}
+    ) {
+    }
 
     /**
      * Builds a response by hand, mainly for `HttpClient::fake()`. An array body is encoded as JSON.

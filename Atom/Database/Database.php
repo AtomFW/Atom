@@ -1678,10 +1678,8 @@ class Database extends Connection
         $mapped = [];
 
         foreach ($input as $key => $value) {
-            $camelKey = (preg_replace('/_(?![0-9])/', ' ', $key) ?? $key)
-                |> ucwords(...)
-                |> str_replace(' ', '', ?)
-                |> lcfirst(...);
+            $words = ucwords(preg_replace('/_(?![0-9])/', ' ', $key) ?? $key);
+            $camelKey = lcfirst(str_replace(' ', '', $words));
 
             $mapped[$camelKey] = $value;
         }

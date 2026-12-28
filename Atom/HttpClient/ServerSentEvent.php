@@ -14,7 +14,8 @@ final readonly class ServerSentEvent
         public string $event = 'message',
         public string $id = '',
         public ?int $retryMs = null,
-    ) {}
+    ) {
+    }
 
     public function json(): mixed
     {

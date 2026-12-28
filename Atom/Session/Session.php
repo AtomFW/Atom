@@ -33,7 +33,9 @@ final class Session
     /**
      * @param array<string, mixed> $config
      */
-    public function __construct(private array $config = []) {}
+    public function __construct(private array $config = [])
+    {
+    }
 
     /**
      * Creates the session of the visitor who sent `$request`. Its changes are stored by `save()`.

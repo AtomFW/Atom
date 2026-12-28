@@ -23,7 +23,8 @@ final readonly class QueuedAsyncEvent
         public Future $future,
         public ?Duration $delay = null,
         public int $dueAtNs = 0,
-    ) {}
+    ) {
+    }
 
     /**
      * Awaits and returns the resolved result of this queued async event.

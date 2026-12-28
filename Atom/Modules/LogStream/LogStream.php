@@ -142,7 +142,7 @@ final class LogStream implements AtomModuleInterface
             [
                 'logRootDir' => $logger->section('driver')->string('path', Atom::$ROOT_DIR . 'runtime/log/'),
                 'agentSubDir' => $agent->string('subDir', 'agent'),
-                'agentSalt' => $agent->string('salt', 'atom-agent-telemetry'),
+                'agentSalt' => $agent->string('salt'),
                 'projectRoot' => Atom::$ROOT_DIR,
                 'databaseConfig' => $dbCfg,
             ],
@@ -515,7 +515,7 @@ final class LogStream implements AtomModuleInterface
         );
 
         $projectRoot = $settings->string('projectRoot', \realpath(__DIR__ . '/../../..') ?: (__DIR__ . '/../../..'));
-        $agentSalt = $settings->string('agentSalt', $settings->string('salt', 'atom-agent-telemetry'));
+        $agentSalt = $settings->string('agentSalt', $settings->string('salt'));
         $rawDbCfg = $settings->section('databaseConfig')->all();
         $dbTargets = $rawDbCfg !== []
             ? LogAnonymizer::extractDatabaseTargets($rawDbCfg)

@@ -31,7 +31,8 @@ final readonly class CronTaskRecord
         public ?string $lastError = null,
         /** UUID of the server that ran the task last time */
         public ?string $lastServer = null,
-    ) {}
+    ) {
+    }
 
     /**
      * The same task after it was run.

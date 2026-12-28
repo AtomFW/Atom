@@ -195,6 +195,20 @@ final class AuditTest extends TestCase
             ['database' => "'default' => 'mysql', 'choices' => ['mysql' => ['driver' => 'mysql', 'user' => 'root', 'password' => '']]"],
             ['error DB_PASSWORD', 'warning DB_USERNAME'],
         ];
+        $guard = "'enabled' => ['AccessGuard' => ['on' => true]]";
+        $website = "'env' => 'production', 'uri' => 'https://shop.example', 'forceHttps' => true";
+        yield 'salts known from the code' => [
+            [
+                'modul' => $guard,
+                'logger' => "'agentLog' => ['on' => true, 'salt' => 'atom-agent-telemetry']",
+                'app' => "{$website}, 'security' => ['blocker' => ['fingerprintSalt' => 'atom-access-guard-fp-v1']]",
+            ],
+            ['warning LOG_AGENT_SALT', 'warning SECURITY_FINGERPRINT_SALT'],
+        ];
+        yield 'known salt of a log that is off' => [['logger' => "'agentLog' => ['on' => false, 'salt' => 'atom-agent-telemetry']"], []];
+        yield 'short salt' => [['logger' => "'agentLog' => ['on' => true, 'salt' => 'abc123']"], ['warning LOG_AGENT_SALT']];
+        yield 'drawn salts' => [['modul' => $guard, 'logger' => "'agentLog' => ['on' => true, 'salt' => '']"], []];
+        yield 'drawn salts in a cluster' => [['modul' => $guard, 'cluster' => "'on' => true"], ['info SECURITY_FINGERPRINT_SALT']];
     }
 
     public function testComparesModulesWithTheirEntries(): void

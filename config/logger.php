@@ -209,10 +209,11 @@ return [
 
         /**
          * Secret salt used for deterministic HMAC pseudonymization (`ip#...`, `user#...`) across log lines.
+         * Empty: every server draws its own and keeps it in `runtime/state/salts.json`.
          *
          * @var string
          */
-        'salt' => (string) env('LOG_AGENT_SALT', 'atom-agent-telemetry'),
+        'salt' => (string) env('LOG_AGENT_SALT', ''),
 
         /**
          * Project root directory used to compute relative file paths.

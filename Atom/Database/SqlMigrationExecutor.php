@@ -368,11 +368,13 @@ final readonly class SqlMigrationExecutor
         }
 
         // 3. CREATE [UNIQUE|SPATIAL|FULLTEXT] INDEX [IF NOT EXISTS] <idx> ON <table> (...)
-        if (\preg_match(
-            '/^\s*CREATE\s+((?:UNIQUE|SPATIAL|FULLTEXT)\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)\s+ON\s+([`"]?[a-zA-Z0-9_]+[`"]?)\s*\(([\s\S]+)\)\s*$/i',
-            $statement,
-            $idxMatch,
-        ) === 1) {
+        if (
+            \preg_match(
+                '/^\s*CREATE\s+((?:UNIQUE|SPATIAL|FULLTEXT)\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)\s+ON\s+([`"]?[a-zA-Z0-9_]+[`"]?)\s*\(([\s\S]+)\)\s*$/i',
+                $statement,
+                $idxMatch,
+            ) === 1
+        ) {
             $modifier = \strtoupper(\trim($idxMatch[1]));
             $modPrefix = $modifier !== '' ? $modifier . ' ' : '';
             $idxName = self::sanitizeIdentifier($idxMatch[2]);
@@ -391,11 +393,13 @@ final readonly class SqlMigrationExecutor
         }
 
         // 4. DROP INDEX [IF EXISTS] <idx> ON <table>
-        if (\preg_match(
-            '/^\s*DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)\s+ON\s+([`"]?[a-zA-Z0-9_]+[`"]?)\s*$/i',
-            $statement,
-            $dropMatch,
-        ) === 1) {
+        if (
+            \preg_match(
+                '/^\s*DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)\s+ON\s+([`"]?[a-zA-Z0-9_]+[`"]?)\s*$/i',
+                $statement,
+                $dropMatch,
+            ) === 1
+        ) {
             $idxName = self::sanitizeIdentifier($dropMatch[1]);
             $tableName = self::sanitizeIdentifier($dropMatch[2]);
 
@@ -441,11 +445,13 @@ final readonly class SqlMigrationExecutor
         $trimmed = \trim($clause);
 
         // ADD [UNIQUE|SPATIAL|FULLTEXT] KEY|INDEX [IF NOT EXISTS] <idx> (<cols>)
-        if (\preg_match(
-            '/^ADD\s+((?:UNIQUE|SPATIAL|FULLTEXT)\s+)?(?:KEY|INDEX)\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)\s*\(([\s\S]+)\)$/i',
-            $trimmed,
-            $addKey,
-        ) === 1) {
+        if (
+            \preg_match(
+                '/^ADD\s+((?:UNIQUE|SPATIAL|FULLTEXT)\s+)?(?:KEY|INDEX)\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)\s*\(([\s\S]+)\)$/i',
+                $trimmed,
+                $addKey,
+            ) === 1
+        ) {
             $modifier = \strtoupper(\trim($addKey[1]));
             $modPrefix = $modifier !== '' ? $modifier . ' ' : '';
             $idxName = self::sanitizeIdentifier($addKey[2]);
@@ -472,11 +478,13 @@ final readonly class SqlMigrationExecutor
         }
 
         // ADD [CONSTRAINT <fkName>] FOREIGN KEY (<localCols>) REFERENCES <refTable> (<refCols>) [ON DELETE ...]
-        if (\preg_match(
-            '/^ADD\s+(?:CONSTRAINT\s+([`"]?[a-zA-Z0-9_]+[`"]?)\s+)?FOREIGN\s+KEY\s*\(([^()]+)\)\s*REFERENCES\s+([`"]?[a-zA-Z0-9_]+[`"]?)\s*\(([^()]+)\)([\s\S]*)$/i',
-            $trimmed,
-            $addFk,
-        ) === 1) {
+        if (
+            \preg_match(
+                '/^ADD\s+(?:CONSTRAINT\s+([`"]?[a-zA-Z0-9_]+[`"]?)\s+)?FOREIGN\s+KEY\s*\(([^()]+)\)\s*REFERENCES\s+([`"]?[a-zA-Z0-9_]+[`"]?)\s*\(([^()]+)\)([\s\S]*)$/i',
+                $trimmed,
+                $addFk,
+            ) === 1
+        ) {
             $fkName = self::sanitizeIdentifier($addFk[1]);
             $localCols = \array_map(self::unquoteIdentifier(...), self::splitTopLevelCommaClauses($addFk[2]));
             $refTable = self::sanitizeIdentifier($addFk[3]);
@@ -507,11 +515,13 @@ final readonly class SqlMigrationExecutor
         }
 
         // ADD [COLUMN] [IF NOT EXISTS] <colName> <definition>
-        if (\preg_match(
-            '/^ADD\s+(?:(COLUMN)\s+)?(?:IF\s+NOT\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)\s+([\s\S]+)$/i',
-            $trimmed,
-            $addCol,
-        ) === 1) {
+        if (
+            \preg_match(
+                '/^ADD\s+(?:(COLUMN)\s+)?(?:IF\s+NOT\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)\s+([\s\S]+)$/i',
+                $trimmed,
+                $addCol,
+            ) === 1
+        ) {
             $upperWord = \strtoupper(self::unquoteIdentifier($addCol[2]));
             if (!\in_array($upperWord, ['KEY', 'INDEX', 'UNIQUE', 'SPATIAL', 'FULLTEXT', 'CONSTRAINT', 'FOREIGN', 'PRIMARY', 'CHECK'], true)) {
                 $colName = self::sanitizeIdentifier($addCol[2]);
@@ -569,11 +579,13 @@ final readonly class SqlMigrationExecutor
         }
 
         // 2. CREATE [UNIQUE|SPATIAL|FULLTEXT] INDEX [IF NOT EXISTS] <idx> ON <table> (...)
-        if (\preg_match(
-            '/^\s*CREATE\s+((?:UNIQUE|SPATIAL|FULLTEXT)\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)\s+ON\s+([`"]?[a-zA-Z0-9_]+[`"]?)\s*\(([\s\S]+)\)\s*$/i',
-            $statement,
-            $idxMatch,
-        ) === 1) {
+        if (
+            \preg_match(
+                '/^\s*CREATE\s+((?:UNIQUE|SPATIAL|FULLTEXT)\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)\s+ON\s+([`"]?[a-zA-Z0-9_]+[`"]?)\s*\(([\s\S]+)\)\s*$/i',
+                $statement,
+                $idxMatch,
+            ) === 1
+        ) {
             $modifier = \strtoupper(\trim($idxMatch[1]));
             $uniqueKw = $modifier === 'UNIQUE' ? 'UNIQUE ' : '';
             $idxName = self::sanitizeIdentifier($idxMatch[2]);
@@ -592,11 +604,13 @@ final readonly class SqlMigrationExecutor
         }
 
         // 3. DROP INDEX [IF EXISTS] <idx> [ON <table>]
-        if (\preg_match(
-            '/^\s*DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)(?:\s+ON\s+[`"]?[a-zA-Z0-9_]+[`"]?)?\s*$/i',
-            $statement,
-            $dropIdx,
-        ) === 1) {
+        if (
+            \preg_match(
+                '/^\s*DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)(?:\s+ON\s+[`"]?[a-zA-Z0-9_]+[`"]?)?\s*$/i',
+                $statement,
+                $dropIdx,
+            ) === 1
+        ) {
             $idxName = self::sanitizeIdentifier($dropIdx[1]);
             return ["DROP INDEX IF EXISTS \"{$idxName}\""];
         }
@@ -614,11 +628,13 @@ final readonly class SqlMigrationExecutor
             foreach ($clauses as $clause) {
                 $trimmed = \trim($clause);
 
-                if (\preg_match(
-                    '/^ADD\s+((?:UNIQUE|SPATIAL|FULLTEXT)\s+)?(?:KEY|INDEX)\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)\s*\(([\s\S]+)\)$/i',
-                    $trimmed,
-                    $addKey,
-                ) === 1) {
+                if (
+                    \preg_match(
+                        '/^ADD\s+((?:UNIQUE|SPATIAL|FULLTEXT)\s+)?(?:KEY|INDEX)\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)\s*\(([\s\S]+)\)$/i',
+                        $trimmed,
+                        $addKey,
+                    ) === 1
+                ) {
                     $modifier = \strtoupper(\trim($addKey[1]));
                     $uniqueKw = $modifier === 'UNIQUE' ? 'UNIQUE ' : '';
                     $idxName = self::sanitizeIdentifier($addKey[2]);
@@ -649,11 +665,13 @@ final readonly class SqlMigrationExecutor
                     continue;
                 }
 
-                if (\preg_match(
-                    '/^ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)\s+([\s\S]+)$/i',
-                    $trimmed,
-                    $addCol,
-                ) === 1) {
+                if (
+                    \preg_match(
+                        '/^ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?([`"]?[a-zA-Z0-9_]+[`"]?)\s+([\s\S]+)$/i',
+                        $trimmed,
+                        $addCol,
+                    ) === 1
+                ) {
                     $colName = self::sanitizeIdentifier($addCol[1]);
                     if ($this->columnExists($tableName, $colName)) {
                         continue;

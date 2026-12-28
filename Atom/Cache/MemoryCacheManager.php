@@ -108,7 +108,7 @@ final class MemoryCacheManager implements Countable
 
         $requestedDriver = $driver instanceof RamCacheDriver
             ? $driver
-            : (RamCacheDriver::tryFrom( trim($driver) ) ?? throw new InvalidArgumentException("Unsupported RAM cache driver: '{$driver}'."));
+            : (RamCacheDriver::tryFrom(trim($driver)) ?? throw new InvalidArgumentException("Unsupported RAM cache driver: '{$driver}'."));
 
         $resolvedBaseKey = $ipcBaseKey > 0
             ? $ipcBaseKey

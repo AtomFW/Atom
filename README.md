@@ -97,6 +97,13 @@ the address of the visitor, so all visitors share one request limit.
 
 Limits and used signatures are kept in `runtime/state`, separately on every server. PHP must be able to write there.
 
+`SECURITY_FINGERPRINT_SALT` and `LOG_AGENT_SALT` may stay empty: the server then draws them once and keeps them in `runtime/state/salts.json`.
+A value from `.env` always comes first. Servers that share bans of fingerprints need the same `SECURITY_FINGERPRINT_SALT`; changing it makes
+earlier bans of fingerprints useless.
+
+`php atom.php salt:save` writes the drawn salts to `.env` with the same values, so nothing is lost. Use it before moving the application or
+when many servers need a common salt: run it on one server and copy both lines to `.env` of the others. A value that is already set is never replaced.
+
 ## Routes
 
 - `{name}` in a route matches letters, digits, `_` and `-`, so also a UUID or a name such as `new-offer`. Give a pattern to accept less: `{id:\d+}`.
@@ -432,7 +439,7 @@ MCP_ENV_DENY=            # optional list of additionally refused variables
 - MCP changes also need `MCP_ALLOW_WRITE_ACTIONS=true`, and all `.env` tools need `MCP_AUTH_ON=true`. The server itself needs `MCP_SERVER_ON=true` and `MODULE_MCP_SERVER=true`.
 - `env:validate` works in the terminal even when access is off, because it shows no values.
 - Changes and refused attempts are recorded in `runtime/log/env_changes.log`.
-- Agents cannot run `env:*`, `call`, `config:show`, `backup:restore`, or key generation through `atom.terminal.run`.
+- Agents cannot run `env:*`, `salt:save`, `call`, `config:show`, `backup:restore`, or key generation through `atom.terminal.run`.
 - Keep `MCP_ALLOW_CLASS_INVOCATION=false`: running arbitrary PHP methods cannot be fully contained.
 
 ## Building with MCP Agents

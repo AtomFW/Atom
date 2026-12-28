@@ -42,7 +42,8 @@ final readonly class BackupManifest implements JsonSerializable
         public Duration $duration,
         public string $label = '',
         public array $skippedSecrets = [],
-    ) {}
+    ) {
+    }
 
     /**
      * Reconstructs a `BackupManifest` DTO from a decoded JSON array.

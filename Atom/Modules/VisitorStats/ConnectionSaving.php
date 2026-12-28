@@ -36,7 +36,8 @@ final readonly class ConnectionSaving
         private DateTime $datetime,
         private T4LOG $log,
         private ServerIdentity $server,
-    ) {}
+    ) {
+    }
 
     /**
      * @param array<string, mixed> $browser

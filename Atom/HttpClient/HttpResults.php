@@ -25,7 +25,9 @@ final readonly class HttpResults implements ArrayAccess, Countable, IteratorAggr
     /**
      * @param array<array-key, HttpResponse|Throwable> $results
      */
-    public function __construct(private array $results) {}
+    public function __construct(private array $results)
+    {
+    }
 
     public function get(int|string $key): HttpResponse
     {

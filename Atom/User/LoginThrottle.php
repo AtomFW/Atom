@@ -26,7 +26,8 @@ final readonly class LoginThrottle
         private int $decaySeconds = 900,
         private int $maxAttemptsPerAddress = 20,
         private int $maxAttemptsPerAccount = 50,
-    ) {}
+    ) {
+    }
 
     /**
      * @param array<string, mixed>|null $lockout The `lockout` part of `config/auth.php`; read from the application when omitted

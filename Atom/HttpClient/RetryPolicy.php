@@ -49,7 +49,8 @@ final readonly class RetryPolicy
         public array $statuses = [408, 425, 429, 500, 502, 503, 504],
         public bool $anyMethod = false,
         public bool $jitter = true,
-    ) {}
+    ) {
+    }
 
     /**
      * Seconds to wait before the next attempt, or `null` when the result is final.

@@ -24,7 +24,8 @@ final class PreciseDateTimeType extends Type
     public function __construct(
         private readonly int $precision,
         private readonly bool $refreshesOnUpdate = false,
-    ) {}
+    ) {
+    }
 
     /**
      * {@inheritDoc}

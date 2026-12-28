@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\Log;
 
 use Atom\Config\Settings;
+use Atom\Security\LocalSalt;
 use SensitiveParameter;
 use Stringable;
 use Throwable;
@@ -89,6 +90,7 @@ final readonly class LogAnonymizer
 
     private string $normalizedRootSlash;
     private string $normalizedRootLower;
+    /** Empty when the salt is the one drawn by this installation. */
     private string $hmacKey;
 
     /** @var list<string> */
@@ -101,6 +103,7 @@ final readonly class LogAnonymizer
     private array $knownSecrets;
 
     /**
+     * @param string $salt Empty means the one drawn by this installation
      * @param list<string> $knownDbNames Configured database names to pseudonymize (`db#<hash>`)
      * @param list<string> $knownDbHosts Configured database hosts/IPs to anonymize (`ip#<hash>` / `host#<hash>`)
      * @param list<string> $knownSecrets Configured database/cache passwords to redact (`[REDACTED_SECRET]`)
@@ -108,7 +111,7 @@ final readonly class LogAnonymizer
     public function __construct(
         string $projectRoot,
         #[SensitiveParameter]
-        string $salt = 'atom-agent-log-salt',
+        string $salt = '',
         public bool $relativePaths = true,
         public bool $anonymizeSensitive = true,
         array $knownDbNames = [],
@@ -120,7 +123,7 @@ final readonly class LogAnonymizer
         $cleanSlash = \rtrim(\str_replace('\\', '/', $resolved), '/');
         $this->normalizedRootSlash = $cleanSlash !== '' ? $cleanSlash . '/' : '';
         $this->normalizedRootLower = \strtolower($this->normalizedRootSlash);
-        $this->hmacKey = \hash_hkdf('sha256', $salt !== '' ? $salt : 'atom-agent-log-salt', 32, 'atom-log-anonymizer-v1');
+        $this->hmacKey = $salt !== '' ? self::keyOf($salt) : '';
 
         $this->knownDbNames = self::normalizeDistinctList($knownDbNames);
         $this->knownDbHosts = self::normalizeDistinctList($knownDbHosts);
@@ -702,9 +705,15 @@ final readonly class LogAnonymizer
             return $rawValue;
         }
 
-        $digest = \substr(\hash_hmac('sha256', $prefix . '|' . $rawValue, $this->hmacKey), 0, 10);
+        $key = $this->hmacKey !== '' ? $this->hmacKey : self::keyOf(LocalSalt::of(LocalSalt::AGENT_LOG));
+        $digest = \substr(\hash_hmac('sha256', $prefix . '|' . $rawValue, $key), 0, 10);
 
         return $prefix . '#' . $digest;
+    }
+
+    private static function keyOf(#[SensitiveParameter] string $salt): string
+    {
+        return \hash_hkdf('sha256', $salt, 32, 'atom-log-anonymizer-v1');
     }
 
     /**

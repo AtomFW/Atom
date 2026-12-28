@@ -67,7 +67,8 @@ final readonly class LogEvent
         private ?ServerIdentity $server = null,
         private string $tableName = 'system_events',
         private bool $noDb = false,
-    ) {}
+    ) {
+    }
 
     /**
      * Returns the logger for another visitor. An empty identifier means a guest.

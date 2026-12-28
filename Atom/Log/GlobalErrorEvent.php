@@ -51,7 +51,8 @@ final readonly class GlobalErrorEvent
         public string $source = 'uncaught',
         public array $frames = [],
         public array $context = [],
-    ) {}
+    ) {
+    }
 
     /**
      * Builds a lightweight `GlobalErrorEvent` from any `Throwable` without retaining `$throwable` in memory.

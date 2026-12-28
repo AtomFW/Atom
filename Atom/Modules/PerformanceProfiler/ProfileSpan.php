@@ -35,7 +35,8 @@ final readonly class ProfileSpan
         public array $meta = [],
         public ?string $errorClass = null,
         public ?string $errorMessage = null,
-    ) {}
+    ) {
+    }
 
     public function durationMs(): float
     {

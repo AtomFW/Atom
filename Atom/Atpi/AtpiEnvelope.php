@@ -26,7 +26,8 @@ final readonly class AtpiEnvelope implements JsonSerializable
         public ?string $message = null,
         public ?array $errors = null,
         public array $meta = [],
-    ) {}
+    ) {
+    }
 
     /**
      * @param array<string, mixed> $meta

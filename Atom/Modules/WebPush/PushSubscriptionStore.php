@@ -27,7 +27,8 @@ final readonly class PushSubscriptionStore
         private int $maxPerOwner = 10,
         private int $maxTotal = 10_000,
         private UrlGuard $guard = new UrlGuard(true, []),
-    ) {}
+    ) {
+    }
 
     /**
      * Stores the subscription sent by a browser. The oldest entry of the same user makes room for a new one.

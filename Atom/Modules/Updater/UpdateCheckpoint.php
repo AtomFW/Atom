@@ -43,7 +43,8 @@ final readonly class UpdateCheckpoint implements JsonSerializable
         public array $appliedAppMigrations = [],
         public array $rolledBackMigrations = [],
         public string $notes = '',
-    ) {}
+    ) {
+    }
 
     /**
      * @param array<array-key, mixed> $data

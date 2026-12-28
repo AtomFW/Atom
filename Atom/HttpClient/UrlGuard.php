@@ -22,7 +22,9 @@ final readonly class UrlGuard
     /**
      * @param list<string> $allowedPrivateHosts
      */
-    public function __construct(private bool $enabled, private array $allowedPrivateHosts) {}
+    public function __construct(private bool $enabled, private array $allowedPrivateHosts)
+    {
+    }
 
     /**
      * @throws BlockedUrlException

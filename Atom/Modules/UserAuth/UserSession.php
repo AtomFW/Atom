@@ -18,7 +18,8 @@ final readonly class UserSession
         public string $userAgent = '',
         public int $issuedAt = 0,
         public ?Duration $ttl = null,
-    ) {}
+    ) {
+    }
 
     public function isExpired(int $nowTimestamp): bool
     {

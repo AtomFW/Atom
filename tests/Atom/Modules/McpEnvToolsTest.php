@@ -100,7 +100,7 @@ final class McpEnvToolsTest extends TestCase
         $commands = [
             ['env:get', 'APP_LOCALE'], ['ENV:GET', 'APP_LOCALE'], ['config:show', 'database'], ['call', 'Atom\\Config\\Config::get', 'database'],
             ['backup:restore', 'x'], ['updater:key-generate'], ['exchange:keygen'], ['update:downgrade', '--restore-files'],
-            ['update:rollback', 'x', ' --Restore-Files'], ['minify', '--css=.env'], ['minify', '--css=runtime/cache/config'],
+            ['update:rollback', 'x', ' --Restore-Files'], ['minify', '--css=.env'], ['minify', '--css=runtime/cache/config'], ['minify', '--css=runtime/state/salts.json'], ['salt:save'],
         ];
         foreach ($commands as $command) {
             yield 'terminal ' . \implode(' ', $command) => ['atom.terminal.run', ['command' => $command[0], 'args' => \array_slice($command, 1)]];
@@ -109,7 +109,7 @@ final class McpEnvToolsTest extends TestCase
         $calls = [
             ['Atom\\Config\\Config', 'get', ['database']], ['\\atom\\config\\DotConfig', 'get', ['database.password']],
             ['Atom\\Config\\Env\\EnvFile', 'load', ['x']], ['Atom\\View', 'renderViewOnly', ['x']],
-            ['Atom\\Quick\\Quick', 'render', ['x']], ['Atom\\Modules\\Updater\\BackupManager', 'restoreBackup', ['x']],
+            ['Atom\\Quick\\Quick', 'render', ['x']], ['Atom\\Security\\LocalSalt', 'saved', ['agent-log']], ['Atom\\Modules\\Updater\\BackupManager', 'restoreBackup', ['x']],
             ['Atom\\Modules\\NameGenerator\\Name', 'generate', ['../.env']],
         ];
         foreach ($calls as [$class, $method, $arguments]) {

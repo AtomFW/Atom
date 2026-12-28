@@ -50,7 +50,8 @@ final readonly class HttpClient
         #[SensitiveParameter]
         private array $webhookSources = [],
         private ?Closure $defer = null,
-    ) {}
+    ) {
+    }
 
     /**
      * @param array<string, mixed> $config `config/http.php`

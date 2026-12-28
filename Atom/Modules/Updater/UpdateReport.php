@@ -39,7 +39,8 @@ final readonly class UpdateReport implements JsonSerializable
         public bool $databaseRestored = false,
         public int $clearedCacheFiles = 0,
         public ?string $error = null,
-    ) {}
+    ) {
+    }
 
     /**
      * @return array<string, mixed>

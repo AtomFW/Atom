@@ -24,7 +24,8 @@ final readonly class OAuthTokenPair
         public int $issuedAt,
         public array $scopes = [],
         public string $tokenType = 'Bearer',
-    ) {}
+    ) {
+    }
 
     public function isAccessExpired(int $nowTimestamp): bool
     {

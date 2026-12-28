@@ -353,10 +353,7 @@ final readonly class BaseCodec
      */
     public static function encodeBase64Url(string $bytes): string
     {
-        return $bytes
-            |> \base64_encode(...)
-            |> \strtr(?, '+/', '-_')
-            |> \rtrim(?, '=');
+        return \rtrim(\strtr(\base64_encode($bytes), '+/', '-_'), '=');
     }
 
     /**

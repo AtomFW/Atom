@@ -710,11 +710,12 @@ return [
             'blockedFingerprints' => (string) env('SECURITY_BLOCKED_FINGERPRINTS', ''),
 
             /**
-             * Secret HMAC salt used when computing stateless HTTP client fingerprints.
+             * Secret HMAC salt used when computing stateless HTTP client fingerprints. Empty: every server draws its own and
+             * keeps it in `runtime/state/salts.json`. Servers with common bans need the same value.
              *
              * @var string
              */
-            'fingerprintSalt' => (string) env('SECURITY_FINGERPRINT_SALT', 'atom-access-guard-fp-v1'),
+            'fingerprintSalt' => (string) env('SECURITY_FINGERPRINT_SALT', ''),
 
             /**
              * Comma-separated blocked ISO-3166-1 alpha-2 country codes (`e.g. KP,IR`).

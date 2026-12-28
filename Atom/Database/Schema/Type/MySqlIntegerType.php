@@ -15,7 +15,9 @@ use Doctrine\DBAL\Types\Type;
  */
 final class MySqlIntegerType extends Type implements PhpIntegerMappingType
 {
-    public function __construct(private readonly string $declaration) {}
+    public function __construct(private readonly string $declaration)
+    {
+    }
 
     /**
      * {@inheritDoc}

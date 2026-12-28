@@ -30,7 +30,8 @@ final readonly class EmailHandler
         private MailerDriverInterface|MailerFactory|Closure|null $mailer = null,
         private ?string $logFile = null,
         private LoggerInterface $logger = new NullLogger(),
-    ) {}
+    ) {
+    }
 
     public function __invoke(EmailTask $task): void
     {

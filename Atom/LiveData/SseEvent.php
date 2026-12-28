@@ -23,7 +23,8 @@ final readonly class SseEvent implements Stringable
         public ?string $id = null,
         public ?int $retryMs = null,
         public ?string $comment = null,
-    ) {}
+    ) {
+    }
 
     /**
      * Creates a data event (arrays, objects, and scalars are automatically JSON-serialized when non-string).

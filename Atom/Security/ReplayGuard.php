@@ -20,7 +20,8 @@ final class ReplayGuard
     public function __construct(
         private readonly ?SharedCounter $store = null,
         private readonly int $maxInMemory = 4096,
-    ) {}
+    ) {
+    }
 
     /**
      * Guard shared by all processes, kept in `runtime/state/<name>`.

@@ -16,7 +16,9 @@ final readonly class RedisSessionStore implements SessionStoreInterface
     private const int LOCK_ATTEMPTS = 50;
     private const int LOCK_PAUSE_MICROSECONDS = 5_000;
 
-    public function __construct(private RedisAdapterInterface $redis) {}
+    public function __construct(private RedisAdapterInterface $redis)
+    {
+    }
 
     #[Override]
     public function read(string $key): ?StoredSessionData

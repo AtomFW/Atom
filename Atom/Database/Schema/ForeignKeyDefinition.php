@@ -14,5 +14,6 @@ final readonly class ForeignKeyDefinition
         public string $referencedTable,
         public string $referencedColumn,
         public string $name,
-    ) {}
+    ) {
+    }
 }

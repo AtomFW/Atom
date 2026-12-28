@@ -372,10 +372,13 @@ final class PerformanceProfiler implements AtomModuleInterface, RuntimeProbeInte
         ?string $file = null,
         ?int $line = null,
         array $routeMeta = [],
-    ): void {}
+    ): void {
+    }
 
     #[Override]
-    public function recordTraversedFile(string $filePath, string $role = 'code', ?int $line = null): void {}
+    public function recordTraversedFile(string $filePath, string $role = 'code', ?int $line = null): void
+    {
+    }
 
     #[Override]
     public function onResponseStatusChanged(
@@ -384,7 +387,8 @@ final class PerformanceProfiler implements AtomModuleInterface, RuntimeProbeInte
         ?string $callerFile = null,
         ?int $callerLine = null,
         ?string $callerFunction = null,
-    ): void {}
+    ): void {
+    }
 
     #[Override]
     public function onRequestEnd(

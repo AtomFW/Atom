@@ -71,7 +71,8 @@ final readonly class HttpOptions
         public array $afterResponse = [],
         public ?Closure $onProgress = null,
         public array $curl = [],
-    ) {}
+    ) {
+    }
 
     /**
      * @param array<string, mixed> $config `config/http.php`

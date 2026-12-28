@@ -29,7 +29,8 @@ final readonly class MailerFactory
         #[SensitiveParameter] private ?array $config = null,
         private LoggerInterface $logger = new NullLogger(),
         private SecretMasker $masker = new SecretMasker(),
-    ) {}
+    ) {
+    }
 
     /**
      * Creates a fresh, isolated {@see MailerDriverInterface} configured from `config/mail.php`.

@@ -20,7 +20,8 @@ final readonly class WebhookMessage
         public string $type,
         public string $body,
         public bool $duplicate = false,
-    ) {}
+    ) {
+    }
 
     /**
      * Decoded JSON body, or one value of it addressed with dots.

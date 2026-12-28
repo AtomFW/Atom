@@ -44,7 +44,8 @@ final readonly class ProfileTrace
         public array $engineStatus,
         public array $spans,
         public array $bottlenecks,
-    ) {}
+    ) {
+    }
 
     public function totalDurationMs(): float
     {

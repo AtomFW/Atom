@@ -17,6 +17,7 @@ use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Security\AddressRule;
+use Atom\Security\LocalSalt;
 use Atom\Security\RequestGuardInterface;
 use Atom\Server\ServerIdentity;
 use Atom\Terminal\Terminal;
@@ -53,7 +54,8 @@ final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
     private bool $checkDatabaseBans = false;
     private int $dbCacheTtlSeconds = 60;
     private int $responseStatusCode = 403;
-    private string $fingerprintSalt = 'atom-access-guard-fp-v1';
+    /** Empty means the one drawn by this installation. */
+    private string $fingerprintSalt = '';
 
     /** @var list<string> */
     private array $allowedIps = [];
@@ -371,7 +373,15 @@ final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
      */
     public function fingerprintForRequest(Request $request): string
     {
-        return ClientFingerprint::resolve($request, $this->fingerprintSalt)['effective'];
+        return ClientFingerprint::resolve($request, $this->salt())['effective'];
+    }
+
+    /**
+     * When nothing can be saved, fingerprints must still be the same in every request, or bans would never match.
+     */
+    private function salt(): string
+    {
+        return $this->fingerprintSalt !== '' ? $this->fingerprintSalt : LocalSalt::saved(LocalSalt::FINGERPRINT) ?? '';
     }
 
     /**
@@ -388,7 +398,7 @@ final class AccessGuard implements AtomModuleInterface, RequestGuardInterface
         }
 
         $ip = \trim($request->getClientIp(trustProxy: true));
-        $fpInfo = ClientFingerprint::resolve($request, $this->fingerprintSalt);
+        $fpInfo = ClientFingerprint::resolve($request, $this->salt());
         $country = ClientFingerprint::resolveCountryCode($request);
 
         // 1. Explicit IP / CIDR Allowlist overrides all blocks immediately

@@ -22,6 +22,7 @@ use Atom\Log\T4LOG;
 use Atom\Modules\Modul;
 use Atom\Modules\ModuleMigrationRunner;
 use Atom\Runner\RunnerExamples;
+use Atom\Security\SaltTerminalCommand;
 use Atom\Server\ServerIdentity;
 use InvalidArgumentException;
 use PDO;
@@ -93,7 +94,7 @@ use function unlink;
  * - Startup ASCII Atom logo, framework version, TSR/ZTS status, author, and runtime summary
  * - ANSI colors, formatted tables, and `ProgressBar` integration
  * - Tab-completion (`complete()`, readline integration, Bash/Zsh/PowerShell completion scripts) & fuzzy typo suggestions
- * - Built-in commands (`version`, `about`, `minify`, `migrate`, `module:*`, `cache:*`, `config:*`, `env:*`, `classes`, `types:list`, `call`)
+ * - Built-in commands (`version`, `about`, `minify`, `migrate`, `module:*`, `cache:*`, `config:*`, `env:*`, `salt:save`, `classes`, `types:list`, `call`)
  * - Safe dynamic invocation of any `Atom\*` class and method returning structured data
  */
 final class Terminal
@@ -1124,6 +1125,11 @@ BASH,
         foreach (new EnvTerminalCommands(fn(): EnvManager => new EnvManager($this->projectRoot))->definitions() as $name => [$handler, $description]) {
             $this->bindCommand($name, $handler, $description);
         }
+        $this->bindCommand(
+            SaltTerminalCommand::NAME,
+            fn(): int => new SaltTerminalCommand($this->projectRoot)->run($this),
+            SaltTerminalCommand::DESCRIPTION,
+        );
 
         $this->bindCommand('migrate', function (array $args): int {
             $coreOnly = in_array('--core-only', $args, true);

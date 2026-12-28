@@ -9,4 +9,6 @@ use RuntimeException;
 /**
  * Exception thrown when system wall-clock jumps backwards beyond the configured drift tolerance.
  */
-final class ClockDriftException extends RuntimeException {}
+final class ClockDriftException extends RuntimeException
+{
+}

@@ -43,7 +43,8 @@ final readonly class QuickAtomData
     public function __construct(
         private array $allowedAtom = self::DEFAULT_ATOM,
         private array $allowedConfig = self::DEFAULT_CONFIG,
-    ) {}
+    ) {
+    }
 
     /**
      * @param string $name Name without `atom.`

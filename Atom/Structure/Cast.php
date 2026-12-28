@@ -19,5 +19,6 @@ final readonly class Cast
         public ?string $formType = null,
         public int|float|null $min = null,
         public int|float|null $max = null,
-    ) {}
+    ) {
+    }
 }

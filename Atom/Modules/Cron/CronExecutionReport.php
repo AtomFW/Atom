@@ -25,7 +25,8 @@ final readonly class CronExecutionReport
         public array $skippedTasks = [],
         public array $failedTasks = [],
         public array $dueReasons = [],
-    ) {}
+    ) {
+    }
 
     /**
      * @return array<string, mixed>

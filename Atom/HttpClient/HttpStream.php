@@ -50,7 +50,8 @@ final class HttpStream implements IteratorAggregate
         private readonly float $idleTimeout,
         private readonly Closure $flow,
         private readonly Closure $abort,
-    ) {}
+    ) {
+    }
 
     public function __destruct()
     {

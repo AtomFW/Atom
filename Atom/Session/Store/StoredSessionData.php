@@ -27,7 +27,8 @@ final readonly class StoredSessionData
         #[SensitiveParameter]
         public array $values,
         public int $expiresAt,
-    ) {}
+    ) {
+    }
 
     /**
      * @param array<string, mixed> $changed

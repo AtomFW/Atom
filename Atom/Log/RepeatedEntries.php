@@ -24,7 +24,8 @@ final class RepeatedEntries
     public function __construct(
         private readonly string $path,
         private readonly int $seconds,
-    ) {}
+    ) {
+    }
 
     /**
      * @return array{isNew: bool, finished: list<array{level: int, text: string}>} `finished` are summaries to write

@@ -19,7 +19,9 @@ final readonly class SharedCounter
 {
     private const int MAX_ENTRIES_PER_FILE = 20_000;
 
-    public function __construct(private string $directory) {}
+    public function __construct(private string $directory)
+    {
+    }
 
     /**
      * Counters kept in `runtime/state/<name>` of the project.

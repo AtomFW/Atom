@@ -18,7 +18,9 @@ final readonly class Settings
     /**
      * @param array<array-key, mixed> $values
      */
-    private function __construct(#[SensitiveParameter] private array $values) {}
+    private function __construct(#[SensitiveParameter] private array $values)
+    {
+    }
 
     /**
      * @param mixed $values Anything other than an array is treated as a part without settings

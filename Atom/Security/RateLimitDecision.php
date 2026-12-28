@@ -18,7 +18,8 @@ final readonly class RateLimitDecision
         public int $hits,
         public int $resetAtEpoch,
         public int $retryAfterSeconds = 0,
-    ) {}
+    ) {
+    }
 
     /**
      * @return array<string, mixed>

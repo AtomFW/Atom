@@ -25,7 +25,8 @@ final class SchemaWrapper implements Stringable
     public function __construct(
         private object $instance,
         private readonly ?LoggerInterface $logger = null,
-    ) {}
+    ) {
+    }
 
     /**
      * @param array<int, mixed> $arguments

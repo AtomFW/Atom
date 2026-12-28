@@ -16,7 +16,8 @@ final readonly class CacheItemWrapper implements CacheItemInterface
 {
     public function __construct(
         private CacheItemInterface $inner,
-    ) {}
+    ) {
+    }
 
     public function unwrap(): CacheItemInterface
     {

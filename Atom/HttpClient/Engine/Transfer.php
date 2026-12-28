@@ -47,7 +47,8 @@ final class Transfer
         public readonly Closure $onStart,
         public readonly Closure $onBody,
         private readonly bool $challengeAuth = false,
-    ) {}
+    ) {
+    }
 
     /**
      * Consumes one raw header line. A new status line (1xx, auth challenge) discards the previous block.

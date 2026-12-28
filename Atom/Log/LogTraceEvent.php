@@ -21,7 +21,8 @@ final readonly class LogTraceEvent
         public string $occurredAt,
         public array $context = [],
         public ?GlobalErrorEvent $error = null,
-    ) {}
+    ) {
+    }
 
     /**
      * Only the level decides: `$error` also describes warnings, deprecations and refused addresses.

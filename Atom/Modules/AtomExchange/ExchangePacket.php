@@ -27,7 +27,8 @@ final readonly class ExchangePacket
         public string $compressionCodec = 'none',
         public bool $signatureVerified = false,
         public array $scopes = [],
-    ) {}
+    ) {
+    }
 
     /**
      * Deterministically verifies the payload checksum (or compares against an explicit `$expectedChecksum`).

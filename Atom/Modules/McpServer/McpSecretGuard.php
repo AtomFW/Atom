@@ -24,7 +24,7 @@ final readonly class McpSecretGuard
     public const string REDACTED = '[REDACTED]';
 
     /** Commands that work on `.env`, run any PHP method, print the configuration, restore an old `.env`, print keys or change permissions. */
-    private const string BLOCKED_COMMANDS = '~^(?:env:.*|call|config:show|backup:restore|.+:key-?gen.*|permission:(?!(?:roles|user|explain|history|verify|requests|keys)$).*|allowed:(?!(?:lists|show|history)$).*)$~';
+    private const string BLOCKED_COMMANDS = '~^(?:env:.*|salt:.*|call|config:show|backup:restore|.+:key-?gen.*|permission:(?!(?:roles|user|explain|history|verify|requests|keys)$).*|allowed:(?!(?:lists|show|history)$).*)$~';
 
     /** `view:make --title=$_ENV['DB_PASSWORD']` would show the password on the page. */
     private const string SERVER_VARIABLES = '/\$(?:_|GLOBALS\b|this\b)/';
@@ -37,11 +37,13 @@ final readonly class McpSecretGuard
         'Atom\\Config\\', 'Atom\\FileSystem\\', 'Atom\\Terminal\\', 'Atom\\Modules\\Updater\\', 'Atom\\Modules\\McpServer\\',
     ];
 
-    /** @var list<string> Classes that resolve `{{config:...}}` placeholders. */
-    private const array BLOCKED_CLASSES = ['Atom\\Quick\\Quick', 'Atom\\Quick\\QuickAtomData', 'Atom\\View'];
+    /** @var list<string> Classes that resolve `{{config:...}}` placeholders or return salts. */
+    private const array BLOCKED_CLASSES = [
+        'Atom\\Quick\\Quick', 'Atom\\Quick\\QuickAtomData', 'Atom\\View', 'Atom\\Security\\LocalSalt', 'Atom\\Security\\SaltTerminalCommand',
+    ];
 
-    /** `.env`, the compiled configuration and backup archives all contain secrets. */
-    private const string PROTECTED_FILES = '~\.env\b|cache[/\\\\]+config\b|[/\\\\]backups?(?:[/\\\\]|$)~i';
+    /** `.env`, the compiled configuration, keys and salts in `runtime/state`, and backup archives all contain secrets. */
+    private const string PROTECTED_FILES = '~\.env\b|cache[/\\\\]+config\b|state[/\\\\]+(?:salts|key-rotation)\b|[/\\\\]backups?(?:[/\\\\]|$)~i';
 
     /** @var list<string> Configuration keys that name a user or a database, hidden in every section. */
     private const array IDENTITY_KEYS = ['user', 'username', 'login', 'dbname', 'dsn'];

@@ -24,7 +24,8 @@ final readonly class BrowserProtection
         private string $hsts = '',
         private bool $forceHttps = false,
         private string $appUrl = '',
-    ) {}
+    ) {
+    }
 
     /**
      * @param array<string, mixed> $appConfig

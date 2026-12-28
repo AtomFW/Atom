@@ -32,7 +32,8 @@ final readonly class NodeTelemetry
         public bool $drained = false,
         public int $consecutiveFailures = 0,
         public float $circuitOpenUntil = 0.0,
-    ) {}
+    ) {
+    }
 
     /**
      * Captures live telemetry of the current PHP 8.6 Atom runtime process.
@@ -94,7 +95,7 @@ final readonly class NodeTelemetry
             return 0.0;
         }
 
-        return $this->usedRamMb / $this->totalRamMb |> \clamp(?, 0.0, 1.0);
+        return \clamp($this->usedRamMb / $this->totalRamMb, 0.0, 1.0);
     }
 
     /**

@@ -37,7 +37,8 @@ final readonly class CsrfGuard
         private string $appUrl = '',
         private string $sessionCookie = 'ATOM_SESSION',
         private string $apiKeyHeader = 'X-API-Key',
-    ) {}
+    ) {
+    }
 
     /**
      * @param array<string, mixed> $appConfig

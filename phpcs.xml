@@ -1,13 +1,25 @@
 <?xml version="1.0"?>
 <ruleset name="Atom">
     <description>Moje zasady dla Core Atom</description>
+    <rule ref="PSR12"/>
+    <!-- After PSR12, which has its own limit of 120. -->
     <rule ref="Generic.Files.LineLength">
         <properties>
             <property name="lineLimit" value="140"/>
-            <property name="absoluteLineLimit" value="140"/>
+            <property name="absoluteLineLimit" value="0"/>
         </properties>
     </rule>
-    <rule ref="PSR12"/>
+    <!-- PHP_CodeSniffer does not understand properties with `get` and `set` yet. -->
+    <rule ref="PSR2.Classes.PropertyDeclaration.Multiple">
+        <exclude-pattern>*/Atom/Atom\.php</exclude-pattern>
+        <exclude-pattern>*/Atom/DataBase/Database\.php</exclude-pattern>
+        <exclude-pattern>*/Atom/Runner/RunnerLoop\.php</exclude-pattern>
+    </rule>
+    <rule ref="PSR2.Classes.PropertyDeclaration.ScopeMissing">
+        <exclude-pattern>*/Atom/Atom\.php</exclude-pattern>
+        <exclude-pattern>*/Atom/DataBase/Database\.php</exclude-pattern>
+        <exclude-pattern>*/Atom/Runner/RunnerLoop\.php</exclude-pattern>
+    </rule>
     <file>Atom</file>
     <file>app</file>
     <exclude-pattern>*/vendor/*</exclude-pattern>
@@ -18,7 +30,8 @@
     <exclude-pattern>storage/*</exclude-pattern>
     <exclude-pattern>public/*</exclude-pattern>
     <exclude-pattern>resources/*</exclude-pattern>
-    <exclude-pattern>*/config/*</exclude-pattern>
+    <!-- Only the folder of the application; without (?-i:) also Atom/Config would be left out. -->
+    <exclude-pattern>*/(?-i:config)/*</exclude-pattern>
     <exclude-pattern>Atom/Modules/Dom/Tdom/*</exclude-pattern>
     <exclude-pattern>Atom/Modules/VisitorStats/Is_bot/*</exclude-pattern>
     <exclude-pattern>doctum.config.php</exclude-pattern>

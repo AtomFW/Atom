@@ -16,7 +16,9 @@ use Doctrine\DBAL\Types\TextType;
  */
 final readonly class SchemaInspector implements SchemaInspectorInterface
 {
-    public function __construct(private Connection $connection) {}
+    public function __construct(private Connection $connection)
+    {
+    }
 
     #[\Override]
     public function tableExists(string $table): bool

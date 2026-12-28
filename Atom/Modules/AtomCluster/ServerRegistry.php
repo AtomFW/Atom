@@ -56,7 +56,8 @@ final class ServerRegistry
             'last_online_at',
             'metadata',
         ],
-    ) {}
+    ) {
+    }
 
     /**
      * @return array<string, mixed>

@@ -57,7 +57,8 @@ class Request
         private readonly ?string $rawBody = null,
         private readonly array $rawFields = ['password', 'passwordConfirm', 'currentPassword', 'token', 'secret'],
         private readonly ?array $files = null,
-    ) {}
+    ) {
+    }
 
     /**
      * Sets the reverse proxies that may describe the original client. Headers sent by anyone else are ignored.
@@ -867,19 +868,9 @@ class Request
             }
 
             if (\str_starts_with($key, 'HTTP_')) {
-                $headerName = \substr($key, 5)
-                    |> \strtolower(...)
-                    |> \str_replace('_', ' ', ?)
-                    |> \ucwords(...)
-                    |> \str_replace(' ', '-', ?);
-                $headers[$headerName] = (string) $value;
+                $headers[self::headerName(\substr($key, 5))] = (string) $value;
             } elseif (\in_array($key, ['CONTENT_TYPE', 'CONTENT_LENGTH'], true)) {
-                $headerName = $key
-                    |> \strtolower(...)
-                    |> \str_replace('_', ' ', ?)
-                    |> \ucwords(...)
-                    |> \str_replace(' ', '-', ?);
-                $headers[$headerName] = (string) $value;
+                $headers[self::headerName($key)] = (string) $value;
             }
         }
 
@@ -889,6 +880,16 @@ class Request
         }
 
         return $headers;
+    }
+
+    /**
+     * Name of a header made of a server parameter: `ACCEPT_LANGUAGE` becomes `Accept-Language`.
+     */
+    private static function headerName(string $key): string
+    {
+        $words = \str_replace('_', ' ', \strtolower($key));
+
+        return \str_replace(' ', '-', \ucwords($words));
     }
 
     /**

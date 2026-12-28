@@ -7,4 +7,6 @@ namespace Atom\HttpClient\Exception;
 /**
  * The server kept redirecting past the configured limit.
  */
-class TooManyRedirectsException extends HttpClientException {}
+class TooManyRedirectsException extends HttpClientException
+{
+}

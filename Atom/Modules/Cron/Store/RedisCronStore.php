@@ -23,7 +23,8 @@ final readonly class RedisCronStore implements CronStoreInterface
 
     public function __construct(
         private RedisAdapterInterface $redis,
-    ) {}
+    ) {
+    }
 
     #[Override]
     public function getDriverName(): string

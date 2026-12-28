@@ -43,7 +43,8 @@ final class ColumnDefinition
         public readonly ?int $length = null,
         public readonly int $precision = 0,
         public readonly int $scale = 0,
-    ) {}
+    ) {
+    }
 
     public function unsigned(): self
     {

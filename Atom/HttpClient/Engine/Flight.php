@@ -84,7 +84,8 @@ final class Flight
         private HttpRequest $request,
         private Future $future,
         private readonly bool $streaming,
-    ) {}
+    ) {
+    }
 
     public function start(): void
     {

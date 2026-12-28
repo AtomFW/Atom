@@ -40,7 +40,8 @@ final class HttpRunner
         private readonly EngineSettings $settings,
         public readonly ?CacheInterface $cache = null,
         private readonly ?Closure $probe = null,
-    ) {}
+    ) {
+    }
 
     /**
      * @return Future<HttpResponse>

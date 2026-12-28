@@ -35,6 +35,14 @@ return [
     'debug' => (bool) env('APP_DEBUG', false), // Debug mode of the application, defaults to false
 
     /**
+     * Read every other file of the `config/` folder, also in the terminal and in cron, without `Config::register()`.
+     * Each of them must return an array.
+     *
+     * @var bool
+     */
+    'autoLoadConfig' => (bool) env('APP_CONFIG_AUTOLOAD', false),
+
+    /**
      * Base URL of the application.
      *
      * This is the URL that will be used when generating links.

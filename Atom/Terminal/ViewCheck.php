@@ -57,7 +57,7 @@ final readonly class ViewCheck
     /**
      * @return list<string>
      */
-    private function mistakes(string $name, Runner $runner): array
+    public function mistakes(string $name, Runner $runner): array
     {
         $file = $this->files->path($name);
         $source = new RunnerSource((string) \file_get_contents($file));

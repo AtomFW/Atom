@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\HttpFoundation;
 
 use Atom\Atom;
+use Atom\Config\DotConfig;
 use Atom\Config\Settings;
 use Atom\Filter\InputFilter;
 use Atom\Filter\TypeCaster;
@@ -582,6 +583,19 @@ class Request
     {
         $params = $this->getQueryParams();
         return \array_key_exists($key, $params) ? $params[$key] : $default;
+    }
+
+    /**
+     * Language of the visitor, for example `pl`: the same as `{{atom.language}}` and `Atom::$app->translator->locale()`.
+     * Without the module `Translation` it is the language of the application (`APP_LOCALE`).
+     *
+     * It belongs to the request that is answered now. What the browser asks for is in the header `Accept-Language`.
+     */
+    public function getLocale(): string
+    {
+        $translator = isset(Atom::$app) ? Atom::$app->translator : null;
+
+        return $translator?->locale() ?? Settings::text(DotConfig::get('app.locale', 'en'));
     }
 
     /**

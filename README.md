@@ -102,7 +102,47 @@ Limits and used signatures are kept in `runtime/state`, separately on every serv
 - `{name}` in a route matches letters, digits, `_` and `-`, so also a UUID or a name such as `new-offer`. Give a pattern to accept less: `{id:\d+}`.
 - A known address with another method gets 405 with the `Allow` header; 404 means that the address does not exist.
 - `HEAD` is answered by the `GET` route: the same status and headers, without the content.
-- Options of a route or a group are `atpi`, `format`, `permission`, `confirmPassword` and `public`: `['permission' => 'articles.edit']`. Any other name throws an exception, so a misspelt `permission` never leaves a route open.
+- Options of a route or a group are `atpi`, `format`, `permission`, `confirmPassword`, `public`, `before` and `after`: `['permission' => 'articles.edit']`. Any other name throws an exception, so a misspelt `permission` never leaves a route open.
+
+### Routes without a Controller
+
+A route may run a function. It gets what its parameters ask for:
+
+```php
+$router->get('/offer/{id}', static fn(int $id, Request $request): array => ['id' => $id, 'language' => $request->getLocale()]);
+```
+
+- A parameter named like a part of the address gets its value as `string`, `int`, `float`, `bool` or an enum with values. A value that does not fit the type gives 404.
+- `Request`, `Response` and `Atom` are recognized by their types. The first two parameters without a type are the request and the response, unless they are named like a part of the address.
+
+Shorter ways for frequent cases:
+
+```php
+// A page with values, given at once or by a function. An answer other than an array is sent instead of the page
+$router->view('/about', 'about', ['year' => 2026]);
+$router->view('/offer/{id}', 'shop.offer', static fn(int $id): array => ['offer' => Offer::findOne(['id' => $id])]);
+
+$router->redirect('/product/{id}', '/shop/{id}', 301);
+$router->match(['get', 'post'], '/contact', [SiteController::class, 'contact']);
+
+// Instead of the page 404; inside a group only for addresses of the group. null shows the usual page
+$router->fallback(static fn(Request $request): string => 'There is no page ' . htmlspecialchars($request->getUrl()));
+
+// Functions around a route, or around every route of a group
+$router->group('/shop', static function (Router $router): void {
+    $router->get('/cart', [CartController::class, 'index']);
+}, [
+    'before' => static fn(Request $request, Response $response): ?string => Shop::isOpen() ? null : 'The shop is closed.',
+    'after' => static fn(mixed $result, Request $request, Response $response): mixed => $result,
+]);
+
+// Every file of the folder returns: static function (Router $router): void { ... }
+$router->files(dirname(__DIR__) . '/app/route');
+```
+
+- When `before` returns anything other than null, that is the answer and the route does not run. `after` returns the result to send. Both take one function or a list; the group is first before the route and last after it.
+- Permissions are checked before `before`. A check written inside `before` works, but `route:review` cannot see it, so use the option `permission` where you can.
+- The later of two routes with the same method and address wins.
 
 Levels in the log are own levels of Atom (`T4LOG::PRIORITY_*`), the same on every system. A higher number is more serious: `DEV` 0, `DEBUG` 1, `INFO` 2, `NOTICE` 3, `WARNING` 4, `ERR` 5, `CRIT` 6, `ALERT` 7, `EMERG` 8.
 
@@ -130,6 +170,10 @@ Config::register('shop');          // config/shop.php
 $app = new Atom(dirname(__DIR__));
 config('shop.currency.code');
 ```
+
+With `APP_CONFIG_AUTOLOAD=true` in `.env` all files of the folder are read without registering, also in the terminal and in cron, which do not
+run `public/index.php`. Each of them must then return an array. Files whose names have a dot (`shop.example.php`) and subfolders are left out.
+After changing the configuration of an application with `APP_DEBUG=false` run `php atom.php config:clear`.
 
 With `CACHE_DRIVER=redis`, `$app->cache()` uses Redis. When Redis does not answer, files are used and the log gets a warning.
 
@@ -248,6 +292,7 @@ Modules are switched on and off in `config/modul.php` or through `.env`. Default
 | `WebManifest` | File `manifest.json` for installing the page as an application | on |
 | `SchemaOrg` | Data for search engines (JSON-LD) | on |
 | `VisitorStats` | Browser and bot detection, saved connections and events | on |
+| `Audit` | Mistakes in settings, outdated names, open doors, see [Audit](#audit-of-the-application) | on |
 | `Dom` | Reading and changing HTML with Tdom, which has its own license | off |
 | `AllowedValueManager` | Safe changes of the lists in the table `allowed_values` | off |
 | `PermissionManager` | Roles and permissions in the database, with tools to manage them safely | off |
@@ -298,7 +343,18 @@ php atom.php migrate:down
 
 # Create and edit templates (see "Templates in the Terminal"), and show their mistakes with file and line
 php atom.php view:make shop/cart --title="Your cart"
+php atom.php view:convert about
 php atom.php view:check
+
+# Create first versions of code; nothing is replaced, migrated or switched on
+php atom.php controller:make Offer --actions=index,show
+php atom.php model:make Offer offers --fields=name:string,price:money,note:?text
+php atom.php migration:make offers --fields=name:string,price:money,note:?text
+php atom.php module:make Shop
+
+# Look for mistakes in the whole application (see "Audit of the Application")
+php atom.php audit
+php atom.php audit --app --strict
 
 # Check .env against the installed Atom version, or look one variable up in the PHP files
 php atom.php env:validate
@@ -328,6 +384,28 @@ php atom.php call Modules\NameGenerator\Name::generate 16 usr_
 
 Every command returns its result as the exit code (`0` = success), so scripts and CI can rely on it.
 
+## Audit of the Application
+
+`php atom.php audit` looks through the application and says what is wrong, where, and what to do. It only reads: files, settings and the database stay as they are, and values from `.env` are never shown.
+
+| Area | What it looks for |
+| --- | --- |
+| `env` | Wrong, repeated and unused variables of `.env` |
+| `config` | Files of `config/` that do not work or have unknown settings |
+| `outdated` | Names from older versions of Atom, in settings and in the code of the application |
+| `security` | Weak or missing keys, and debugging or open access left on in production |
+| `modules` | Modules that are missing, have no entry, or need another module that is off |
+| `server` | Version, extensions and settings of PHP, and libraries of Composer |
+| `files` | Folders PHP cannot write to, and files that should not be public |
+| `services` | The database, migrations that were not run (also of modules), and Redis |
+| `views` | Mistakes in templates, and templates that hide a PHP view |
+| `routes` | Routes that need no permission and are not marked as public; only with `--app` |
+
+- `--area=env,security` checks only these areas, `--level=warning` hides information, `--json` is for scripts.
+- `--app` starts `public/index.php` to read its routes, without answering any request.
+- The exit code is 1 when there is an error, with `--strict` also when there is a warning, so it can stop a deployment.
+- An own check is a class with `AuditCheckInterface`: `atom_module(Audit::class)->add(new MyCheck())`.
+
 ## Safe Access to `.env` (MCP Agents & Terminal)
 
 Agents and the terminal can work with **single variables** of `.env`. PHP reads and writes the file; its content is never sent.
@@ -356,6 +434,36 @@ MCP_ENV_DENY=            # optional list of additionally refused variables
 - Changes and refused attempts are recorded in `runtime/log/env_changes.log`.
 - Agents cannot run `env:*`, `call`, `config:show`, `backup:restore`, or key generation through `atom.terminal.run`.
 - Keep `MCP_ALLOW_CLASS_INVOCATION=false`: running arbitrary PHP methods cannot be fully contained.
+
+## Building with MCP Agents
+
+An agent connected to the MCP server can look through the application and build parts of it.
+
+| MCP tool | Purpose | Needs |
+| --- | --- | --- |
+| `atom.audit` | The same as `php atom.php audit` | - |
+| `atom.guide` | This documentation by topics; `directives` lists what a template may use | - |
+| `atom.view.list`, `atom.route.list` | Views, and routes with their permissions (routes only over HTTP) | - |
+| `atom.quick.preview` | Fill a text with `{{key}}` and see the result | - |
+| `atom.view.read` | Source of a view | build |
+| `atom.view.write` | Runner template, layout or component | build, write |
+| `atom.view.make` | Template from an example: form, table, list, details... | build, write |
+| `atom.view.convert` | Runner template from a PHP view | build, write |
+| `atom.code.make` | First version of a controller, model, migration or module | build, write |
+| `atom.route.write` | File with routes in `app/route` | build, write |
+
+```dotenv
+MCP_ALLOW_BUILD=true           # build
+MCP_ALLOW_WRITE_ACTIONS=true   # write
+```
+
+The prompt `atom.build` leads an agent through adding a page. What an agent creates stays within limits:
+
+- **It never writes PHP code.** A template may show values, with conditions, loops, components, forms and safe functions; PHP blocks, classes and calls of other methods are refused. Other files are made by Atom from checked names.
+- A route shows a view, redirects, or runs an existing action. An agent cannot make an action public, or give it another permission than its route already has.
+- Migrations wait until a person runs them, and a module stays off until a person adds it to `config/modul.php`.
+- `dryRun` shows the result without saving. An existing file changes only with `replace`, and its old text stays in `runtime/state/mcp-files`. Everything created is written to the log.
+- Routes of agents work when `public/index.php` has `$app->router->files(dirname(__DIR__) . '/app/route');` before its own routes, so routes written by hand win.
 
 ## Changing Keys Between Applications
 
@@ -607,6 +715,9 @@ php atom.php view:check             # mistakes, and layouts or components that d
 - In `--title` and `--description` write a text, `t:cart.title` for a translated text, or `'$product->name'` for a variable. Use single quotes in the shell, so that it does not read `$product` itself.
 - `--auto` takes a missing title from the first `<h1>` and a missing description from the first paragraph with plain text.
 - `view:make` never replaces a file without `--force`. It also stops when a plain PHP view has the same name, because the template would be shown instead of it.
+- `view:convert shop/cart` makes a template of the plain view `cart.php`, and `view:convert --all` does it for all of them. Conditions, loops, printed values and `use` become directives; code without an equivalent stays as PHP. `--show` only prints the result.
+- After `view:convert` the PHP file stays, but the template is shown instead of it. Compare the page, then delete the PHP file (or use `--remove` at once). Deleting the template brings the old view back.
+- `view:convert` lists values printed without escaping. They become `{!! !!}`, because they may be HTML; `--escape` changes them to `{{ }}`.
 - Own examples are files `resources/examples/<name>.runner.php`, used with `--type=<name>`. Write `%title%`, `%name%`, and `%field%` or `%label%` in a line that should be repeated for every field. A file named like a built-in example replaces it.
 
 ## Allowed Values
@@ -833,7 +944,7 @@ $app->translator->remember('en');       // language chosen by the visitor, kept 
 ```
 
 - `t()` does not escape HTML. In views write `{{t:cart.title}}`, or escape the result yourself.
-- The language comes from `?lang=en`, the cookie, `users.language` and the browser, in this order (`TRANSLATION_DETECT`). Only languages from `TRANSLATION_LOCALES` are accepted. `{{atom.language}}` gives it to a view.
+- The language comes from `?lang=en`, the cookie, `users.language` and the browser, in this order (`TRANSLATION_DETECT`). Only languages from `TRANSLATION_LOCALES` are accepted. `{{atom.language}}` gives it to a view, and `$request->getLocale()` to a route or a controller.
 - A missing text is taken from `APP_FALLBACK_LOCALE` and written in the log. `TRANSLATION_MISSING=throw` throws an exception instead.
 - `php atom.php translation:check` finds missing texts and forms; it ends with code 1, so it can stop a deployment.
 - With `TRANSLATION_DATABASE=true` and `php atom.php module:migrate Translation` the application can change texts without touching files: `$app->translator->change('pl', 'cart.title', 'Twój koszyk')` and `reset()`. Check who may do it, for example with `can('translations.edit')`.

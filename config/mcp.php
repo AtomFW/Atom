@@ -138,6 +138,15 @@ return [
         'allowTerminalCommands' => (bool) env('MCP_ALLOW_TERMINAL', false),
 
         /**
+         * Allow agents to read views and create templates, routes and first versions of controllers, models, migrations and
+         * modules (`atom.view.*`, `atom.code.make`, `atom.route.write`). Needs also `allowWriteActions`. Agents never write
+         * PHP code: templates may only show values, and other files are made from checked names.
+         *
+         * @var bool
+         */
+        'allowBuild' => (bool) env('MCP_ALLOW_BUILD', false),
+
+        /**
          * Allow agents to invoke public methods on whitelisted `Atom\*` / `App\*` classes.
          *
          * @var bool

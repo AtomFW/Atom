@@ -63,6 +63,7 @@ final class McpServer implements AtomModuleInterface
     private bool $allowRead;
     private bool $allowWriteActions;
     private bool $allowTerminalCommands;
+    private bool $allowBuild;
     private bool $allowClassInvocation;
 
     /** @var list<string> */
@@ -565,6 +566,7 @@ final class McpServer implements AtomModuleInterface
                             ['Registered Tools', (string) \count($this->tools)],
                             ['Registered Resources', (string) \count($this->resources)],
                             ['Allow Write Actions', $this->allowWriteActions ? 'Yes' : 'No'],
+                            ['Allow Building', $this->allowBuild && $this->allowWriteActions ? 'Yes' : 'No'],
                             ['Allow Terminal / Classes', ($this->allowTerminalCommands ? 'Terminal ' : '') . ($this->allowClassInvocation ? 'Classes' : 'Read-Only')],
                             ['Variables from .env', $this->authRequired ? $this->envManager()->mode() : 'off (requires MCP_AUTH_ON=true)'],
                         ],
@@ -653,6 +655,7 @@ final class McpServer implements AtomModuleInterface
         $this->allowRead = $perms->bool('allowRead', true);
         $this->allowWriteActions = $perms->bool('allowWriteActions');
         $this->allowTerminalCommands = $perms->bool('allowTerminalCommands');
+        $this->allowBuild = $perms->bool('allowBuild');
         $this->allowClassInvocation = $perms->bool('allowClassInvocation');
 
         $prefixes = $perms->all()['allowedClassPrefixes'] ?? ['Atom\\', 'App\\'];
@@ -963,6 +966,12 @@ final class McpServer implements AtomModuleInterface
         );
 
         new McpEnvTools($this->envManager(...))->register($this);
+        new McpBuildTools(
+            fn(): bool => $this->allowBuild,
+            $this->projectRoot(...),
+            fn(): ?Atom => $this->app,
+            fn(mixed $value) => $this->secretGuard()->assertNoConfigPlaceholders($value),
+        )->register($this);
 
         $this->registerPrompt(
             name: 'atom.diagnose',

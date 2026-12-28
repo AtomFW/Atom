@@ -314,11 +314,41 @@ final class Migrations
         $this->assertDatabaseAllowed();
         $this->createMigrationsTable();
 
-        $appliedSet = [];
-        foreach ($this->getAppliedMigrations() as $appliedName) {
-            $appliedSet[$appliedName] = true;
+        return $this->compare($this->getAppliedMigrations(), $includeCore, $includeApp, $coreDir, $appDir);
+    }
+
+    /**
+     * Migrations that were not applied yet. Unlike `status()` it only reads, also in a database never migrated before.
+     *
+     * @return list<array{scope: string, migration: string}>
+     */
+    public function pending(?string $appDir = null): array
+    {
+        $this->assertDatabaseAllowed();
+        $schema = $this->schema();
+        $applied = [];
+        if ($schema->hasTable('migrations')) {
+            // Older versions of Atom did not have the column `withdrawn`.
+            $criteria = $schema->hasColumn('migrations', 'withdrawn') ? ['withdrawn' => 0] : [];
+            $applied = \array_values(\array_map(Row::toString(...), $this->store()->pluck('migrations', 'migration', $criteria, limit: 0)));
+        }
+        $pending = [];
+        foreach ($this->compare($applied, true, true, null, $appDir) as $row) {
+            if (!$row['applied']) {
+                $pending[] = ['scope' => $row['scope'], 'migration' => $row['migration']];
+            }
         }
 
+        return $pending;
+    }
+
+    /**
+     * @param list<string> $applied
+     * @return list<array{scope: string, migration: string, applied: bool, hash: string}>
+     */
+    private function compare(array $applied, bool $includeCore, bool $includeApp, ?string $coreDir, ?string $appDir): array
+    {
+        $appliedSet = \array_fill_keys($applied, true);
         $rows = [];
         if ($includeCore) {
             foreach ($this->discoverMigrationsInDirectory($coreDir ?? $this->coreMigrationsDir()) as $name => $spec) {

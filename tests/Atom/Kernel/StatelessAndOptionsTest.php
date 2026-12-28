@@ -66,6 +66,7 @@ final class StatelessAndOptionsTest extends TestCase
         $ref = new ReflectionClass(Config::class);
         $fromProp = $ref->getProperty('from');
         $fromProp->setValue(null, []);
+        $ref->getProperty('ownFileName')->setValue(null, []);
 
         Request::allowBearer(false);
         unset($_ENV['APP_MICROSERVICE'], $_ENV['APP_NO_DB'], $_ENV['DB_NO_DB']);
@@ -323,6 +324,35 @@ final class StatelessAndOptionsTest extends TestCase
         } finally {
             $names->setValue(null, $before);
         }
+    }
+
+    public function testAllFilesOfTheConfigFolderAreReadOnlyWhenSwitchedOn(): void
+    {
+        $shop = $this->sandboxRoot . '/config/shop.php';
+        $this->writeSandboxConfigs(['noDB' => true], "APP_NO_DB=true\n");
+        \file_put_contents($shop, "<?php\nreturn ['currency' => ['code' => 'PLN']];\n");
+        new Atom($this->sandboxRoot);
+        self::assertNull(config('shop.currency.code'), 'Off by default.');
+        self::assertFalse((require \dirname(__DIR__, 3) . '/config/app.php')['autoLoadConfig']);
+
+        $this->writeSandboxConfigs(['noDB' => true, 'autoLoadConfig' => true, 'debug' => false], "APP_NO_DB=true\n");
+        \file_put_contents($this->sandboxRoot . '/config/shop.example.php', '<?php throw new RuntimeException("Not a file to read");');
+        Config::autoLoad($this->sandboxRoot);
+        self::assertSame('PLN', config('shop.currency.code'));
+        self::assertFileExists($this->sandboxRoot . '/runtime/cache/config/shop.php');
+
+        // The copy is used until it is cleared, but a new file is noticed at once.
+        \file_put_contents($shop, "<?php\nreturn ['currency' => ['code' => 'EUR']];\n");
+        new ReflectionClass(Config::class)->getProperty('from')->setValue(null, []);
+        Config::autoLoad($this->sandboxRoot);
+        self::assertSame('PLN', config('shop.currency.code'));
+        \file_put_contents($this->sandboxRoot . '/config/delivery.php', "<?php\nreturn ['price' => 10];\n");
+        Config::autoLoad($this->sandboxRoot);
+        self::assertSame(['EUR', 10], [config('shop.currency.code'), config('delivery.price')]);
+
+        \file_put_contents($this->sandboxRoot . '/config/wrong.php', '<?php $a = 1;');
+        $this->expectExceptionMessage('Invalid config data for file: wrong');
+        Config::autoLoad($this->sandboxRoot);
     }
 
     public function testDefaultConfigDisablesAutoMinifyAndAutoMigrateByDefault(): void

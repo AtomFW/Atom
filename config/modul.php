@@ -281,6 +281,15 @@ return [
         'KeyRotation' => [
             'on' => (bool) env('MODULE_KEY_ROTATION', false),
         ],
+
+        /**
+         * Command `audit`: mistakes in settings, outdated names, open doors, missing migrations (`Atom/Modules/Audit`).
+         *
+         * @var array{on: bool}
+         */
+        'Audit' => [
+            'on' => (bool) env('MODULE_AUDIT', true),
+        ],
     ],
 
     /**

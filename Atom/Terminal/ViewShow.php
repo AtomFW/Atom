@@ -16,7 +16,7 @@ use InvalidArgumentException;
 final readonly class ViewShow
 {
     /** @var array<string, array<string, string>> What can be written in a template. */
-    private const array DIRECTIVES = [
+    public const array DIRECTIVES = [
         'Values' => [
             '{{ $user->name }}' => 'value of PHP code, escaped for HTML',
             '{{user.name}}' => 'the same as a Quick key; also {{products.0.name}}, {{t:cart.title}}, {{config:app.name}}',

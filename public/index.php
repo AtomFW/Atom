@@ -12,6 +12,9 @@ $app->on(Atom::EVENT_BEFORE_REQUEST, function(){
     // echo "Before request from second installation";
 });
  
+// Files with routes, also those created by MCP agents. Routes below win over them.
+$app->router->files(dirname(__DIR__) . '/app/route');
+
 $app->router->get('/newatom/public/', [SiteController::class, 'home']);
 $app->router->get('/newatom/public/register', [SiteController::class, 'register']);
 $app->router->post('/newatom/public/register', [SiteController::class, 'register']);

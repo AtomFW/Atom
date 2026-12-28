@@ -209,9 +209,33 @@ final class Terminal
         }
 
         try {
-            return $terminal->createModulInstance()->registerTerminalCommands($terminal);
+            return $terminal->createModulInstance()->registerTerminalCommands($terminal)->withAuditOfOldConfiguration();
         } catch (Throwable) {
-            return $terminal->withCommandsOfWorkingModules();
+            return $terminal->withCommandsOfWorkingModules()->withAuditOfOldConfiguration();
+        }
+    }
+
+    /**
+     * A project updated from an older Atom has no entry of the module Audit yet, and this command shows what else is missing.
+     */
+    private function withAuditOfOldConfiguration(): self
+    {
+        try {
+            $file = $this->projectRoot . '/config/modul.php';
+            $modules = is_file($file) ? (array) (require $file) : [];
+        } catch (Throwable) {
+            $modules = [];
+        }
+        $enabled = $modules['enabled'] ?? $modules;
+        if (is_array($enabled) && isset($enabled['Audit'])) {
+            return $this;
+        }
+
+        try {
+            return new Modul(['enabled' => ['Audit' => ['on' => true]]], new FileSystem(), $this->logger())->registerTerminalCommands($this);
+        } catch (Throwable) {
+            // The module was removed
+            return $this;
         }
     }
 
@@ -555,6 +579,15 @@ final class Terminal
                 : new ViewFiles($this->projectRoot)->all(onlyTemplates: true);
 
             return array_values(array_filter($names, static fn(string $name): bool => str_starts_with($name, $argPrefix)));
+        }
+
+        if ($cmd === 'view:convert') {
+            $files = new ViewFiles($this->projectRoot);
+
+            return array_values(array_filter(
+                $files->all(),
+                static fn(string $name): bool => str_starts_with($name, $argPrefix) && !$files->isTemplate($name),
+            ));
         }
 
         if ($cmd === 'completion') {
@@ -1037,6 +1070,11 @@ BASH,
 
         $this->bindCommand('view:check', fn(array $args): int => new ViewCheck($this->projectRoot)->run($this, $args), 'Find mistakes in Runner templates without showing them (`view:check [--app]`)');
         $this->bindCommand('view:make', fn(array $args): int => new ViewMake($this->projectRoot)->run($this, $args), 'Create a Runner template (`view:make <view> [--type=page] [--title=] [--description=] [--extends=] [--fields=] [--force]`)');
+        $this->bindCommand('view:convert', fn(array $args): int => new ViewConvert($this->projectRoot)->run($this, $args), 'Make a Runner template of a PHP view (`view:convert <view>|--all [--show] [--escape] [--force] [--remove]`)');
+        $this->bindCommand('controller:make', fn(array $args): int => new CodeMake($this->projectRoot)->controller($this, $args), 'Create a controller (`controller:make <Name> [--actions=index,show]`)');
+        $this->bindCommand('model:make', fn(array $args): int => new CodeMake($this->projectRoot)->model($this, $args), 'Create a model (`model:make <Name> <table> [--fields=name:string,price:money,note:?text]`)');
+        $this->bindCommand('migration:make', fn(array $args): int => new CodeMake($this->projectRoot)->migration($this, $args), 'Create a migration that adds a table (`migration:make <table> [--fields=name:string,price:money,note:?text]`)');
+        $this->bindCommand('module:make', fn(array $args): int => new CodeMake($this->projectRoot)->module($this, $args), 'Create an empty module (`module:make <Name>`)');
         $this->bindCommand('view:examples', fn(array $args): int => new ViewMake($this->projectRoot)->examples($this, $args), 'List examples for `view:make`, or show one (`view:examples [example]`)');
         $this->bindCommand('view:head', fn(array $args): int => new ViewHead($this->projectRoot)->run($this, $args), 'Show or change the title and other tags of a page (`view:head <view> [--title=] [--description=] [--auto] [--remove=]`)');
         $this->bindCommand('view:list', fn(array $args): int => new ViewShow($this->projectRoot)->list($this, $args), 'List views with their layouts and titles (`view:list [--templates]`)');

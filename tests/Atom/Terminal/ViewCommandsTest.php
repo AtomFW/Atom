@@ -122,6 +122,47 @@ final class ViewCommandsTest extends TestCase
         self::assertStringEndsWith('our page', $this->read('b'));
     }
 
+    // ---- view:convert ----
+
+    public function testMakesATemplateOfAPhpView(): void
+    {
+        $old = $this->root . '/resources/Views/shop/cart.php';
+        \mkdir(\dirname($old));
+        \file_put_contents($old, "<?php if (\$a): ?>\n<b><?= \$name ?></b>\n<?php endif ?>\n");
+
+        $shown = $this->runCommand('view:convert', 'shop/cart', '--show');
+        self::assertStringContainsString("@if(\$a)\n<b>{!! \$name !!}</b>\n@endif\n", $shown);
+        self::assertStringContainsString('is printed without escaping: $name', $shown);
+        self::assertSame(['shop/cart'], new ViewFiles($this->root)->all());
+        self::assertFalse(new ViewFiles($this->root)->isTemplate('shop/cart'), '--show writes nothing.');
+
+        $this->runCommand('view:convert', 'resources\\Views\\shop\\cart.php', '--escape');
+        self::assertSame("@if(\$a)\n<b>{{ \$name }}</b>\n@endif\n", $this->read('shop/cart'));
+        self::assertFileExists($old);
+        $this->assertRefuses('already exists', 'view:convert', 'shop.cart');
+        $this->runCommand('view:convert', 'shop.cart', '--force', '--remove');
+        self::assertFileDoesNotExist($old);
+        self::assertSame("@if(\$a)\n<b>{!! \$name !!}</b>\n@endif\n", $this->read('shop/cart'));
+        $this->assertRefuses('There is no PHP view', 'view:convert', 'shop.cart');
+        $this->assertRefuses('--show changes no file', 'view:convert', 'shop.cart', '--show', '--remove');
+        $this->assertRefuses('Usage: view:convert <view>', 'view:convert');
+    }
+
+    public function testConvertsAllViewsAndKeepsThoseItCannot(): void
+    {
+        \file_put_contents($this->root . '/resources/Views/a.php', '<?= htmlspecialchars($a) ?>');
+        \file_put_contents($this->root . '/resources/Views/b.php', '<?php namespace B; ?>');
+        \file_put_contents($this->root . '/resources/Views/c.php', 'old');
+        $this->file('c', 'mine');
+
+        self::assertStringContainsString('resources/Views/b.php stays as it is', $this->runCommand('view:convert', '--all', code: '1'));
+        self::assertSame('{{ $a }}', $this->read('a'));
+        self::assertSame('mine', $this->read('c'));
+        self::assertFileDoesNotExist($this->root . '/resources/Views/b.runner.php');
+        \unlink($this->root . '/resources/Views/b.php');
+        self::assertStringContainsString('There are no plain PHP views', $this->runCommand('view:convert', '--all'));
+    }
+
     // ---- view:head ----
 
     public function testShowsAndChangesHead(): void

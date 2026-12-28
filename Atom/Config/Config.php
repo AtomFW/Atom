@@ -61,6 +61,13 @@ final class Config extends EnvironmentVariables
      */
     protected static array $optionalConfigFileName = ['http', 'quick', 'permission', 'translation', 'rotation'];
 
+    /**
+     * Files of the application found in `config/` when `APP_CONFIG_AUTOLOAD` is on.
+     *
+     * @var list<string>
+     */
+    private static array $ownFileName = [];
+
     public function __construct(
         string $appPath,
         bool $autoLoadConfig = true,
@@ -81,7 +88,7 @@ final class Config extends EnvironmentVariables
     public static function register(string ...$fileNames): void
     {
         foreach ($fileNames as $fileName) {
-            if (\preg_match('/^[A-Za-z][\w-]*$/D', $fileName) !== 1) {
+            if (!self::isFileName($fileName)) {
                 throw new InvalidArgumentException("'{$fileName}' is not a name of a configuration file.");
             }
             if (!\in_array($fileName, static::$configFileName, true)) {
@@ -95,10 +102,42 @@ final class Config extends EnvironmentVariables
      */
     private static function isConfigCacheOutdated(string $appPath): bool
     {
+        $cachedApp = $appPath . self::PATH_CACHED_CONFIG . 'app.php';
+        self::$ownFileName = \is_file($cachedApp) ? self::ownFiles($appPath, Settings::of(require $cachedApp)->all()) : [];
+
         return \array_any(
-            static::$configFileName,
+            self::getConfigFileNames(),
             static fn(string $fileName): bool => !\is_file($appPath . self::PATH_CACHED_CONFIG . $fileName . '.php'),
         );
+    }
+
+    /**
+     * Other files in `config/` than those of Atom. Names that cannot be used in `config('name.key')` are left out, such as
+     * `shop.example.php`.
+     *
+     * @param array<string, mixed> $app Content of `config/app.php`; without `autoLoadConfig` no file is found
+     * @return list<string>
+     */
+    public static function ownFiles(string $appPath, array $app): array
+    {
+        if (!Atom::resolveFlag($app['autoLoadConfig'] ?? false)) {
+            return [];
+        }
+        $files = \array_filter(
+            @\scandir(\rtrim($appPath, '/\\') . '/config') ?: [],
+            static fn(string $file): bool => \str_ends_with($file, '.php'),
+        );
+        $names = \array_map(static fn(string $file): string => \basename($file, '.php'), $files);
+
+        return \array_values(\array_filter(
+            $names,
+            static fn(string $name): bool => self::isFileName($name) && !\in_array($name, static::$configFileName, true),
+        ));
+    }
+
+    private static function isFileName(string $name): bool
+    {
+        return \preg_match('/^[A-Za-z][\w-]*$/D', $name) === 1;
     }
 
     public static function autoLoad(
@@ -142,7 +181,8 @@ final class Config extends EnvironmentVariables
 
         parent::load($environmentPathAbsolute);
 
-        foreach (self::getConfigFileNames() as $fileName) {
+        self::$ownFileName = [];
+        foreach (static::$configFileName as $fileName) {
             $configFile = $normalizedAppPath . \DIRECTORY_SEPARATOR . 'config' . \DIRECTORY_SEPARATOR . $fileName . '.php';
             if (!\is_file($configFile)) {
                 if (\in_array($fileName, static::$optionalConfigFileName, true)) {
@@ -152,11 +192,7 @@ final class Config extends EnvironmentVariables
                 throw new FileNotFoundGenerativeException('Config file not found: %s', $configFile);
             }
 
-            $configData = require $configFile;
-            if (!\is_array($configData)) {
-                throw new FileNotFoundGenerativeException('Invalid config data for file: %s', $fileName);
-            }
-            $configData = Settings::of($configData)->all();
+            $configData = self::read($configFile, $fileName);
 
             // The first file read; it may switch the database off without any variable in the environment.
             if ($fileName === 'app' && !Atom::resolveFlag($configData['noDB'] ?? false) && !Atom::resolveMicroserviceMode($configData)) {
@@ -166,12 +202,27 @@ final class Config extends EnvironmentVariables
             static::$from[$fileName] = $configData;
         }
 
+        self::$ownFileName = self::ownFiles($normalizedAppPath, static::$from['app'] ?? []);
+        foreach (self::$ownFileName as $fileName) {
+            static::$from[$fileName] = self::read("{$normalizedAppPath}/config/{$fileName}.php", $fileName);
+        }
+
         $isDebug = (bool) (static::$from['app']['debug'] ?? true);
         if (!$isDebug && $autoLoadConfigFromCacheIfAvailable && self::isExportable(static::$from)) {
             self::writeConfigCache($normalizedAppPath);
         }
 
         return true;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function read(string $file, string $name): array
+    {
+        $data = require $file;
+
+        return \is_array($data) ? Settings::of($data)->all() : throw new FileNotFoundGenerativeException('Invalid config data for file: %s', $name);
     }
 
     /**
@@ -326,10 +377,25 @@ final class Config extends EnvironmentVariables
     }
 
     /**
+     * Names of the files read from `config/` with the information whether the application cannot start without one.
+     *
+     * @return array<string, bool>
+     */
+    public static function files(): array
+    {
+        $files = [];
+        foreach (self::getConfigFileNames() as $name) {
+            $files[$name] = !\in_array($name, static::$optionalConfigFileName, true);
+        }
+
+        return $files;
+    }
+
+    /**
      * @return list<string>
      */
     private static function getConfigFileNames(): array
     {
-        return static::$configFileName;
+        return [...static::$configFileName, ...self::$ownFileName];
     }
 }

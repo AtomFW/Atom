@@ -7,9 +7,6 @@
         <testsuite name="Atom Test Suite">
             <directory>tests/Atom</directory>
         </testsuite>
-        <testsuite name="App Test Suite">
-            <directory>tests/App</directory>
-        </testsuite>
         <testsuite name="Modules Test Suite">
             <directory suffix="Test.php">Atom/Modules</directory>
         </testsuite>

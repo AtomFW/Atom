@@ -230,7 +230,14 @@ class View
 
         if (self::isRunner($file)) {
             $page->setContent($content);
-            $html = $this->probed('layout', $name, $file, fn(): string => $this->runTemplate($file, $values, $page));
+            $title = $this->title;
+            // A layout may print $this->title, the same as a layout written in PHP.
+            $this->title = $page->title() ?? $title;
+            try {
+                $html = $this->probed('layout', $name, $file, fn(): string => $this->runTemplate($file, $values, $page));
+            } finally {
+                $this->title = $title;
+            }
             if (!$page->isContentShown() && \trim($content) !== '') {
                 throw new RunnerException("The layout has no {{content}}, so the text of the view outside @section would be lost ({$file}).");
             }

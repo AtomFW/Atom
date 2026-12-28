@@ -250,7 +250,7 @@ final class TranslationTest extends TestCase
     public function testRecognizesTheLanguageOfTheVisitor(array $visitor, string $expected): void
     {
         $app = $this->application();
-        $app->router->get('/', static fn(): string => \t('cart.title') . '|' . $app->translator?->locale());
+        $app->router->get('/', static fn(Request $request): string => \t('cart.title') . '|' . $app->translator?->locale() . '|' . $request->getLocale());
         if (isset($visitor['user'])) {
             $app->user = new TranslationTestUser($visitor['user']);
         }
@@ -263,7 +263,7 @@ final class TranslationTest extends TestCase
             cookies: $visitor['cookies'] ?? [],
         ), $response);
 
-        self::assertSame(($expected === 'en' ? 'Cart' : 'Koszyk') . "|{$expected}", $content);
+        self::assertSame(($expected === 'en' ? 'Cart' : 'Koszyk') . "|{$expected}|{$expected}", $content);
         self::assertSame($expected, $response->getHeader('Content-Language'));
         self::assertSame(isset($visitor['query']['lang']) && $expected === 'en', $response->getHeader('Vary') === null);
     }

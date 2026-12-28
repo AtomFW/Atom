@@ -26,6 +26,9 @@ final readonly class McpSecretGuard
     /** Commands that work on `.env`, run any PHP method, print the configuration, restore an old `.env`, print keys or change permissions. */
     private const string BLOCKED_COMMANDS = '~^(?:env:.*|call|config:show|backup:restore|.+:key-?gen.*|permission:(?!(?:roles|user|explain|history|verify|requests|keys)$).*|allowed:(?!(?:lists|show|history)$).*)$~';
 
+    /** `view:make --title=$_ENV['DB_PASSWORD']` would show the password on the page. */
+    private const string SERVER_VARIABLES = '/\$(?:_|GLOBALS\b|this\b)/';
+
     /** Option of `update:downgrade` that puts back every file of a backup, `.env` included. */
     private const string RESTORE_OPTION = '--restore-files';
 
@@ -80,7 +83,14 @@ final readonly class McpSecretGuard
             throw new PermissionDeniedMcpException("Terminal {$what} can reveal or replace secrets, so MCP agents cannot use it.");
         }
 
+        if (\str_starts_with($name, 'view:') && \array_any($args, static fn(string $arg): bool => \preg_match(self::SERVER_VARIABLES, $arg) === 1)) {
+            throw new PermissionDeniedMcpException('MCP agents cannot put variables of the server in a view.');
+        }
+
         $this->assertNoProtectedFiles($args);
+        if (\str_starts_with($name, 'view:')) {
+            $this->assertNoConfigPlaceholders($args);
+        }
     }
 
     /**

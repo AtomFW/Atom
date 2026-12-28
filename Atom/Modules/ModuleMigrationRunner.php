@@ -265,6 +265,25 @@ final readonly class ModuleMigrationRunner
     }
 
     /**
+     * Migrations that were not applied yet. Unlike `status()` it only reads, also in a database never migrated before.
+     *
+     * @return list<array{module: string, migration: string}>
+     */
+    public function pending(): array
+    {
+        $hasTable = $this->schema()->hasTable('module_migrations');
+        $pending = [];
+        foreach ($this->discoverModulesWithMigrations() as $module) {
+            $applied = $hasTable ? $this->getAppliedMap($module) : [];
+            foreach (\array_keys(\array_diff_key($this->discoverModuleMigrations($module), $applied)) as $name) {
+                $pending[] = ['module' => $module, 'migration' => $name];
+            }
+        }
+
+        return $pending;
+    }
+
+    /**
      * Discovers migration definitions inside `<ModuleDir>/migration` (or `migrations`).
      *
      * Supported files:

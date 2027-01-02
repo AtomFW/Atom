@@ -8,8 +8,10 @@ use Atom\Async\OpenSwooleServer;
 use Atom\Async\RuntimeDetector;
 use Atom\Atom;
 use Atom\Config\Config;
+use Atom\HttpFoundation\HttpStatus;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -262,6 +264,59 @@ final class CoreAsyncLifecycleAndShutdownTest extends TestCase
             'after_response_heavy_audit',
             'event_after_response',
         ], $events);
+    }
+
+    /**
+     * OpenSwoole sends 200 instead of a code it does not know, unless it gets a description as well.
+     */
+    #[DataProvider('statusesWithDescriptions')]
+    public function testOpenSwooleBridgeSendsStatusWithDescription(int $status, string $description): void
+    {
+        $app = new Atom($this->sandboxRoot);
+        $app->router->get('/status', static function (Request $request, Response $response) use ($status): string {
+            $response->statusCode($status);
+
+            return '';
+        });
+
+        $rawRequest = new class {
+            /** @var array<string, mixed> */
+            public array $server = ['request_method' => 'GET', 'request_uri' => '/status'];
+            /** @var array<string, string> */
+            public array $header = ['host' => 'localhost:9505'];
+        };
+        $rawResponse = new class {
+            /** @var list<int|string> */
+            public array $sent = [];
+
+            public function status(int $code, string $reason = ''): void
+            {
+                $this->sent = [$code, $reason];
+            }
+
+            public function header(string $key, string $val): void
+            {
+            }
+
+            public function end(string $body): void
+            {
+            }
+        };
+
+        $app->createOpenSwooleServer()->dispatchRequest($rawRequest, $rawResponse);
+
+        self::assertSame([$status, $description], $rawResponse->sent);
+    }
+
+    /**
+     * @return iterable<string, array{int, string}>
+     */
+    public static function statusesWithDescriptions(): iterable
+    {
+        yield 'known to OpenSwoole' => [404, HttpStatus::NotFound->reasonPhrase()];
+        yield 'permanent redirect' => [308, HttpStatus::from(308)->reasonPhrase()];
+        yield 'too early' => [425, HttpStatus::from(425)->reasonPhrase()];
+        yield 'not a standard code' => [444, 'Status 444'];
     }
 
     public function testCoreShutdownHandlerDrainsRemainingQueuedTasksAndFiresShutdownEvent(): void

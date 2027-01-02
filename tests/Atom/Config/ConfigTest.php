@@ -308,4 +308,45 @@ class ConfigTest extends TestCase
         $this->assertTrue(Config::autoLoad($this->appPath, true));
         $this->assertArrayNotHasKey('stale', Config::get('app'));
     }
+
+    /**
+     * Code may call `env()` during a request, so a cached configuration must not hide the variables of `.env`.
+     */
+    public function test_autoLoad_WithCache_StillLoadsEnvironmentVariables(): void
+    {
+        $this->createCacheFiles($this->appPath . '/runtime/cache/config');
+        file_put_contents($this->appPath . '/runtime/cache/config/app.php', "<?php return ['name' => 'from cache'];");
+        file_put_contents($this->appPath . '/.env', "CONFIG_TEST_TOKEN=from-env-file\n");
+        $this->addMissingCacheFiles();
+
+        try {
+            $this->assertTrue(Config::autoLoad($this->appPath, true));
+            $this->assertSame('from cache', Config::get('app')['name'] ?? null);
+            $this->assertSame('from-env-file', Config::getEnvironmentVariable('CONFIG_TEST_TOKEN'));
+        } finally {
+            unset($_ENV['CONFIG_TEST_TOKEN'], $_SERVER['CONFIG_TEST_TOKEN']);
+        }
+    }
+
+    public function test_autoLoad_WithCache_DoesNotNeedEnvironmentFile(): void
+    {
+        $this->createCacheFiles($this->appPath . '/runtime/cache/config');
+        $this->addMissingCacheFiles();
+
+        $this->assertFileDoesNotExist($this->appPath . '/.env');
+        $this->assertTrue(Config::autoLoad($this->appPath, true));
+    }
+
+    /**
+     * Atom ignores an incomplete cache, so every name it expects needs a file.
+     */
+    private function addMissingCacheFiles(): void
+    {
+        foreach ($this->invokeStatic('getConfigFileNames') as $name) {
+            $file = $this->appPath . "/runtime/cache/config/{$name}.php";
+            if (!is_file($file)) {
+                file_put_contents($file, '<?php return [];');
+            }
+        }
+    }
 }

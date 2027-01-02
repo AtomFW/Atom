@@ -327,6 +327,59 @@ return [
     ],
 
     /**
+     * Updates of files sent as a ZIP or RAR archive by agents (tools `atom.update.*` of the module McpServer).
+     *
+     * The archive waits in `tempPath` and is unpacked in the main folder of the application after it is confirmed with the token.
+     * Replaced files are kept in `backupPath`/packages (as many updates as `backup.retentionCount`). The journal is in
+     * `runtime/log/updates.log`.
+     *
+     * @var array<string, mixed>
+     */
+    'package' => [
+        /**
+         * Token that confirms an update, at least 64 characters. Empty: nobody can send an update.
+         *
+         * Draw it with `php atom.php updater:token-generate`. Agents need also `MCP_ALLOW_WRITE_ACTIONS=true`.
+         *
+         * @var string
+         */
+        'token' => (string) env('UPDATER_PACKAGE_TOKEN', ''),
+
+        /**
+         * Biggest archive in bytes (`128 MiB` default).
+         *
+         * @var int
+         */
+        'maxArchiveBytes' => (int) env('UPDATER_PACKAGE_MAX_BYTES', 134217728),
+
+        /**
+         * Most bytes and files after unpacking, so a small archive cannot fill the disk.
+         *
+         * @var int
+         */
+        'maxUnpackedBytes' => (int) env('UPDATER_PACKAGE_MAX_UNPACKED_BYTES', 1073741824),
+        'maxFiles' => (int) env('UPDATER_PACKAGE_MAX_FILES', 50000),
+
+        /**
+         * Files and folders that an update never replaces, in addition to `.git`, `runtime`, and in every folder
+         * `.env`, `.env.*` and `.htaccess`.
+         *
+         * @var list<string>
+         */
+        'protected' => [
+            'storage/private',
+        ],
+
+        /**
+         * Path of the program bsdtar, which unpacks RAR. Empty: looked for in the usual places (Windows has it built in, on Debian it
+         * is in the package `libarchive-tools`).
+         *
+         * @var string
+         */
+        'bsdtar' => (string) env('UPDATER_PACKAGE_BSDTAR', ''),
+    ],
+
+    /**
      * Optional HMAC-SHA256 signed HTTP control endpoint for remote external updater applications.
      *
      * Disabled by default (`'on' => false`) for zero attack surface on public production nodes.

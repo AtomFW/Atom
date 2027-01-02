@@ -146,12 +146,21 @@ final class Config extends EnvironmentVariables
         ?string $environmentPath = null,
     ): bool {
         $normalizedAppPath = \rtrim($appPath, '/\\');
+        $environmentPathAbsolute = parent::setEnvironmentPath($environmentPath, $normalizedAppPath);
+        $envFilePath = \str_ends_with($environmentPathAbsolute, '.env')
+            ? $environmentPathAbsolute
+            : $environmentPathAbsolute . '.env';
 
         if (
             $autoLoadConfigFromCacheIfAvailable
             && self::checkConfigCacheIsAvailable($normalizedAppPath)
             && !self::isConfigCacheOutdated($normalizedAppPath)
         ) {
+            // The cache holds only `config/`. Code that calls `env()` during a request needs the variables too.
+            if (parent::checkEnvironmentFileExists($envFilePath)) {
+                parent::load($environmentPathAbsolute);
+            }
+
             foreach (self::getConfigFileNames() as $fileName) {
                 $cacheFile = $normalizedAppPath . self::PATH_CACHED_CONFIG . $fileName . '.php';
                 if (!\is_file($cacheFile)) {
@@ -169,11 +178,6 @@ final class Config extends EnvironmentVariables
 
             return true;
         }
-
-        $environmentPathAbsolute = parent::setEnvironmentPath($environmentPath, $normalizedAppPath);
-        $envFilePath = \str_ends_with($environmentPathAbsolute, '.env')
-            ? $environmentPathAbsolute
-            : $environmentPathAbsolute . '.env';
 
         if (!parent::checkEnvironmentFileExists($envFilePath)) {
             throw new FileNotFoundGenerativeException('Environment file not found at path: %s', $envFilePath);

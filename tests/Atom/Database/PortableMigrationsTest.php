@@ -6,7 +6,9 @@ namespace Tests\Atom\Database;
 
 use Atom\DataBase\Database;
 use Atom\DataBase\Migrations;
+use Atom\DataBase\Schema\SchemaBuilder;
 use Atom\DataBase\Schema\SchemaInspector;
+use Atom\DataBase\Schema\TableDefinition;
 use Atom\Modules\ModuleMigrationRunner;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -44,6 +46,9 @@ final class PortableMigrationsTest extends TestCase
         self::assertCount(4, $core);
         self::assertCount(34, $modules->migrateUp());
         $structure = self::structure($db);
+        $schema = SchemaBuilder::forDatabase($db);
+        self::assertTrue($schema->hasColumn('connections_banned', 'entity_hash'), 'a computed column is a column too');
+        self::assertTrue($schema->hasIndex('connections_banned', '{{prefix}}ux_entity'));
         self::assertSame(123, $db->countRows('allowed_values'));
         self::assertSame(0, $db->countRows('servers'), 'servers add themselves when the module AtomCluster is on');
 
@@ -65,6 +70,66 @@ final class PortableMigrationsTest extends TestCase
         self::assertCount(4, $db->getMigrations()->applyCoreMigrations());
         self::assertCount(34, $modules->migrateUp());
         self::assertSame($structure, self::structure($db));
+    }
+
+    /**
+     * An application may remove columns of `users` that it does not need. When the records of the module are missing too,
+     * for example in a database of an older Atom, its migrations run on this smaller table.
+     */
+    #[DataProvider('databases')]
+    public function testUserAuthMigrationsAcceptUsersTableWithoutUnusedColumns(string $driver): void
+    {
+        $db = self::connect($driver, 'it' . \bin2hex(\random_bytes(4)) . '_');
+        self::$opened[$db->tablePrefix] = $db;
+        $modules = new ModuleMigrationRunner($db, $db->tablePrefix);
+        $modules->migrateUp('UserAuth');
+
+        $removed = ['account_type_id', 'country', 'is_online', 'first_name', 'last_name', 'password_hash', 'language'];
+        $schema = SchemaBuilder::forDatabase($db);
+        $schema->dropIndexes('users', ...\array_map(
+            static fn(string $name): string => '{{prefix}}idx_' . $name,
+            ['account_type', 'country', 'is_online', 'name', 'status'],
+        ));
+        $schema->dropColumns('users', ...$removed);
+
+        // First with the account that is already there, then with an empty table.
+        $db->updateRows('users', ['avatar_uri' => '/own.webp'], ['id' => 1]);
+        foreach (['/own.webp', 'http://localhost/resources/image/atom.webp'] as $avatar) {
+            $db->deleteRows('module_migrations', ['module' => 'UserAuth']);
+            self::assertCount(4, $modules->migrateUp('UserAuth'));
+            self::assertSame([], $modules->migrateUp('UserAuth'));
+            self::assertSame([$avatar], $db->pluck('users', 'avatar_uri'));
+            self::assertSame(['Atom'], $db->pluck('users', 'username'));
+            $db->deleteRows('users', ['id' => 1]);
+        }
+
+        self::assertSame([], \array_intersect($removed, new SchemaInspector($db)->columnNames($db->table('users'))));
+        self::assertTrue($schema->hasIndex('users', '{{prefix}}idx_status'), 'an index on existing columns is still added');
+        foreach (['account_type', 'country', 'is_online', 'name'] as $index) {
+            self::assertFalse($schema->hasIndex('users', '{{prefix}}idx_' . $index));
+        }
+
+        self::assertCount(4, $modules->migrateDown('UserAuth', steps: 4));
+    }
+
+    #[DataProvider('databases')]
+    public function testIndexNeedsAllItsColumns(string $driver): void
+    {
+        $db = self::openDatabase($driver);
+        $schema = SchemaBuilder::forDatabase($db);
+        $schema->createTable('parts', static function (TableDefinition $table): void {
+            $table->id();
+            $table->string('code', 40);
+        });
+
+        $schema->addIndex('parts', ['code', 'missing_one'], '{{prefix}}idx_parts_pair');
+        $schema->addUnique('parts', ['missing_one'], '{{prefix}}ux_parts_missing');
+        $schema->addIndex('parts', ['code'], '{{prefix}}idx_parts_code');
+
+        self::assertFalse($schema->hasIndex('parts', '{{prefix}}idx_parts_pair'));
+        self::assertFalse($schema->hasIndex('parts', '{{prefix}}ux_parts_missing'));
+        self::assertTrue($schema->hasIndex('parts', '{{prefix}}idx_parts_code'));
+        $schema->dropTable('parts');
     }
 
     #[DataProvider('databases')]

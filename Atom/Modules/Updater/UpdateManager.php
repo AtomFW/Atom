@@ -17,9 +17,18 @@ use Atom\Exception\ForbiddenException;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use Atom\HttpFoundation\ResponseFormat;
+use Atom\Log\T4LOG;
 use Atom\Modules\ModuleMigrationRunner;
+use Atom\Modules\Updater\Package\PackageArchive;
+use Atom\Modules\Updater\Package\PackageInstaller;
+use Atom\Modules\Updater\Package\PackageJournal;
+use Atom\Modules\Updater\Package\PackageRecords;
+use Atom\Modules\Updater\Package\PackageSettings;
+use Atom\Modules\Updater\Package\PackageUpdates;
+use Atom\Modules\Updater\Package\PackageUploads;
 use Atom\Permission\PublicRoute;
 use Atom\Security\ReplayGuard;
+use Closure;
 use InvalidArgumentException;
 use PDO;
 use Random\Engine\Secure;
@@ -64,6 +73,7 @@ final class UpdateManager
     private UpdaterCrypto $archiveCrypto;
     private UpdaterCrypto $endpointCrypto;
     private Randomizer $randomizer;
+    private PackageSettings $packageSettings;
 
     /**
      * @param array<string, mixed> $config Resolved `updater` configuration array
@@ -137,6 +147,10 @@ final class UpdateManager
             crypto: $this->archiveCrypto,
         );
         $this->randomizer = new Randomizer(new Secure());
+        $this->packageSettings = PackageSettings::from(
+            $settings->section('package')->all(),
+            $settings->section('backup')->int('retentionCount', 10),
+        );
     }
 
     /**
@@ -222,6 +236,30 @@ final class UpdateManager
     public function backups(): BackupManager
     {
         return $this->backupManager;
+    }
+
+    /**
+     * Updates sent as a ZIP or RAR archive and confirmed with `UPDATER_PACKAGE_TOKEN`.
+     *
+     * @param (Closure(string, string, array<string, mixed>): bool)|null $events Saves severity, description and details of an event
+     *     in the database, and returns false when events are off
+     */
+    public function packages(T4LOG $log, ?Closure $events = null): PackageUpdates
+    {
+        $this->assertUpdaterEnabled();
+        $settings = $this->packageSettings;
+        $records = new PackageRecords($this->backupManager->getBackupDirectory() . '/packages');
+
+        return new PackageUpdates(
+            settings: $settings,
+            archive: new PackageArchive($settings),
+            uploads: new PackageUploads($this->tempDir . '/packages', $settings->maxArchiveBytes),
+            installer: new PackageInstaller($this->projectRoot, $settings, $records),
+            records: $records,
+            journal: new PackageJournal($this->projectRoot . '/runtime/log/updates.log', $log, $events),
+            alone: $this->withUpdateLock(...),
+            clearCache: fn(): int => $this->clearCacheAfterUpdate ? $this->clearRuntimeCaches() : 0,
+        );
     }
 
     public function endpointCrypto(): UpdaterCrypto

@@ -234,6 +234,44 @@ final class HttpClientTest extends HttpServerTestCase
         self::assertInstanceOf(BlockedUrlException::class, $error);
     }
 
+    /**
+     * libcurl older than 7.85 has no `CURLOPT_PROTOCOLS_STR`, and older than 7.80 also no `CURLOPT_PREREQFUNCTION`.
+     * Without the second one the client connects only to an address it has resolved and checked itself.
+     */
+    #[DataProvider('oldLibcurl')]
+    public function testOldLibcurlWorksAndStillBlocksPrivateNetwork(string $missingConstants, string $ownTarget): void
+    {
+        $process = \proc_open(
+            [\PHP_BINARY, '-d', 'display_errors=stderr', __DIR__ . '/old_libcurl.php', $missingConstants, self::$url],
+            [['file', \PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'r'], ['pipe', 'w'], ['file', $this->dir . '/errors.txt', 'w']],
+            $pipes,
+        );
+        self::assertIsResource($process);
+        $output = (string) \stream_get_contents($pipes[1]);
+        \proc_close($process);
+
+        self::assertSame([
+            'allowed' => 200,
+            'redirect' => 200,
+            'address allowed by range' => 200,
+            'private address' => 'BlockedUrlException',
+            'local name' => 'BlockedUrlException',
+            'name with a private address' => 'BlockedUrlException',
+            'redirect inside' => 'BlockedUrlException',
+            'own target of the connection' => $ownTarget,
+            'blocked requests received' => 0,
+        ], \json_decode($output, true), $output . \file_get_contents($this->dir . '/errors.txt'));
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function oldLibcurl(): iterable
+    {
+        yield '7.80-7.84' => ['CURLOPT_PROTOCOLS_STR', 'BlockedUrlException'];
+        yield 'older than 7.80' => ['CURLOPT_PROTOCOLS_STR,CURLOPT_PREREQFUNCTION', 'HttpClientException'];
+    }
+
     public function testCompressionAndSizeLimit(): void
     {
         self::assertSame(\str_repeat('a', 5000), $this->http->get('/gzip?bytes=5000')->body);

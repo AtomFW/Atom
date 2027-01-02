@@ -21,6 +21,9 @@ final readonly class UpdaterCommands
             ->withCommand('update:upgrade', $this->upgrade(...), 'Alias for update:run')
             ->withCommand('update:downgrade', $this->downgrade(...), 'Downgrade DB migrations for an update checkpoint or N steps (`[--id=upd_...] [--steps=N] [--restore-files] [--restore-db] [--json]`)')
             ->withCommand('update:rollback', $this->downgrade(...), 'Alias for update:downgrade')
+            ->withCommand('update:packages', $this->packages(...), 'List updates sent as archives by agents (`[--json]`)')
+            ->withCommand('update:undo', $this->undoPackage(...), 'Take back an update sent as an archive (`update:undo <pkg_...> [--force] [--json]`)')
+            ->withCommand('updater:token-generate', $this->generateToken(...), 'Draw a long UPDATER_PACKAGE_TOKEN for updates sent as archives (`[--json]`)')
             ->withCommand('update:checkpoints', $this->checkpoints(...), 'List recorded update checkpoints (`[--json]`)')
             ->withCommand('backup:create', $this->createBackup(...), 'Create backup of configs, .env, migrations, and files (`[--profile=essential|full] [--with-db-dump] [--encrypt] [--label=tag] [--json]`)')
             ->withCommand('backup:list', $this->listBackups(...), 'List available backup archives in runtime/backups (`[--json]`)')
@@ -478,6 +481,88 @@ final readonly class UpdaterCommands
         }
         $terminal->success('Generated 256-bit UPDATER_SECRET_KEY:');
         $terminal->writeln('  UPDATER_SECRET_KEY=' . $key);
+        return 0;
+    }
+
+    /**
+     * @param list<string> $args
+     */
+    public function generateToken(array $args, Terminal $terminal): int
+    {
+        $token = \bin2hex(\random_bytes(48));
+        $terminal->returnValue(['token' => $token, 'envLine' => "UPDATER_PACKAGE_TOKEN={$token}"]);
+        if (\in_array('--json', $args, true)) {
+            $terminal->writeJson(['token' => $token, 'envLine' => "UPDATER_PACKAGE_TOKEN={$token}"], \in_array('--pretty', $args, true));
+
+            return 0;
+        }
+        $terminal->success('Write this line in .env. Who knows the token and the key of the MCP server can replace the code of the application:');
+        $terminal->writeln("  UPDATER_PACKAGE_TOKEN={$token}");
+
+        return 0;
+    }
+
+    /**
+     * @param list<string> $args
+     */
+    public function packages(array $args, Terminal $terminal): int
+    {
+        $history = self::manager($terminal)->packages($terminal->logger())->history(200);
+        $terminal->returnValue($history);
+        if (\in_array('--json', $args, true)) {
+            $terminal->writeJson($history, \in_array('--pretty', $args, true));
+
+            return 0;
+        }
+
+        $known = Settings::of($history);
+        if ($known->string('reason') !== '') {
+            $terminal->warn($known->string('reason'));
+        }
+        $updates = \array_map(Settings::of(...), \array_filter($known->section('updates')->all(), \is_array(...)));
+        if ($updates === []) {
+            $terminal->info('No updates were sent as archives.');
+
+            return 0;
+        }
+        $terminal->table(['Update', 'Status', 'Time', 'New', 'Changed', 'Archive', 'Sender'], \array_map(static fn(Settings $update): array => [
+            $update->string('updateId'),
+            $update->string('status'),
+            $update->string('time'),
+            $update->string('new', '0'),
+            $update->string('changed', '0'),
+            $update->string('archive'),
+            $update->string('sender'),
+        ], \array_values($updates)));
+
+        return 0;
+    }
+
+    /**
+     * @param list<string> $args
+     */
+    public function undoPackage(array $args, Terminal $terminal): int
+    {
+        $updateId = \array_find($args, static fn(string $arg): bool => !\str_starts_with($arg, '--'));
+        if ($updateId === null) {
+            throw new InvalidArgumentException('Usage: update:undo <pkg_...> [--force] [--json]. The command update:packages shows the updates.');
+        }
+
+        $result = self::manager($terminal)->packages($terminal->logger())->takeBack($updateId, \in_array('--force', $args, true), 'terminal');
+        $terminal->returnValue($result);
+        if (\in_array('--json', $args, true)) {
+            $terminal->writeJson($result, \in_array('--pretty', $args, true));
+
+            return 0;
+        }
+        $known = Settings::of($result);
+        $terminal->success(\sprintf(
+            "The update '%s' was taken back: %d file(s) restored, %d removed.",
+            $updateId,
+            \count($known->section('restored')->all()),
+            \count($known->section('removed')->all()),
+        ));
+
         return 0;
     }
 

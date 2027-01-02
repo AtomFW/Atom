@@ -12,6 +12,7 @@ use Atom\HttpClient\Exception\RequestException;
 use Atom\HttpClient\Exception\ResponseTooLargeException;
 use Atom\HttpClient\Exception\TimeoutException;
 use Atom\HttpClient\Exception\TooManyRedirectsException;
+use Atom\HttpClient\HttpClient;
 use Atom\HttpClient\HttpRequest;
 use Atom\HttpClient\HttpResponse;
 use Atom\HttpClient\HttpStream;
@@ -42,12 +43,19 @@ final class Flight
         \CURLOPT_HEADER,
         \CURLOPT_FOLLOWLOCATION,
         \CURLOPT_PROTOCOLS,
-        \CURLOPT_PROTOCOLS_STR,
-        \CURLOPT_PREREQFUNCTION,
         \CURLOPT_SHARE,
         \CURLOPT_PRIVATE,
         \CURLOPT_FILE,
         \CURLOPT_WRITEHEADER,
+    ];
+
+    /** Options which choose the connected address. They are reserved only where the address is pinned, see `addressOptions()` */
+    private const array ADDRESS_CURL_OPTIONS = [
+        \CURLOPT_CONNECT_TO,
+        \CURLOPT_RESOLVE,
+        \CURLOPT_UNIX_SOCKET_PATH,
+        \CURLOPT_PROXY,
+        \CURLOPT_PRE_PROXY,
     ];
 
     private UrlGuard $guard;
@@ -650,7 +658,6 @@ final class Flight
         $curl = [
             \CURLOPT_URL => $request->url,
             \CURLOPT_HTTPHEADER => $lines,
-            \CURLOPT_PROTOCOLS_STR => 'http,https',
             \CURLOPT_NOSIGNAL => true,
             \CURLOPT_CONNECTTIMEOUT_MS => (int) \ceil($options->connectTimeout * 1000),
             \CURLOPT_TIMEOUT_MS => $timeoutMs,
@@ -662,7 +669,7 @@ final class Flight
             \CURLOPT_SUPPRESS_CONNECT_HEADERS => true,
             // An empty string also switches off proxies from environment variables.
             \CURLOPT_PROXY => $options->proxy ?? '',
-        ] + $this->methodOptions() + $this->versionOptions();
+        ] + self::protocolOptions() + $this->methodOptions() + $this->versionOptions();
 
         if (\is_string($options->verify)) {
             $curl[\CURLOPT_CAINFO] = $options->verify;
@@ -692,20 +699,6 @@ final class Flight
             $curl[\CURLOPT_PASSWORD] = $options->auth['password'];
         }
 
-        // Behind a proxy the connected address is the proxy, chosen by the administrator.
-        if ($options->proxy === null && $this->guard->mustCheckAddress($request->url)) {
-            $curl[\CURLOPT_PREREQFUNCTION] = function (CurlHandle $handle, string $ip): int {
-                try {
-                    $this->guard->checkAddress($this->request->url, $ip);
-                    return \CURL_PREREQFUNC_OK;
-                } catch (Throwable $e) {
-                    if ($this->transfer !== null) {
-                        $this->transfer->failure = $e;
-                    }
-                    return \CURL_PREREQFUNC_ABORT;
-                }
-            };
-        }
 
         $progress = $options->onProgress;
         if ($progress !== null) {
@@ -723,12 +716,57 @@ final class Flight
             };
         }
 
-        $reserved = \array_intersect(\array_keys($options->curl), self::RESERVED_CURL_OPTIONS);
-        if ($reserved !== []) {
+        // Behind a proxy the connected address is the proxy, chosen by the administrator.
+        $checkAddress = $options->proxy === null && $this->guard->mustCheckAddress($request->url);
+        $reserved = [
+            ...self::RESERVED_CURL_OPTIONS,
+            ...(\defined('CURLOPT_PROTOCOLS_STR') ? [\CURLOPT_PROTOCOLS_STR] : []),
+            ...(\defined('CURLOPT_PREREQFUNCTION') ? [\CURLOPT_PREREQFUNCTION] : ($checkAddress ? self::ADDRESS_CURL_OPTIONS : [])),
+        ];
+        if (\array_intersect(\array_keys($options->curl), $reserved) !== []) {
             throw new HttpClientException('These cURL options are managed by the HTTP client and cannot be overridden.');
         }
 
-        return $options->curl + $curl;
+        return $options->curl + ($checkAddress ? $this->addressOptions() : []) + $curl;
+    }
+
+    /**
+     * @return array<int, mixed>
+     */
+    private static function protocolOptions(): array
+    {
+        return \defined('CURLOPT_PROTOCOLS_STR') // Since libcurl 7.85
+            ? [\CURLOPT_PROTOCOLS_STR => 'http,https']
+            : [\CURLOPT_PROTOCOLS => \CURLPROTO_HTTP | \CURLPROTO_HTTPS];
+    }
+
+    /**
+     * Stops the request when its host turns out to have a private address.
+     *
+     * libcurl older than 7.80 cannot ask about the address before sending. There the name is resolved first (this waits
+     * for DNS), and cURL gets the checked address, so another DNS answer cannot change the target any more.
+     *
+     * @return array<int, mixed>
+     */
+    private function addressOptions(): array
+    {
+        if (!\defined('CURLOPT_PREREQFUNCTION')) {
+            $ip = $this->guard->resolve($this->request->url);
+
+            return [\CURLOPT_CONNECT_TO => [\str_contains($ip, ':') ? "::[{$ip}]:" : "::{$ip}:"]];
+        }
+
+        return [\CURLOPT_PREREQFUNCTION => function (CurlHandle $handle, string $ip): int {
+            try {
+                $this->guard->checkAddress($this->request->url, $ip);
+                return \CURL_PREREQFUNC_OK;
+            } catch (Throwable $e) {
+                if ($this->transfer !== null) {
+                    $this->transfer->failure = $e;
+                }
+                return \CURL_PREREQFUNC_ABORT;
+            }
+        }];
     }
 
     /**
@@ -770,7 +808,7 @@ final class Flight
     private function versionOptions(): array
     {
         $version = $this->request->options->httpVersion;
-        if ($version === '3' && (Settings::of(\curl_version())->int('features') & \CURL_VERSION_HTTP3) === 0) {
+        if ($version === '3' && (Settings::of(\curl_version())->int('features') & HttpClient::CURL_FEATURE_HTTP3) === 0) {
             $version = 'auto'; // This cURL build has no QUIC
         }
 

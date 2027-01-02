@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\DataBase\Schema;
 
+use Atom\Atom;
 use Atom\DataBase\Database;
 use Doctrine\DBAL\Exception\TableExistsException;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
@@ -159,6 +160,9 @@ final class SchemaBuilder
     }
 
     /**
+     * Adds an index. When the application has removed one of its columns, the table stays without it and the log
+     * gets a warning.
+     *
      * @param array<int|string, string|int|\SortDirection> $columns see `IndexDefinition`
      */
     public function addIndex(string $table, array $columns, string $name): void
@@ -167,7 +171,7 @@ final class SchemaBuilder
     }
 
     /**
-     * Adds a unique index. A table that already repeats these values stays without it.
+     * Adds a unique index. A table that already repeats these values stays without it, the same as in `addIndex()`.
      *
      * @param array<int|string, string|int|\SortDirection> $columns see `IndexDefinition`
      */
@@ -361,13 +365,54 @@ final class SchemaBuilder
             if (
                 !$this->inspector->tableExists($fullTable)
                 || $this->storedIndexName($table, (string) $index->name) !== null
-                || ($index->isUnique && $this->inspector->hasDuplicates($fullTable, $index->columnNames()))
             ) {
+                return;
+            }
+
+            $missing = $this->missingColumns($fullTable, $index->columnNames());
+            if ($missing !== []) {
+                self::warn(\sprintf(
+                    "Index '%s' was left out, because the table '%s' has no column: %s.",
+                    $this->compiler->namedIndex($table, (string) $index->name),
+                    $fullTable,
+                    \implode(', ', $missing),
+                ));
+
+                return;
+            }
+
+            if ($index->isUnique && $this->inspector->hasDuplicates($fullTable, $index->columnNames())) {
                 return;
             }
         }
 
         $this->run($this->compiler->createIndex($table, $index));
+    }
+
+    /**
+     * @param list<string> $columns
+     * @return list<string>
+     */
+    private function missingColumns(string $fullTable, array $columns): array
+    {
+        $existing = \array_map(\strtolower(...), $this->inspector?->columnNames($fullTable) ?? []);
+
+        return \array_values(\array_filter(
+            $columns,
+            static fn(string $column): bool => !\in_array(\strtolower($column), $existing, true),
+        ));
+    }
+
+    /**
+     * Commands of the terminal run migrations without the application, so there the warning goes to the log of PHP.
+     */
+    private static function warn(string $message): void
+    {
+        if (isset(Atom::$app->log)) {
+            Atom::$app->log->warning('Migrations: ' . $message);
+        } else {
+            \error_log('Migrations: ' . $message);
+        }
     }
 
     /**

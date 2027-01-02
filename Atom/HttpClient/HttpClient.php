@@ -40,6 +40,9 @@ use Time\Duration;
  */
 final readonly class HttpClient
 {
+    /** `CURL_VERSION_HTTP3`, which PHP does not define with libcurl older than 7.66 */
+    public const int CURL_FEATURE_HTTP3 = 1 << 25;
+
     /**
      * @param array<string, mixed> $webhookSources `webhooks` section of `config/http.php`
      * @param (Closure(callable(): mixed): mixed)|null $defer Runs a task after the response has been sent
@@ -1012,7 +1015,7 @@ final readonly class HttpClient
             'curl' => $version->string('version'),
             'tls' => $version->string('ssl_version'),
             'http2' => ($features & \CURL_VERSION_HTTP2) !== 0,
-            'http3' => ($features & \CURL_VERSION_HTTP3) !== 0,
+            'http3' => ($features & self::CURL_FEATURE_HTTP3) !== 0,
             'faked' => $this->runner->fake !== null,
         ];
     }

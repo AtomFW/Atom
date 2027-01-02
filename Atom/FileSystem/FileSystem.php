@@ -750,6 +750,27 @@ final class FileSystem
         return true;
     }
 
+    /**
+     * Makes PHP read a replaced file again instead of running its old version from OPcache.
+     *
+     * Hosting can forbid this with `opcache.restrict_api`. PHP then notices the change by itself after `opcache.revalidate_freq`
+     * seconds, and its warning must not get into the response, where it would break JSON.
+     */
+    public static function forgetCompiled(string $file): void
+    {
+        \clearstatcache(true, $file);
+        if (!\function_exists('opcache_invalidate') || !\str_ends_with($file, '.php')) {
+            return;
+        }
+
+        \set_error_handler(static fn(): bool => true);
+        try {
+            \opcache_invalidate($file, true);
+        } finally {
+            \restore_error_handler();
+        }
+    }
+
     public static function normalize(string $path): string
     {
         return \str_replace('\\', \DIRECTORY_SEPARATOR, $path);

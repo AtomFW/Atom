@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Atom\DataBase\Schema;
 
+use Atom\DataBase\Row;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\DBAL\Schema\AbstractSchemaManager;
 use Doctrine\DBAL\Schema\ForeignKeyConstraint;
 use Doctrine\DBAL\Types\StringType;
@@ -50,12 +52,22 @@ final readonly class SchemaInspector implements SchemaInspectorInterface
     }
 
     /**
+     * Columns of the table, also the ones computed by the database.
+     *
      * @return list<string>
      */
     public function columnNames(string $table): array
     {
         if ($table === '' || !$this->tableExists($table)) {
             return [];
+        }
+
+        if ($this->connection->getDatabasePlatform() instanceof SQLitePlatform) {
+            // Doctrine reads `table_info`, which leaves out generated columns. 1 marks internal columns of virtual tables.
+            return \array_map(Row::toString(...), $this->connection->fetchFirstColumn(
+                'SELECT name FROM pragma_table_xinfo(?) WHERE hidden <> 1 ORDER BY cid',
+                [$table],
+            ));
         }
 
         $names = [];

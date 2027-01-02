@@ -301,4 +301,33 @@ class FileSystemTest extends TestCase
             }
         }
     }
+
+    /**
+     * Hosting with `opcache.restrict_api` answers every call with a warning, which used to break JSON of the MCP server.
+     */
+    public function testForgetCompiledIsSilentWhenHostingRestrictsOpcache(): void
+    {
+        if (!\function_exists('opcache_invalidate')) {
+            self::markTestSkipped('This PHP has no OPcache.');
+        }
+        $file = $this->tempDir . '/code.php';
+        \file_put_contents($file, '<?php return 1;');
+        $class = \dirname(__DIR__, 3) . '/Atom/FileSystem/FileSystem.php';
+
+        self::assertStringContainsString('restrict_api', self::runRestricted("opcache_invalidate('{$file}', true);"));
+        self::assertSame('done', self::runRestricted("require '{$class}'; Atom\\FileSystem\\FileSystem::forgetCompiled('{$file}'); echo 'done';"));
+    }
+
+    private static function runRestricted(string $code): string
+    {
+        $process = \proc_open([
+            \PHP_BINARY, '-d', 'opcache.enable=1', '-d', 'opcache.enable_cli=1', '-d', 'opcache.restrict_api=/not/here',
+            '-d', 'display_errors=1', '-d', 'html_errors=0', '-r', $code,
+        ], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        self::assertIsResource($process);
+        $output = \stream_get_contents($pipes[1]) . \stream_get_contents($pipes[2]);
+        \proc_close($process);
+
+        return \trim($output);
+    }
 }

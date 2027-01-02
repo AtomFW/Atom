@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Component\Cache;
 
+use Atom\FileSystem\FileSystem;
 use RuntimeException;
 
 /**
@@ -66,9 +67,7 @@ final readonly class CacheMinify
             throw new RuntimeException("Failed to move compiled config cache into place: {$target}");
         }
 
-        if (\function_exists('opcache_invalidate')) {
-            \opcache_invalidate($target, true);
-        }
+        FileSystem::forgetCompiled($target);
 
         return $target;
     }

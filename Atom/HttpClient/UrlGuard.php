@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Atom\HttpClient;
 
 use Atom\HttpClient\Exception\BlockedUrlException;
+use Atom\HttpClient\Exception\ConnectionException;
 use Atom\Security\AddressRule;
 use Uri\WhatWg\Url;
 
@@ -61,6 +62,24 @@ final readonly class UrlGuard
         }
     }
 
+    /**
+     * Finds the address of the host and checks it, for cURL that cannot do it while connecting.
+     *
+     * @throws BlockedUrlException
+     * @throws ConnectionException When the name has no address
+     */
+    public function resolve(string $url): string
+    {
+        $host = self::hostOf($url);
+        $ip = \filter_var($host, \FILTER_VALIDATE_IP) !== false ? $host : self::lookUp($host);
+        if ($ip === null) {
+            throw new ConnectionException("Could not resolve host: {$host}", \CURLE_COULDNT_RESOLVE_HOST);
+        }
+        $this->checkAddress($url, $ip);
+
+        return $ip;
+    }
+
     public static function isPublic(string $ip): bool
     {
         if (\filter_var($ip, \FILTER_VALIDATE_IP, \FILTER_FLAG_GLOBAL_RANGE) === false) {
@@ -94,6 +113,21 @@ final readonly class UrlGuard
 
             return \filter_var($host, \FILTER_VALIDATE_IP) !== false && AddressRule::matches($host, $rule);
         });
+    }
+
+    private static function lookUp(string $host): ?string
+    {
+        \set_error_handler(static fn(): bool => true); // A failed DNS query is a warning in PHP
+        try {
+            $ip = (\gethostbynamel($host) ?: [])[0] ?? null;
+            $records = $ip === null ? (\dns_get_record($host, \DNS_AAAA) ?: []) : [];
+        } finally {
+            \restore_error_handler();
+        }
+
+        $ip ??= $records[0]['ipv6'] ?? null;
+
+        return \is_string($ip) ? $ip : null;
     }
 
     private static function hostOf(string $url): string

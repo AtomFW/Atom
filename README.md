@@ -271,7 +271,7 @@ Table names get the configured prefix by themselves. Read it from `$app->db->pre
 - **ATPI (`Atom\Atpi`)**: Pure-data API routing with versioned groups, resources, SSE, per-route output formats (JSON, XML, Problem JSON, NDJSON, text, binary), CORS, rate limiting, and HMAC-SHA256 request signing between Atom instances.
 - **LiveData (`Atom\LiveData`)**: Server-Sent Events with `Last-Event-ID` catch-up and keep-alive heartbeats, usable in single routes or as a dedicated microservice (`APP_ATOM_ROLE=livedata`).
 - **Cron Scheduler (`Atom\Modules\Cron`)**: One entry point (`cron.php` or `cron:run`) for all tasks, with database, Redis, file, and memory stores and distributed per-task locks.
-- **Updater & Backups (`Atom\Modules\Updater`)**: Checkpointed migration upgrades and downgrades, plus verifiable backups with optional AEAD encryption.
+- **Updater & Backups (`Atom\Modules\Updater`)**: Checkpointed migration upgrades and downgrades, plus verifiable backups with optional AEAD encryption, and [updates sent by agents](#updates-sent-by-mcp-agents) as ZIP or RAR.
 - **Templates (`Atom\Runner`)**: Directives, layouts and components similar to Blade, with checks of unsafe places. See [Runner](#runner-templates).
 - **HTML Documents (`Atom\Modules\Dom\HtmlDocument`)**: Reading and changing HTML with CSS selectors through the built-in library Tdom: `atom_module(Dom::class)->html($html)->find('a.link', 0)?->text()`. Off by default; by setting `MODULE_DOM=true` you accept the [license of Tdom](#license).
 - **Identifiers (`Atom\Uuid`)**: UUID v1/v4/v6/v7/v8, ULID, TypeID, NanoID, KSUID, and Snowflake, configured in `config/uid.php`.
@@ -388,6 +388,10 @@ php atom.php backup:create
 php atom.php backup:list
 php atom.php update:status
 
+# Updates sent by agents as archives: list them, take one back
+php atom.php update:packages
+php atom.php update:undo pkg_20261230_164011_ab12cd34
+
 # Dynamically call any Atom\* class method and inspect returned data
 php atom.php call Filter\TypeCaster::supportedTypes
 php atom.php call Modules\NameGenerator\Name::generate 16 usr_
@@ -443,7 +447,7 @@ MCP_ENV_DENY=            # optional list of additionally refused variables
 - MCP changes also need `MCP_ALLOW_WRITE_ACTIONS=true`, and all `.env` tools need `MCP_AUTH_ON=true`. The server itself needs `MCP_SERVER_ON=true` and `MODULE_MCP_SERVER=true`.
 - `env:validate` works in the terminal even when access is off, because it shows no values.
 - Changes and refused attempts are recorded in `runtime/log/env_changes.log`.
-- Agents cannot run `env:*`, `salt:save`, `call`, `config:show`, `backup:restore`, or key generation through `atom.terminal.run`.
+- Agents cannot run `env:*`, `salt:save`, `call`, `config:show`, `backup:restore`, `update:undo`, or key and token generation through `atom.terminal.run`.
 - Keep `MCP_ALLOW_CLASS_INVOCATION=false`: running arbitrary PHP methods cannot be fully contained.
 
 ## Building with MCP Agents
@@ -475,6 +479,43 @@ The prompt `atom.build` leads an agent through adding a page. What an agent crea
 - Migrations wait until a person runs them, and a module stays off until a person adds it to `config/modul.php`.
 - `dryRun` shows the result without saving. An existing file changes only with `replace`, and its old text stays in `runtime/state/mcp-files`. Everything created is written to the log.
 - Routes of agents work when `public/index.php` has `$app->router->files(dirname(__DIR__) . '/app/route');` before its own routes, so routes written by hand win.
+
+## Updates Sent by MCP Agents
+
+An agent can send a new version of the application, or only some of its files, as a `.zip` or `.rar` archive. The archive goes in parts
+through the MCP server to `runtime/`, and after it is confirmed with a token its files are unpacked in the main folder of the application.
+
+```bash
+php atom.php updater:token-generate    # draws a long token; write the line in .env
+```
+
+```dotenv
+UPDATER_PACKAGE_TOKEN=...      # at least 64 characters; empty means off
+MCP_ALLOW_WRITE_ACTIONS=true   # the server itself needs MCP_SERVER_ON=true and MODULE_MCP_SERVER=true
+```
+
+| MCP tool | Purpose | Token |
+| --- | --- | --- |
+| `atom.update.history` | Whether updates are on, formats this server can unpack, latest updates | - |
+| `atom.update.begin` | Give the name, size and SHA-256 of the archive | yes |
+| `atom.update.chunk` | Send the next part in Base64; after a broken connection go on from `received` | - |
+| `atom.update.install` | Unpack in the main folder; `dryRun` only shows what would change | yes |
+| `atom.update.cancel` | Remove an archive that will not be installed | - |
+| `atom.update.undo` | Put back the replaced files and remove the added ones | yes |
+
+- The paths in the archive are those of the project (`app/...`, `config/...`). One outer folder with the whole project is skipped.
+- `.env`, `.env.*` and `.htaccess` in every folder, and `.git`, `runtime` and `storage/private` are never replaced (only `.env.example`
+  may be); add own ones in `config/updater.php` (`package.protected`). Change `.htaccess` by hand.
+  Files missing in the archive are not deleted, and migrations are not run.
+- An archive with links, paths leading outside, a password, a wrong checksum or a syntax error in a PHP file is refused as a whole. When one
+  file cannot be written, all old files are put back.
+- When the application does not start after an update, take it back in the terminal: `php atom.php update:packages`, then
+  `php atom.php update:undo <update>`.
+- **Log:** every update, refusal and wrong token is described in `runtime/log/updates.log` (with names of files) and in the log of the
+  application. When a database is used and events are saved (`APP_ACTION_EVENT_SAVING`, module `VisitorStats`), also in the table
+  `system_events` as `server_auto_deployment`; `databaseEvent` in the answer says `saved`, `off` or `failed`.
+- RAR needs the program `bsdtar`: Windows has it built in, on Debian install `libarchive-tools`.
+- OpenSwoole keeps the old code in memory, so restart it after an update.
 
 ## Changing Keys Between Applications
 

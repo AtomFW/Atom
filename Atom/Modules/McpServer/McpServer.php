@@ -16,6 +16,9 @@ use Atom\Modules\Contract\AtomModuleInterface;
 use Atom\Modules\OAuth\OAuth;
 use Atom\Modules\PerformanceProfiler\PerformanceProfiler;
 use Atom\Modules\TrafficInspector\TrafficInspector;
+use Atom\Modules\Updater\Package\PackageUpdates;
+use Atom\Modules\Updater\UpdateManager;
+use Atom\Modules\Updater\Updater;
 use Atom\Permission\PublicRoute;
 use Atom\Support\DataRegistry;
 use Atom\Terminal\Terminal;
@@ -43,6 +46,9 @@ final class McpServer implements AtomModuleInterface
     private const int JSONRPC_SERVER_DISABLED = -32001;
     private const int JSONRPC_UNAUTHORIZED = -32002;
     private const int JSONRPC_FORBIDDEN = -32003;
+
+    /** Longest part of an archive in one call, however long requests are allowed. */
+    private const int LONGEST_PART = 3_145_728;
 
     /** @var array<string, mixed> */
     private array $config;
@@ -87,6 +93,7 @@ final class McpServer implements AtomModuleInterface
     private ?TrafficInspector $customTrafficInspector = null;
     private ?EnvManager $customEnv = null;
     private ?McpSecretGuard $customSecretGuard = null;
+    private ?PackageUpdates $customPackages = null;
 
     /**
      * @var array<string, array{
@@ -170,6 +177,7 @@ final class McpServer implements AtomModuleInterface
         ?TrafficInspector $trafficInspector = null,
         ?EnvManager $env = null,
         ?McpSecretGuard $secretGuard = null,
+        ?PackageUpdates $packages = null,
     ): self {
         if ($dataRegistry !== null) {
             $this->customDataRegistry = $dataRegistry;
@@ -194,6 +202,9 @@ final class McpServer implements AtomModuleInterface
         }
         if ($secretGuard !== null) {
             $this->customSecretGuard = $secretGuard;
+        }
+        if ($packages !== null) {
+            $this->customPackages = $packages;
         }
 
         return $this;
@@ -972,6 +983,7 @@ final class McpServer implements AtomModuleInterface
             fn(): ?Atom => $this->app,
             fn(mixed $value) => $this->secretGuard()->assertNoConfigPlaceholders($value),
         )->register($this);
+        new McpUpdateTools($this->packageUpdates(...), $this->partBytes(...), $this->sender(...))->register($this);
 
         $this->registerPrompt(
             name: 'atom.diagnose',
@@ -1245,6 +1257,45 @@ final class McpServer implements AtomModuleInterface
         }
 
         return $this->customEnv ?? new EnvManager($this->projectRoot(), $this->envRestrictions, 'mcp');
+    }
+
+    private function packageUpdates(): PackageUpdates
+    {
+        if ($this->customPackages !== null) {
+            return $this->customPackages;
+        }
+        if ($this->app !== null) {
+            $updater = $this->app->modul->get('Updater');
+
+            return $updater instanceof Updater
+                ? $updater->packages($this->app)
+                : throw new PermissionDeniedMcpException('Updates need the module Updater (MODULE_UPDATER=true).');
+        }
+
+        // In a terminal (`mcp:serve`) the application is not running, so there are only logs and no events in the database.
+        return UpdateManager::fromProjectRoot($this->projectRoot())
+            ->packages(new Terminal(projectRoot: $this->projectRoot(), colorsEnabled: false)->logger());
+    }
+
+    /**
+     * Bytes of an archive that fit in one request after changing them to Base64.
+     */
+    private function partBytes(): int
+    {
+        $limits = [
+            $this->transportSettings('http')->int('maxPayloadBytes', 1_048_576),
+            $this->transportSettings('stdio')->int('maxLineBytes', 1_048_576),
+            \ini_parse_quantity((string) \ini_get('post_max_size')) ?: \PHP_INT_MAX,
+        ];
+        // The rest of the message takes less than 1024 bytes, and the smallest allowed limit is 1024 bytes as well.
+        return \clamp(\intdiv(\min($limits) - 1024, 4) * 3, 3, self::LONGEST_PART);
+    }
+
+    private function sender(): string
+    {
+        $address = $this->app?->request?->getClientIp(trustProxy: true);
+
+        return $address === null ? 'agent in the terminal' : "agent {$address}";
     }
 
     private function secretGuard(): McpSecretGuard

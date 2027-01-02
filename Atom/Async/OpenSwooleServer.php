@@ -8,6 +8,7 @@ use Atom\Atom;
 use Atom\Cache\RespConnections;
 use Atom\Config\Config;
 use Atom\Config\Settings;
+use Atom\HttpFoundation\HttpStatus;
 use Atom\HttpFoundation\Request;
 use Atom\HttpFoundation\Response;
 use ReflectionMethod;
@@ -259,7 +260,9 @@ final class OpenSwooleServer
         }
 
         if (\method_exists($rawResponse, 'status')) {
-            $rawResponse->status($atomResponse->getStatusCode());
+            $status = $atomResponse->getStatusCode();
+            // OpenSwoole answers 200 to a code it does not know (308, 425, 444), unless it gets a description.
+            $rawResponse->status($status, HttpStatus::tryFrom($status)?->reasonPhrase() ?? "Status {$status}");
         }
 
         foreach ($atomResponse->getHeaders() as $headerName => $headerValue) {

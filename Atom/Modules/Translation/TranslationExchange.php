@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Atom\Modules\Translation;
 
+use Atom\FileSystem\FileSystem;
 use InvalidArgumentException;
 
 /**
@@ -396,9 +397,7 @@ final readonly class TranslationExchange
             }
             throw new TranslationException("The file {$file} cannot be written.");
         }
-        if (\function_exists('opcache_invalidate')) {
-            \opcache_invalidate($file, true);
-        }
+        FileSystem::forgetCompiled($file);
     }
 
     /**

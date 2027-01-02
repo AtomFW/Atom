@@ -9,6 +9,7 @@ use Atom\Modules\Audit\AuditCheckInterface;
 use Atom\Modules\Audit\AuditContext;
 use Atom\Modules\Audit\Finding;
 use Atom\Modules\Audit\Severity;
+use Atom\Modules\Updater\Package\PackageSettings;
 use Atom\Security\LocalSalt;
 use Override;
 use SensitiveParameter;
@@ -124,6 +125,12 @@ final readonly class SecurityCheck implements AuditCheckInterface
         yield from self::shortKey('MCP_API_KEY', $key);
         if (self::isForEverybody($login->all()['allowedIps'] ?? '')) {
             yield Finding::warning('Agents may connect from every address.', 'Write their addresses in MCP_ALLOWED_IPS.', 'MCP_ALLOWED_IPS');
+        }
+        $token = $context->config('updater')->section('package')->string('token');
+        if ($token !== '' && $context->isModuleOn('Updater') && $allowed->bool('allowWriteActions')) {
+            yield \strlen($token) < PackageSettings::SHORTEST_TOKEN
+                ? Finding::warning('The token for updates is too short, so agents cannot send updates.', 'Draw a new one with: php atom.php updater:token-generate', 'UPDATER_PACKAGE_TOKEN')
+                : Finding::info('Agents that know the token may replace files of the application.', 'Leave UPDATER_PACKAGE_TOKEN empty when updates are not sent this way.', 'UPDATER_PACKAGE_TOKEN');
         }
         $switches = [
             'allowClassInvocation' => ['MCP_ALLOW_CLASS_INVOCATION', 'Agents may run methods of PHP classes, so they can do everything the application can.'],

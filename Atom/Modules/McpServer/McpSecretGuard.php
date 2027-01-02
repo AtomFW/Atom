@@ -23,8 +23,11 @@ final readonly class McpSecretGuard
 {
     public const string REDACTED = '[REDACTED]';
 
-    /** Commands that work on `.env`, run any PHP method, print the configuration, restore an old `.env`, print keys or change permissions. */
-    private const string BLOCKED_COMMANDS = '~^(?:env:.*|salt:.*|call|config:show|backup:restore|.+:key-?gen.*|permission:(?!(?:roles|user|explain|history|verify|requests|keys)$).*|allowed:(?!(?:lists|show|history)$).*)$~';
+    /**
+     * Commands that work on `.env`, run any PHP method, print the configuration, restore an old `.env`, take back an update without
+     * the token, print keys or change permissions.
+     */
+    private const string BLOCKED_COMMANDS = '~^(?:env:.*|salt:.*|call|config:show|backup:restore|update:undo|.+:(?:key|token)-?gen.*|permission:(?!(?:roles|user|explain|history|verify|requests|keys)$).*|allowed:(?!(?:lists|show|history)$).*)$~';
 
     /** `view:make --title=$_ENV['DB_PASSWORD']` would show the password on the page. */
     private const string SERVER_VARIABLES = '/\$(?:_|GLOBALS\b|this\b)/';

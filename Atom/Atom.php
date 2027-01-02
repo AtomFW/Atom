@@ -1452,19 +1452,27 @@ class Atom
         $runModules = (bool) ($autoCfg['modules'] ?? true);
         $runApp = (bool) ($autoCfg['app'] ?? true);
 
-        $migrations = $this->db->getMigrations();
-        $appliedCore = $runCore ? $migrations->applyCoreMigrations() : [];
-
+        $appliedCore = [];
         $appliedModules = [];
-        if ($runModules) {
-            $prefix = $this->db->getTablePrefix();
-            $runner = $this->modul->migrations($this->db->pdo, $prefix, self::$ROOT_URI, $serverAddr);
-            foreach (\array_keys($this->modul->getLoadedModules()) as $moduleName) {
-                $appliedModules = [...$appliedModules, ...$runner->migrateUp($moduleName)];
+        $appliedApp = [];
+
+        try {
+            $migrations = $this->db->getMigrations();
+            $appliedCore = $runCore ? $migrations->applyCoreMigrations() : [];
+
+            if ($runModules) {
+                $prefix = $this->db->getTablePrefix();
+                $runner = $this->modul->migrations($this->db->pdo, $prefix, self::$ROOT_URI, $serverAddr);
+                foreach (\array_keys($this->modul->getLoadedModules()) as $moduleName) {
+                    $appliedModules = [...$appliedModules, ...$runner->migrateUp($moduleName)];
+                }
             }
+
+            $appliedApp = $runApp ? $migrations->applyAppMigrations() : [];
+        } catch (Throwable $e) {
+            $this->reportFailedAutoMigration($this->db, $e);
         }
 
-        $appliedApp = $runApp ? $migrations->applyAppMigrations() : [];
         $appliedCoreApp = [...$appliedCore, ...$appliedApp];
 
         if ($appliedCoreApp !== [] || $appliedModules !== []) {
@@ -1474,6 +1482,27 @@ class Atom
                 'app' => $appliedApp,
                 'core_and_app' => $appliedCoreApp,
             ]);
+        }
+    }
+
+    /**
+     * One wrong migration must not turn off the whole website. The next start tries again, and the commands `migrate`
+     * and `module:migrate` still stop with the error.
+     */
+    private function reportFailedAutoMigration(Database $database, Throwable $e): void
+    {
+        $this->log->captureThrowable($e, 'auto-migration', priority: T4LOG::PRIORITY_CRIT);
+
+        try {
+            // A migration may stop in the middle of a transaction, and then the request would lose what it saves.
+            while ($database->isTransactionActive()) {
+                $database->rollBack();
+            }
+            if ($database->pdo->inTransaction()) {
+                $database->pdo->rollBack();
+            }
+        } catch (Throwable $rollbackError) {
+            $this->log->captureThrowable($rollbackError, 'auto-migration');
         }
     }
 }
